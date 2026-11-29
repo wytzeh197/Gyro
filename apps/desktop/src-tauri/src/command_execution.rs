@@ -7,8 +7,8 @@ use crate::{
 };
 use gyro_core::workspace_sandbox::PreparedWorkspaceSandbox;
 use gyro_core::{
-    CancellationToken, CapabilityRunMode, CredentialPolicy, ExecutionRequest, ExecutionTermination,
-    GyroConfig, GyroPaths,
+    augmented_gui_path, CancellationToken, CapabilityRunMode, CredentialPolicy, ExecutionRequest,
+    ExecutionTermination, GyroConfig, GyroPaths,
 };
 use portable_pty::CommandBuilder;
 use std::{
@@ -92,7 +92,7 @@ impl ModelCommandBoundary {
         model_command_policy_summary(self.policy_name())
     }
 
-    /// Restart can tighten a Full access pane but never silently upgrade an
+    /// Restart can tighten a Full Access pane but never silently upgrade an
     /// existing confined pane or move its trusted workspace root.
     pub(super) fn tighten_for_restart(&mut self, current: Self) {
         if matches!(self, Self::Unrestricted) {
@@ -104,7 +104,7 @@ impl ModelCommandBoundary {
 pub(super) fn model_command_policy_summary(policy: &str) -> &'static str {
     match policy {
         "workspace-filesystem" => "workspace filesystem policy; outbound network blocked",
-        "unrestricted" => "Full access",
+        "unrestricted" => "Full Access",
         _ => "unknown execution policy",
     }
 }
@@ -137,7 +137,8 @@ fn model_command_boundary_for_context(
         &config,
         context.mode,
         delegated_agents::full_access_ceiling(app, &context.session_id),
-    ) {
+    ) && crate::chat_permissions::claim_unrestricted_process(app, &context.session_id)
+    {
         return Ok(ModelCommandBoundary::Unrestricted);
     }
     confined_command_boundary(&context.workspace)
@@ -226,6 +227,23 @@ pub(super) fn run_model_command(
     }
     let output = gyro_core::run_command(request, cancellation, |_| {})?;
     Ok(command_output(output))
+}
+
+/// Keep the executable separate from argv. A literal executable may have
+/// spaces in its name, so check that spelling before diagnosing command text.
+pub(super) fn validate_model_program(program: &str, cwd: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(!program.contains('\0'), "program cannot contain NUL");
+    if !program.contains(char::is_whitespace) || cwd.join(program).is_file() {
+        return Ok(());
+    }
+    let found_on_path = !program.contains('/')
+        && std::env::split_paths(&augmented_gui_path())
+            .any(|entry| cwd.join(entry).join(program).is_file());
+    anyhow::ensure!(
+        found_on_path,
+        "No executable was found for the complete program value. Put only the executable name or path in program and pass arguments separately in args, for example program \"node\" and args [\"--test\", \"example.test.mjs\"]. No command was started."
+    );
+    Ok(())
 }
 
 pub(super) fn model_terminal_request(
@@ -385,7 +403,7 @@ pub(super) fn run_bounded_command_with_cancellation(
     gyro_core::run_command(request, cancellation, |_| {})
 }
 
-fn execution_request(command: &Command) -> ExecutionRequest {
+pub(crate) fn execution_request(command: &Command) -> ExecutionRequest {
     let mut request = ExecutionRequest::new(command.get_program().to_os_string());
     request.args = command
         .get_args()

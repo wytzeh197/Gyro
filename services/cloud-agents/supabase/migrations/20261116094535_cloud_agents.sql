@@ -38,6 +38,8 @@ create table cloud_agents.cloud_runs (
   unique (id, user_id)
 );
 create index cloud_runs_owner on cloud_agents.cloud_runs(user_id, created_at desc);
+create index cloud_runs_stale_queued on cloud_agents.cloud_runs(updated_at) where status = 'queued';
+create index cloud_runs_stale_running on cloud_agents.cloud_runs(deadline_at) where status = 'running';
 create table cloud_agents.usage_ledger (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references cloud_agents.users(id),

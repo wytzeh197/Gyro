@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { askTextValue, confirmAction } from "@gyro-dev/ui";
 import {
   ChevronDown,
   ChevronUp,
-} from "../../../../packages/ui/node_modules/lucide-react";
+  Plus,
+} from "@gyro-dev/ui/icons";
 import {
   Folder,
   FolderOpen,
@@ -21,16 +23,37 @@ export function RemoteNavigation({
   catalogs,
   selection,
   onSelect,
+  onContinue,
+  onRenameSession,
+  onDeleteSession,
 }: {
   catalogs: RemoteCatalog[];
   selection?: RemoteSelection;
   onSelect: (selection: RemoteSelection) => void;
+  onContinue: (host: RemoteCatalog["host"]) => void;
+  onRenameSession?: (
+    hostId: string,
+    sessionId: string,
+    title: string,
+  ) => Promise<void>;
+  onDeleteSession?: (
+    hostId: string,
+    projectId: string,
+    sessionId: string,
+  ) => Promise<void>;
 }) {
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [openMenuKey, setOpenMenuKey] = useState<string>();
+  const [actionError, setActionError] = useState<string>();
   const slots = useRemoteWorkspaceSlots();
   const [counts, setCounts] = useState<Record<string, number>>({});
   return (
     <>
+      {actionError ? (
+        <p className="gyro-remote-nav-error" role="alert">
+          {actionError}
+        </p>
+      ) : null}
       {catalogs.map((catalog) => (
         <RemoteAccessSlots.Provider
           key={catalog.host.id}
@@ -41,6 +64,12 @@ export function RemoteNavigation({
             projects: undefined,
           }}
         >
+          {catalog.online && catalog.active && (
+            <button type="button" className="gyro-sidebar-more-button"
+              onClick={() => onContinue(catalog.host)}>
+              Continue on {catalog.host.name}
+            </button>
+          )}
           {catalog.projects.map(({ project, sessions }) => {
             const key = `${catalog.host.id}:${project.id}`;
             const isCollapsed = collapsed.includes(key);
@@ -59,43 +88,115 @@ export function RemoteNavigation({
 
             return (
               <div className="gyro-sidebar-project-group" key={key}>
-                <SidebarProjectRow
-                  icon={isCollapsed ? Folder : FolderOpen}
-                  isCollapsed={isCollapsed}
-                  label={project.name}
-                  onClick={() => {
-                    setCollapsed((old) =>
-                      isCollapsed
-                        ? old.filter((id) => id !== key)
-                        : [...old, key],
-                    );
-                  }}
-                />
+                <div className="gyro-remote-project-header">
+                  <SidebarProjectRow
+                    icon={isCollapsed ? Folder : FolderOpen}
+                    isCollapsed={isCollapsed}
+                    label={project.name}
+                    onClick={() => {
+                      setCollapsed((old) =>
+                        isCollapsed
+                          ? old.filter((id) => id !== key)
+                          : [...old, key],
+                      );
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="gyro-remote-project-new"
+                    aria-label={`New chat in ${project.name}, remote on ${catalog.host.name}`}
+                    title={`New chat in ${project.name}`}
+                    onClick={() =>
+                      onSelect({
+                        hostId: catalog.host.id,
+                        projectId: project.id,
+                      })
+                    }
+                  >
+                    <Plus size={13} aria-hidden />
+                  </button>
+                </div>
                 {!isCollapsed ? (
                   <div className="gyro-sidebar-project-children">
-                    {visible.map((session) => (
-                      <SessionSidebarRow
-                        key={session.id}
-                        session={session}
-                        isNested
-                        isPinned={false}
-                        isMenuOpen={false}
-                        isSending={catalog.online && Boolean(session.running)}
-                        isActive={
-                          selection?.hostId === catalog.host.id &&
-                          selection.projectId === project.id &&
-                          selection.sessionId === session.id
-                        }
-                        onMenuClose={() => {}}
-                        onSelect={() =>
-                          onSelect({
-                            hostId: catalog.host.id,
-                            projectId: project.id,
-                            sessionId: session.id,
-                          })
-                        }
-                      />
-                    ))}
+                    {visible.map((session) => {
+                      const sessionKey = `${key}:${session.id}`;
+                      return (
+                        <SessionSidebarRow
+                          key={session.id}
+                          session={session}
+                          isNested
+                          isPinned={false}
+                          isMenuOpen={openMenuKey === sessionKey}
+                          isSending={catalog.online && Boolean(session.running)}
+                          isActive={
+                            selection?.hostId === catalog.host.id &&
+                            selection.projectId === project.id &&
+                            selection.sessionId === session.id
+                          }
+                          onMenuToggle={
+                            onRenameSession || onDeleteSession
+                              ? () =>
+                                  setOpenMenuKey((current) =>
+                                    current === sessionKey
+                                      ? undefined
+                                      : sessionKey,
+                                  )
+                              : undefined
+                          }
+                          onMenuClose={() => setOpenMenuKey(undefined)}
+                          onRename={
+                            onRenameSession
+                              ? () => {
+                                  setOpenMenuKey(undefined);
+                                  setActionError(undefined);
+                                  void askTextValue({
+                                    title: "Rename remote chat",
+                                    initialValue: session.title,
+                                  }).then((next) => {
+                                    const trimmed = next?.trim();
+                                    if (!trimmed || trimmed === session.title)
+                                      return;
+                                    void onRenameSession(
+                                      catalog.host.id,
+                                      session.id,
+                                      trimmed,
+                                    ).catch((reason) =>
+                                      setActionError(String(reason)),
+                                    );
+                                  });
+                                }
+                              : undefined
+                          }
+                          onDelete={
+                            onDeleteSession
+                              ? () => {
+                                  setOpenMenuKey(undefined);
+                                  setActionError(undefined);
+                                  void confirmAction(
+                                    `Delete “${session.title}” on ${catalog.host.name}?`,
+                                  ).then((yes) => {
+                                    if (!yes) return;
+                                    void onDeleteSession(
+                                      catalog.host.id,
+                                      project.id,
+                                      session.id,
+                                    ).catch((reason) =>
+                                      setActionError(String(reason)),
+                                    );
+                                  });
+                                }
+                              : undefined
+                          }
+                          onSelect={() =>
+                            onSelect({
+                              hostId: catalog.host.id,
+                              projectId: project.id,
+                              sessionId: session.id,
+                            })
+                          }
+                        />
+                      );
+                    })}
                     {sessions.length > count || count > 5 ? (
                       <div className="gyro-sidebar-more-actions">
                         {sessions.length > count ? (

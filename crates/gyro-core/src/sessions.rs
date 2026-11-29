@@ -1,3 +1,4 @@
+mod artifact_storage;
 mod code_review_storage;
 mod context_query;
 mod feature_lifecycle;
@@ -14,6 +15,8 @@ mod workflow_storage;
 pub use project_import_storage::{ProjectImportCommit, SessionImportSource};
 
 use crate::capabilities::ProjectCapabilityPolicy;
+use crate::efficiency::checkpoint::VerificationEvidence;
+use crate::json_bytes::fits_json_byte_limit;
 use crate::paths::{reject_unsafe_private_file, secure_private_file, GyroPaths};
 use crate::worktrees::validate_branch_name;
 use anyhow::{anyhow, Context, Result};
@@ -22,6 +25,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Component;
@@ -45,7 +49,7 @@ const MAX_SESSION_EVENT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const TRUNCATED_SESSION_EVENT_MARKER: &str = "… [truncated]";
 const MAX_MUTATION_PROPOSAL_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 /// Bump when additive schema migrations change so reopen skips table_info scans.
-pub(crate) const SESSION_STORE_SCHEMA_VERSION: i32 = 18;
+pub(crate) const SESSION_STORE_SCHEMA_VERSION: i32 = 19;
 /// Ceiling for one delete's sub-agent cleanup, so a cycle in the data — which
 /// the write path cannot create — cannot spin forever.
 const MAX_SUBAGENT_SESSION_TREE: usize = 256;
@@ -450,6 +454,7 @@ impl Default for CreateSessionContext {
 pub struct SessionStore {
     paths: GyroPaths,
     conn: crate::sqlite::PooledConnection,
+    provider_spend_snapshot: RefCell<Option<crate::usage::ProviderSpendSnapshot>>,
 }
 
 impl SessionStore {
@@ -459,7 +464,11 @@ impl SessionStore {
         let conn = crate::sqlite::open_pooled_database(&paths.database_path)
             .map_err(|error| anyhow!("open {}: {error:#}", paths.database_path.display()))?;
         secure_private_file(&paths.database_path)?;
-        let store = Self { paths, conn };
+        let store = Self {
+            paths,
+            conn,
+            provider_spend_snapshot: RefCell::default(),
+        };
         store
             .conn
             .ensure_schema(crate::sqlite::StoreSchema::Sessions, || store.initialize())?;
@@ -1112,6 +1121,27 @@ impl SessionStore {
             .map_err(Into::into)
     }
 
+    pub fn mutation_proposal_status_for_turn(
+        &self,
+        proposal_id: Uuid,
+        session_id: Uuid,
+        turn_id: Option<Uuid>,
+    ) -> Result<Option<MutationProposalStatus>> {
+        let status: Option<String> = self
+            .conn
+            .query_row(
+                "select status from mutation_proposals where id = ?1 and session_id = ?2 and turn_id is ?3",
+                params![
+                    proposal_id.to_string(),
+                    session_id.to_string(),
+                    turn_id.map(|id| id.to_string()),
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(status.as_deref().map(MutationProposalStatus::from_str))
+    }
+
     pub fn list_pending_mutation_proposals(
         &self,
         session_id: Uuid,
@@ -1124,6 +1154,30 @@ impl SessionStore {
         let rows = stmt.query_map(params![session_id.to_string()], row_to_mutation_proposal)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    pub fn has_unresolved_mutations(&self, session_id: Uuid, turn_ids: &[Uuid]) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "select exists(select 1 from mutation_proposals
+             where session_id = ?1 and status in ('pending', 'applying')
+               and turn_id in (select value from json_each(?2)))",
+            params![session_id.to_string(), serde_json::to_string(turn_ids)?],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn has_applied_workspace_edit_after(
+        &self,
+        session_id: Uuid,
+        workspace: &str,
+        observed_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "select exists(select 1 from mutation_proposals
+             where session_id = ?1 and status = 'applied' and workspace_path = ?2 and updated_at > ?3)",
+            params![session_id.to_string(), workspace, observed_at.to_rfc3339()],
+            |row| row.get(0),
+        )?)
     }
 
     /// Pending proposals that have not yet been written into the session event
@@ -1470,21 +1524,27 @@ impl SessionStore {
         policy.updated_at = Utc::now();
         policy.validate()?;
         let encoded = serde_json::to_string(&policy)?;
-        self.conn.execute(
+        let saved = self.conn.execute(
             "insert into project_capability_policies
              (workspace_key, policy_json, revision, updated_at)
              values (?1, ?2, ?3, ?4)
              on conflict(workspace_key) do update set
                policy_json = excluded.policy_json,
                revision = excluded.revision,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at
+             where project_capability_policies.revision = ?5",
             params![
                 policy.workspace_key,
                 encoded,
                 policy.revision,
                 policy.updated_at.to_rfc3339(),
+                current.revision,
             ],
         )?;
+        anyhow::ensure!(
+            saved == 1,
+            "capability policy changed; reload and try again"
+        );
         Ok(policy)
     }
 
@@ -1589,18 +1649,6 @@ impl SessionStore {
         if let Err(error) = self.catch_up_turn_index_locked(session_id, &events_path, &mut file) {
             eprintln!("session event was saved but its turn indexes need recovery: {error}");
         }
-        drop(event_lock);
-        drop(file);
-
-        if let Err(error) = self.conn.execute(
-            "update sessions set updated_at = ?1 where id = ?2",
-            params![event.created_at.to_rfc3339(), session_id.to_string()],
-        ) {
-            // The JSONL event is already fsynced and is the durable source of
-            // truth. Treat the SQLite timestamp as a repairable index update so
-            // callers do not retry and duplicate a successfully appended event.
-            eprintln!("session event was saved but its updated_at index was not: {error}");
-        }
         Ok(event)
     }
 
@@ -1612,6 +1660,14 @@ impl SessionStore {
         turn_id: Uuid,
     ) -> Result<Option<String>> {
         self.ensure_turn_index(session_id)?;
+        self.indexed_provider_status_for_turn(session_id, turn_id)
+    }
+
+    fn indexed_provider_status_for_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Option<String>> {
         self.conn
             .query_row(
                 "select status from session_turn_status
@@ -1643,16 +1699,60 @@ impl SessionStore {
     ///
     /// [`latest_provider_status_for_turn`]: Self::latest_provider_status_for_turn
     pub fn list_running_turns(&self) -> Result<Vec<(Uuid, Uuid)>> {
-        // A missing running row is just as important as a stale one. Inspect
-        // every session's watermark, not only the currently indexed runners.
+        // A missing running row is just as important as a stale one. Pre-load
+        // all turn-index watermarks in one query and compare cheap stat()
+        // metadata so unchanged sessions skip open/LOCK_EX/SHA-256 completely,
+        // and sessions without logs never create empty .jsonl files on disk.
+        let watermarks: std::collections::HashMap<String, (String, u64, String)> = {
+            let mut stmt = self.conn.prepare(
+                "select session_id, file_identity, indexed_bytes, file_modified
+                 from session_turn_index",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u64>(2)?,
+                        row.get::<_, String>(3)?,
+                    ),
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         let session_ids = self
             .conn
             .prepare("select id from sessions")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for id in session_ids {
-            if let Ok(id) = Uuid::parse_str(&id) {
-                self.ensure_turn_index(id)?;
+        for id_str in session_ids {
+            let Ok(id) = Uuid::parse_str(&id_str) else {
+                continue;
+            };
+            let events_path = self.session_events_path(id)?;
+            match std::fs::metadata(&events_path) {
+                Ok(meta) => {
+                    let current_id = turn_index::identity(&meta);
+                    let current_len = meta.len();
+                    let current_mod = meta.modified().ok().map(|m| format!("{m:?}"));
+                    if let (Some((wm_id, wm_len, wm_mod)), Some(cur_mod)) =
+                        (watermarks.get(&id_str), current_mod)
+                    {
+                        if *wm_id == current_id && *wm_len == current_len && *wm_mod == cur_mod {
+                            continue;
+                        }
+                    }
+                    self.ensure_turn_index(id)?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // Only reconcile missing logs if stale index rows exist.
+                    if watermarks.contains_key(&id_str) {
+                        self.ensure_turn_index(id)?;
+                    }
+                }
+                Err(_) => {
+                    self.ensure_turn_index(id)?;
+                }
             }
         }
         let mut statement = self.conn.prepare(
@@ -1694,6 +1794,7 @@ impl SessionStore {
         let mut events = Vec::with_capacity(entries.len());
         let mut chunks: Vec<Vec<u8>> = Vec::new();
         let mut chunk = Vec::new();
+        let mut line = Vec::new();
         let mut chunk_events = 0usize;
         for (message, payload, turn_id) in entries {
             let message = truncate_session_event_message(message);
@@ -1701,7 +1802,8 @@ impl SessionStore {
             let mut event =
                 SessionEvent::new(session_id, SessionEventKind::SystemEvent, message, payload);
             event.turn_id = turn_id;
-            let mut line = serde_json::to_vec(&event)?;
+            line.clear();
+            serde_json::to_writer(&mut line, &event)?;
             line.push(b'\n');
             if line.len() > MAX_SESSION_EVENT_LINE_BYTES {
                 eprintln!(
@@ -1746,24 +1848,48 @@ impl SessionStore {
         if let Err(error) = self.catch_up_turn_index_locked(session_id, &events_path, &mut file) {
             eprintln!("session event batch was saved but its turn indexes need recovery: {error}");
         }
-        drop(event_lock);
-        drop(file);
-
-        if let Some(last_event) = events.last() {
-            if let Err(error) = self.conn.execute(
-                "update sessions set updated_at = ?1 where id = ?2",
-                params![last_event.created_at.to_rfc3339(), session_id.to_string()],
-            ) {
-                eprintln!(
-                    "session event batch was saved but its updated_at index was not: {error}"
-                );
-            }
-        }
         Ok(events)
     }
 
     pub fn read_events(&self, session_id: Uuid) -> Result<Vec<SessionEvent>> {
         self.read_recent_events(session_id, MAX_SESSION_EVENTS_READ)
+    }
+
+    /// Read the bounded tail and identify its revision under the same log lock.
+    pub fn read_events_with_revision(
+        &self,
+        session_id: Uuid,
+    ) -> Result<(Vec<SessionEvent>, Option<String>)> {
+        self.read_recent_events_impl(session_id, MAX_SESSION_EVENTS_READ, true, |_| true)
+    }
+
+    /// Read conversation, handoff, and compaction signals from the same bounded
+    /// tail as `read_events`, with its revision for safe reuse in this turn.
+    pub fn read_prompt_history_events(
+        &self,
+        session_id: Uuid,
+    ) -> Result<(Vec<SessionEvent>, Option<String>)> {
+        self.read_recent_events_impl(
+            session_id,
+            MAX_SESSION_EVENTS_READ,
+            true,
+            line_can_affect_prompt_history,
+        )
+    }
+
+    /// Read the same bounded tail used to derive task state, screening out
+    /// unrelated event records before decoding their payloads.
+    pub fn read_task_checkpoint_source_events(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Vec<SessionEvent>> {
+        self.read_recent_events_impl(
+            session_id,
+            MAX_SESSION_EVENTS_READ,
+            false,
+            line_can_affect_task_checkpoint,
+        )
+        .map(|(events, _)| events)
     }
 
     /// Metadata-only display revision. Identity and modification time also
@@ -1778,29 +1904,7 @@ impl SessionStore {
         }
         let file = open_session_event_log_for_read(&path)?;
         let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)?;
-        let metadata = file.metadata()?;
-        let modified = metadata
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|time| time.as_nanos())
-            .unwrap_or(0);
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            format!("{}:{}", metadata.dev(), metadata.ino())
-        };
-        #[cfg(not(unix))]
-        let identity = metadata
-            .created()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|time| time.as_nanos())
-            .unwrap_or(0)
-            .to_string();
-        Ok(format!(
-            "{session_id}:{identity}:{}:{modified}",
-            metadata.len()
-        ))
+        transcript_file_revision(&file, session_id)
     }
 
     /// Complete display history. Provider context continues to use bounded reads.
@@ -1815,7 +1919,7 @@ impl SessionStore {
         let file = open_session_event_log_for_read(&events_path)?;
         let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)
             .with_context(|| format!("lock {} for transcript read", events_path.display()))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(&file);
         let mut events = Vec::new();
         let mut line_index = 0;
         while let Some(line) = read_bounded_session_event_line(&mut reader)? {
@@ -1834,11 +1938,32 @@ impl SessionStore {
     /// Walks complete events from the start of the log.
     ///
     /// `visit` returns `false` to stop. The returned flag is true when the walk
-    /// stopped early, and nothing past that point is read.
-    pub(crate) fn visit_transcript_events(
+    /// stopped early, and nothing past that point is read. The visitor runs
+    /// under a shared log lock and must not write to this session's log.
+    pub fn visit_transcript_events(
         &self,
         session_id: Uuid,
         mut visit: impl FnMut(&SessionEvent) -> bool,
+    ) -> Result<bool> {
+        self.visit_transcript_events_matching(session_id, |_| true, |event| visit(&event))
+    }
+
+    /// Walk complete prompt history, screening out unrelated log records
+    /// before decoding them. This has the same locking and stop contract as
+    /// `visit_transcript_events` and includes records older than the tail.
+    pub fn visit_prompt_history_events(
+        &self,
+        session_id: Uuid,
+        visit: impl FnMut(SessionEvent) -> bool,
+    ) -> Result<bool> {
+        self.visit_transcript_events_matching(session_id, line_can_affect_prompt_history, visit)
+    }
+
+    fn visit_transcript_events_matching(
+        &self,
+        session_id: Uuid,
+        include_line: impl Fn(&str) -> bool,
+        mut visit: impl FnMut(SessionEvent) -> bool,
     ) -> Result<bool> {
         let session = self
             .get_session(session_id)?
@@ -1850,14 +1975,21 @@ impl SessionStore {
         let file = open_session_event_log_for_read(&events_path)?;
         let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)
             .with_context(|| format!("lock {} for transcript read", events_path.display()))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(&file);
+        let mut bytes = Vec::new();
         let mut line_index = 0;
-        while let Some(line) = read_bounded_session_event_line(&mut reader)? {
-            if !line.trim().is_empty() {
+        while let Some((_, terminated)) = read_bounded_session_event_bytes(&mut reader, &mut bytes)?
+        {
+            let line = match std::str::from_utf8(&bytes) {
+                Ok(line) => line,
+                Err(_) if !terminated => break,
+                Err(error) => return Err(error).context("session event log is not valid UTF-8"),
+            };
+            if !line.trim().is_empty() && include_line(line) {
                 if let Some(event) =
-                    parse_session_event_line_or_skip(&events_path, line_index, &line)
+                    parse_session_event_line_or_skip(&events_path, line_index, line)
                 {
-                    if !visit(&event) {
+                    if !visit(event) {
                         return Ok(true);
                     }
                 }
@@ -1872,42 +2004,119 @@ impl SessionStore {
         session_id: Uuid,
         max_recent_events: usize,
     ) -> Result<Vec<SessionEvent>> {
-        let session = self
-            .get_session(session_id)?
-            .ok_or_else(|| anyhow!("unknown session {session_id}"))?;
-        let events_path = self.session_events_path(session.id)?;
+        self.read_recent_events_impl(session_id, max_recent_events, false, |_| true)
+            .map(|(events, _)| events)
+    }
 
-        if !events_path.exists() {
-            return Ok(Vec::new());
-        }
-
-        let mut file = open_session_event_log_for_read(&events_path)?;
-        let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)
-            .with_context(|| format!("lock {} for read", events_path.display()))?;
-        let first_line = read_bounded_session_event_line(&mut BufReader::new(file.try_clone()?))?;
-        let recent_lines = read_recent_event_lines(&mut file, max_recent_events)?;
+    fn read_recent_events_impl(
+        &self,
+        session_id: Uuid,
+        max_recent_events: usize,
+        include_revision: bool,
+        include_line: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<SessionEvent>, Option<String>)> {
+        let RecentEventLog {
+            path,
+            first_line,
+            tail,
+            revision,
+        } = self.read_recent_event_log(session_id, max_recent_events, include_revision)?;
+        // Keep the selected lines as slices into the tail buffer until JSON
+        // parsing has taken ownership of the event fields it needs.
+        let recent_lines = tail
+            .lines()
+            .rev()
+            .take(max_recent_events)
+            .collect::<Vec<_>>();
         let mut events = recent_lines
-            .iter()
+            .into_iter()
+            .rev()
             .enumerate()
             .filter_map(|(index, line)| {
-                if line.is_empty() {
+                if line.is_empty() || !include_line(line) {
                     None
                 } else {
-                    parse_session_event_line_or_skip(&events_path, index, line)
+                    parse_session_event_line_or_skip(&path, index, line)
                 }
             })
             .collect::<Vec<_>>();
-        if let Some(first_event) = first_line
-            .filter(|line| !line.trim().is_empty())
-            .and_then(|line| parse_session_event_line_or_skip(&events_path, 0, &line))
-        {
-            if first_event.kind == SessionEventKind::SessionCreated
-                && !events.iter().any(|item| item.id == first_event.id)
-            {
+        if let Some(first_event) = session_created_from_first_line(&path, first_line.as_deref()) {
+            if !events.iter().any(|item| item.id == first_event.id) {
                 events.insert(0, first_event);
             }
         }
-        Ok(events)
+        Ok((events, revision))
+    }
+
+    /// Visit the same bounded snapshot as `read_events`, newest first, without
+    /// retaining decoded events. Return `false` from the visitor to stop.
+    pub fn visit_recent_events_newest_first(
+        &self,
+        session_id: Uuid,
+        mut visit: impl FnMut(&SessionEvent) -> bool,
+    ) -> Result<()> {
+        let log = self.read_recent_event_log(session_id, MAX_SESSION_EVENTS_READ, false)?;
+        let mut creation = session_created_from_first_line(&log.path, log.first_line.as_deref());
+        for (index, line) in log
+            .tail
+            .lines()
+            .rev()
+            .take(MAX_SESSION_EVENTS_READ)
+            .enumerate()
+        {
+            if line.is_empty() {
+                continue;
+            }
+            let Some(event) = parse_session_event_line_or_skip(&log.path, index, line) else {
+                continue;
+            };
+            if creation.as_ref().is_some_and(|first| first.id == event.id) {
+                creation = None;
+            }
+            if !visit(&event) {
+                return Ok(());
+            }
+        }
+        if let Some(event) = creation.as_ref() {
+            visit(event);
+        }
+        Ok(())
+    }
+
+    fn read_recent_event_log(
+        &self,
+        session_id: Uuid,
+        max_recent_events: usize,
+        include_revision: bool,
+    ) -> Result<RecentEventLog> {
+        let session = self
+            .get_session(session_id)?
+            .ok_or_else(|| anyhow!("unknown session {session_id}"))?;
+        let path = self.session_events_path(session.id)?;
+
+        if !path.exists() {
+            return Ok(RecentEventLog {
+                path,
+                first_line: None,
+                tail: String::new(),
+                revision: include_revision.then(|| format!("{session_id}:missing")),
+            });
+        }
+
+        let mut file = open_session_event_log_for_read(&path)?;
+        let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)
+            .with_context(|| format!("lock {} for read", path.display()))?;
+        let revision = include_revision
+            .then(|| transcript_file_revision(&file, session_id).ok())
+            .flatten();
+        let first_line = read_bounded_session_event_line(&mut BufReader::new(file.try_clone()?))?;
+        let tail = read_recent_event_tail(&mut file, max_recent_events)?;
+        Ok(RecentEventLog {
+            path,
+            first_line,
+            tail,
+            revision,
+        })
     }
 
     /// The workspace-context event a turn already persisted, if any.
@@ -1957,16 +2166,67 @@ impl SessionStore {
     /// Read durable chat context independently of the bounded transcript tail.
     /// The SQLite rows are a rebuildable index over JSONL, never its source of truth.
     pub fn read_context_events(&self, session_id: Uuid) -> Result<Vec<SessionEvent>> {
-        self.read_context_events_filtered(session_id, false)
+        self.read_context_events_filtered(
+            session_id,
+            context_query::ALL_CONTEXT,
+            [session_id.to_string()],
+        )
+    }
+    /// Read the ordered goal changes, including earlier revisions and clears.
+    pub fn read_goal_events(&self, session_id: Uuid) -> Result<Vec<SessionEvent>> {
+        self.read_context_events_filtered(
+            session_id,
+            context_query::GOAL_CONTEXT,
+            [session_id.to_string()],
+        )
     }
     /// Latest structured records plus durable routing evidence, without loading every old checkpoint.
     pub fn read_efficiency_context_events(&self, session_id: Uuid) -> Result<Vec<SessionEvent>> {
-        self.read_context_events_filtered(session_id, true)
+        self.read_context_events_filtered(
+            session_id,
+            context_query::EFFICIENCY_CONTEXT,
+            [session_id.to_string()],
+        )
     }
+
+    pub fn read_workspace_test_outcomes_for_turns(
+        &self,
+        session_id: Uuid,
+        turn_ids: &[Uuid],
+    ) -> Result<Vec<SessionEvent>> {
+        self.read_context_events_filtered(
+            session_id,
+            context_query::WORKSPACE_TEST_OUTCOMES_FOR_TURNS,
+            params![session_id.to_string(), serde_json::to_string(turn_ids)?],
+        )
+    }
+
+    /// Retrieve the durable exit evidence for an exact session and workspace output.
+    pub fn read_workspace_output_receipt(
+        &self,
+        session_id: Uuid,
+        workspace: &str,
+        output_id: &str,
+    ) -> Result<Option<(VerificationEvidence, DateTime<Utc>)>> {
+        Ok(self
+            .read_context_events_filtered(
+                session_id,
+                context_query::WORKSPACE_OUTPUT_RECEIPT,
+                params![session_id.to_string(), workspace, output_id],
+            )?
+            .into_iter()
+            .next()
+            .and_then(|event| {
+                VerificationEvidence::from_task_event(&event, workspace)
+                    .map(|receipt| (receipt, event.created_at))
+            }))
+    }
+
     fn read_context_events_filtered(
         &self,
         session_id: Uuid,
-        efficiency: bool,
+        sql: &str,
+        query_params: impl rusqlite::Params,
     ) -> Result<Vec<SessionEvent>> {
         self.ensure_turn_index(session_id)?;
         let session = self
@@ -2052,7 +2312,8 @@ impl SessionStore {
                         | SessionEventKind::ChatModeChanged
                         | SessionEventKind::TaskCheckpoint
                 ) || (event.kind == SessionEventKind::SystemEvent
-                    && event.payload["kind"] == "efficiency-phase-route")
+                    && (event.payload["kind"] == "efficiency-phase-route"
+                        || event.payload["workspaceTaskOutcome"].is_object()))
                 {
                     context_events.push((offset, event));
                 }
@@ -2123,15 +2384,8 @@ impl SessionStore {
             transaction.commit()?;
         }
 
-        let sql = if efficiency {
-            context_query::EFFICIENCY_CONTEXT
-        } else {
-            "select event_json from session_context_events where session_id = ?1 order by log_offset asc"
-        };
         let mut statement = self.conn.prepare(sql)?;
-        let rows = statement.query_map(params![session_id.to_string()], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows = statement.query_map(query_params, |row| row.get::<_, String>(0))?;
         rows.map(|row| {
             let encoded = row?;
             serde_json::from_str(&encoded).map_err(Into::into)
@@ -2171,7 +2425,7 @@ impl SessionStore {
         let file = open_session_event_log_for_read(&events_path)?;
         let _lock = lock_session_event_file(&file, SessionEventFileLockKind::Shared)
             .with_context(|| format!("lock {} for read", events_path.display()))?;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(&file);
         // Raw lines only: parsing every line up to the cursor made each "load
         // earlier" page cost the whole history. Only a line that mentions the
         // cursor id is parsed to confirm it, and only the page itself is
@@ -2286,6 +2540,7 @@ impl SessionStore {
         workflow_storage::ensure_schema(&self.conn)?;
         workflow_drafts::ensure_schema(&self.conn)?;
         review_fix_storage::ensure_schema(&self.conn)?;
+        artifact_storage::ensure_schema(&self.conn)?;
         Ok(())
     }
 
@@ -2322,6 +2577,7 @@ impl SessionStore {
         workflow_storage::ensure_schema(&self.conn)?;
         workflow_drafts::ensure_schema(&self.conn)?;
         review_fix_storage::ensure_schema(&self.conn)?;
+        artifact_storage::ensure_schema(&self.conn)?;
         self.conn
             .pragma_update(None, "user_version", SESSION_STORE_SCHEMA_VERSION)?;
         Ok(())
@@ -2441,6 +2697,17 @@ impl SessionStore {
                updated_at text not null,
                primary key (session_id, turn_id),
                foreign key (session_id) references sessions(id) on delete cascade
+             );
+
+             create index if not exists idx_session_turn_status_running
+             on session_turn_status(updated_at asc) where status = 'running';
+
+             create table if not exists session_turn_retry_evidence (
+               session_id text not null references sessions(id) on delete cascade,
+               turn_id text not null,
+               interrupted integer not null,
+               tool_work integer not null,
+               primary key (session_id, turn_id)
              );
 
              create table if not exists session_turn_index (
@@ -2628,6 +2895,19 @@ impl SessionStore {
         crate::usage_receipts::task_tokens(&self.conn, session_id, turn_id)
     }
 
+    /// Count direct ledger entries for one turn, including supporting calls.
+    pub fn turn_usage_call_count(&self, session_id: Uuid, turn_id: Uuid) -> Result<usize> {
+        crate::usage_receipts::turn_call_count(&self.conn, session_id, turn_id)
+    }
+
+    pub fn direct_turn_usage_tokens(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Option<crate::usage::UsageTokens>> {
+        crate::usage_receipts::direct_turn_tokens(&self.conn, session_id, turn_id)
+    }
+
     pub fn provider_usage_outside_turn_since(
         &self,
         provider_id: &str,
@@ -2697,6 +2977,20 @@ impl SessionStore {
         since: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::usage::UsageTotals> {
         crate::usage::provider_usage_totals_since(&self.conn, provider_id, since)
+    }
+
+    /// Count committed spend for a provider budget refresh.
+    pub fn provider_token_spend_since(
+        &self,
+        provider_id: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<u64> {
+        crate::usage::provider_token_spend_since(
+            &self.conn,
+            provider_id,
+            since,
+            &mut self.provider_spend_snapshot.borrow_mut(),
+        )
     }
 
     /// Keep the newest plan-limit reading for each window a provider named.
@@ -2770,6 +3064,48 @@ impl SessionStore {
     }
 }
 
+struct RecentEventLog {
+    path: PathBuf,
+    first_line: Option<String>,
+    tail: String,
+    revision: Option<String>,
+}
+
+fn session_created_from_first_line(path: &Path, line: Option<&str>) -> Option<SessionEvent> {
+    line.filter(|line| !line.trim().is_empty())
+        .and_then(|line| parse_session_event_line_or_skip(path, 0, line))
+        .filter(|event| event.kind == SessionEventKind::SessionCreated)
+}
+
+/// Check for a spoken turn, checkpoint, model switch, or occupancy signal
+/// before decoding an event. A marker anywhere is enough to pass the line to
+/// the ordinary parser. Unicode escapes can disguise a marker in imported
+/// JSONL, so those lines always get parsed as well.
+fn line_can_affect_prompt_history(line: &str) -> bool {
+    static MARKERS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(concat!(
+            r#""(?:session-created|user-message|assistant-message|contextSummary|contextUsage|model-switch)""#,
+            r#"|"activityKind"\s*:\s*"context"|\\u"#,
+        ))
+        .expect("valid prompt history markers")
+    });
+    MARKERS.is_match(line.as_bytes())
+}
+
+fn line_can_affect_task_checkpoint(line: &str) -> bool {
+    // Structured checkpoints come from the durable context index. The tail
+    // supplies conversation, goal/plan changes, and verification/routing
+    // receipts, including legacy test and task capability IDs.
+    static MARKERS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(concat!(
+            r#""(?:user-message|assistant-message|goal-updated|plan-updated|task-check-recorded|workspaceTaskOutcome|efficiency-phase-route)""#,
+            r#"|run_(?:test|task)|\\u"#,
+        ))
+        .expect("valid task checkpoint markers")
+    });
+    MARKERS.is_match(line.as_bytes())
+}
+
 fn provider_status_from_payload(payload: &Value) -> Option<String> {
     let object = payload.as_object()?;
     if object.get("kind")?.as_str()? != "provider-status" {
@@ -2792,7 +3128,8 @@ fn open_session_event_log_for_append(path: &Path) -> Result<File> {
     let file = options
         .open(path)
         .with_context(|| format!("open {}", path.display()))?;
-    if !file.metadata()?.file_type().is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() {
         return Err(anyhow!(
             "session event path is not a regular file: {}",
             path.display()
@@ -2801,7 +3138,9 @@ fn open_session_event_log_for_append(path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        if metadata.permissions().mode() & 0o7777 != 0o600 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
     }
     Ok(file)
 }
@@ -2838,6 +3177,32 @@ fn repair_partial_session_event_tail(file: &mut File, path: &Path) -> Result<()>
     Ok(())
 }
 
+fn transcript_file_revision(file: &File, session_id: Uuid) -> Result<String> {
+    let metadata = file.metadata()?;
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| time.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", metadata.dev(), metadata.ino())
+    };
+    #[cfg(not(unix))]
+    let identity = metadata
+        .created()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|time| time.as_nanos())
+        .unwrap_or(0)
+        .to_string();
+    Ok(format!(
+        "{session_id}:{identity}:{}:{modified}",
+        metadata.len()
+    ))
+}
+
 fn open_session_event_log_for_read(path: &Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -2866,7 +3231,7 @@ enum SessionEventFileLockKind {
 
 struct SessionEventFileLock {
     #[cfg(unix)]
-    descriptor: std::os::fd::RawFd,
+    file: File,
 }
 
 fn lock_session_event_file(
@@ -2877,14 +3242,20 @@ fn lock_session_event_file(
     {
         use std::os::fd::AsRawFd;
 
-        let descriptor = file.as_raw_fd();
+        // Clone the handle so the guard owns an open descriptor referencing the
+        // same open file description. Drop always unlocks a valid fd even if
+        // the caller moves or drops `file` first.
+        let owned = file
+            .try_clone()
+            .context("clone session event file for lock")?;
+        let descriptor = owned.as_raw_fd();
         let operation = match kind {
             SessionEventFileLockKind::Shared => libc::LOCK_SH,
             SessionEventFileLockKind::Exclusive => libc::LOCK_EX,
         };
         loop {
             if unsafe { libc::flock(descriptor, operation) } == 0 {
-                return Ok(SessionEventFileLock { descriptor });
+                return Ok(SessionEventFileLock { file: owned });
             }
             let error = std::io::Error::last_os_error();
             if error.kind() != std::io::ErrorKind::Interrupted {
@@ -2904,7 +3275,8 @@ impl Drop for SessionEventFileLock {
     fn drop(&mut self) {
         #[cfg(unix)]
         unsafe {
-            libc::flock(self.descriptor, libc::LOCK_UN);
+            use std::os::fd::AsRawFd;
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -2916,9 +3288,28 @@ fn read_bounded_session_event_line(reader: &mut impl BufRead) -> Result<Option<S
 /// The decoded record and its exact consumed byte count, before trimming CRLF.
 fn read_bounded_session_event_record(reader: &mut impl BufRead) -> Result<Option<(String, usize)>> {
     let mut bytes = Vec::new();
+    let Some((read, has_trailing_newline)) = read_bounded_session_event_bytes(reader, &mut bytes)?
+    else {
+        return Ok(None);
+    };
+    match String::from_utf8(bytes) {
+        Ok(line) => Ok(Some((line, read))),
+        // An interrupted append can stop inside a UTF-8 character. Leave
+        // those bytes unconsumed by the context index until append repairs
+        // the tail; completed records must still decode strictly.
+        Err(_) if !has_trailing_newline => Ok(None),
+        Err(error) => Err(error).context("session event log is not valid UTF-8"),
+    }
+}
+
+fn read_bounded_session_event_bytes(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+) -> Result<Option<(usize, bool)>> {
+    bytes.clear();
     let read = reader
         .take((MAX_SESSION_EVENT_LINE_BYTES + 1) as u64)
-        .read_until(b'\n', &mut bytes)?;
+        .read_until(b'\n', bytes)?;
     if read == 0 {
         return Ok(None);
     }
@@ -2935,14 +3326,7 @@ fn read_bounded_session_event_record(reader: &mut impl BufRead) -> Result<Option
     {
         bytes.pop();
     }
-    match String::from_utf8(bytes) {
-        Ok(line) => Ok(Some((line, read))),
-        // An interrupted append can stop inside a UTF-8 character. Leave
-        // those bytes unconsumed by the context index until append repairs
-        // the tail; completed records must still decode strictly.
-        Err(_) if !has_trailing_newline => Ok(None),
-        Err(error) => Err(error).context("session event log is not valid UTF-8"),
-    }
+    Ok(Some((read, has_trailing_newline)))
 }
 
 /// Visits complete event lines from the end of the log, newest first.
@@ -3010,13 +3394,13 @@ fn visit_recent_event_lines(
     Ok(false)
 }
 
-fn read_recent_event_lines(file: &mut std::fs::File, max_lines: usize) -> Result<Vec<String>> {
+fn read_recent_event_tail(file: &mut std::fs::File, max_lines: usize) -> Result<String> {
     if max_lines == 0 {
-        return Ok(Vec::new());
+        return Ok(String::new());
     }
     let file_len = file.seek(SeekFrom::End(0))?;
     if file_len == 0 {
-        return Ok(Vec::new());
+        return Ok(String::new());
     }
 
     let mut chunks = Vec::new();
@@ -3047,24 +3431,30 @@ fn read_recent_event_lines(file: &mut std::fs::File, max_lines: usize) -> Result
         let mut chunk = vec![0; chunk_len];
         file.read_exact(&mut chunk)?;
         bytes_read += chunk_len;
-        for byte in chunk.iter().rev() {
-            if *byte == b'\n' {
-                newline_count += 1;
-                current_line_bytes = 0;
-            } else {
-                current_line_bytes += 1;
-                if current_line_bytes > MAX_SESSION_EVENT_LINE_BYTES {
-                    return Err(anyhow!(
-                        "session event line exceeds the {} byte limit",
-                        MAX_SESSION_EVENT_LINE_BYTES
-                    ));
-                }
-            }
+        let mut end = chunk.len();
+        for newline in memchr::memrchr_iter(b'\n', &chunk) {
+            current_line_bytes += end - newline - 1;
+            anyhow::ensure!(
+                current_line_bytes <= MAX_SESSION_EVENT_LINE_BYTES,
+                "session event line exceeds the {} byte limit",
+                MAX_SESSION_EVENT_LINE_BYTES
+            );
+            newline_count += 1;
+            current_line_bytes = 0;
+            end = newline;
         }
+        current_line_bytes += end;
+        anyhow::ensure!(
+            current_line_bytes <= MAX_SESSION_EVENT_LINE_BYTES,
+            "session event line exceeds the {} byte limit",
+            MAX_SESSION_EVENT_LINE_BYTES
+        );
         chunks.push(chunk);
     }
-    chunks.reverse();
-    let mut bytes = chunks.into_iter().flatten().collect::<Vec<_>>();
+    let mut bytes = Vec::with_capacity(bytes_read);
+    for chunk in chunks.into_iter().rev() {
+        bytes.extend_from_slice(&chunk);
+    }
     if position > 0 {
         if let Some(first_newline) = bytes.iter().position(|byte| *byte == b'\n') {
             bytes.drain(..=first_newline);
@@ -3084,12 +3474,7 @@ fn read_recent_event_lines(file: &mut std::fs::File, max_lines: usize) -> Result
             bytes.truncate(tail_start);
         }
     }
-    let text = String::from_utf8(bytes).context("session event log is not valid UTF-8")?;
-    let mut lines = text.lines().map(str::to_string).collect::<Vec<_>>();
-    if lines.len() > max_lines {
-        lines.drain(..lines.len() - max_lines);
-    }
-    Ok(lines)
+    String::from_utf8(bytes).context("session event log is not valid UTF-8")
 }
 
 fn row_to_provider_session_binding(
@@ -3311,8 +3696,7 @@ fn normalize_mutation_path(path: String) -> Result<String> {
 }
 
 fn validate_session_event_payload(payload: Value) -> Result<Value> {
-    let encoded = serde_json::to_vec(&payload)?;
-    if encoded.len() > MAX_SESSION_EVENT_PAYLOAD_BYTES {
+    if !fits_json_byte_limit(&payload, MAX_SESSION_EVENT_PAYLOAD_BYTES)? {
         return Err(anyhow!(
             "session event payload cannot exceed {MAX_SESSION_EVENT_PAYLOAD_BYTES} bytes"
         ));
@@ -3324,12 +3708,14 @@ fn validate_session_event_payload(payload: Value) -> Result<Value> {
 /// marker when anything was removed. Works in characters, so the cut is always
 /// on a UTF-8 boundary.
 fn truncate_chars_with_marker(text: &str, max_chars: usize) -> Option<String> {
-    if text.chars().count() <= max_chars {
+    if text.len() <= max_chars || text.chars().count() <= max_chars {
         return None;
     }
     let marker_chars = TRUNCATED_SESSION_EVENT_MARKER.chars().count();
     let kept = max_chars.saturating_sub(marker_chars);
-    let mut truncated = text.chars().take(kept).collect::<String>();
+    let (end, _) = text.char_indices().nth(kept)?;
+    let mut truncated = String::with_capacity(end + TRUNCATED_SESSION_EVENT_MARKER.len());
+    truncated.push_str(&text[..end]);
     truncated.push_str(TRUNCATED_SESSION_EVENT_MARKER);
     Some(truncated)
 }
@@ -3344,8 +3730,7 @@ fn truncate_session_event_message(message: String) -> String {
 /// until it fits, and mark it `payloadTruncated`. A payload whose bulk is not
 /// in strings keeps only its small top-level fields.
 fn fit_session_event_payload(payload: Value) -> Result<Value> {
-    let encoded_len = serde_json::to_vec(&payload)?.len();
-    if encoded_len <= MAX_SESSION_EVENT_PAYLOAD_BYTES {
+    if fits_json_byte_limit(&payload, MAX_SESSION_EVENT_PAYLOAD_BYTES)? {
         return Ok(payload);
     }
     // Short strings (ids, kinds, statuses) are never cut: a payload that only
@@ -3356,24 +3741,23 @@ fn fit_session_event_payload(payload: Value) -> Result<Value> {
         if cap < 256 {
             break;
         }
-        let mut candidate = payload.clone();
-        cap_json_strings(&mut candidate, cap);
+        let mut candidate = clone_with_capped_json_strings(&payload, cap);
         mark_payload_truncated(&mut candidate);
-        if serde_json::to_vec(&candidate)?.len() <= MAX_SESSION_EVENT_PAYLOAD_BYTES {
+        if fits_json_byte_limit(&candidate, MAX_SESSION_EVENT_PAYLOAD_BYTES)? {
             return Ok(candidate);
         }
     }
     let mut reduced = serde_json::Map::new();
     if let Value::Object(object) = &payload {
         for (key, value) in object {
-            if serde_json::to_vec(value)?.len() <= 1024 {
+            if fits_json_byte_limit(value, 1024)? {
                 reduced.insert(key.clone(), value.clone());
             }
         }
     }
     let mut reduced = Value::Object(reduced);
     mark_payload_truncated(&mut reduced);
-    if serde_json::to_vec(&reduced)?.len() <= MAX_SESSION_EVENT_PAYLOAD_BYTES {
+    if fits_json_byte_limit(&reduced, MAX_SESSION_EVENT_PAYLOAD_BYTES)? {
         return Ok(reduced);
     }
     Ok(serde_json::json!({ "payloadTruncated": true }))
@@ -3396,20 +3780,29 @@ fn longest_json_string_chars(value: &Value) -> usize {
     }
 }
 
-fn cap_json_strings(value: &mut Value, max_chars: usize) {
+fn clone_with_capped_json_strings(value: &Value, max_chars: usize) -> Value {
     match value {
-        Value::String(text) => {
-            if let Some(truncated) = truncate_chars_with_marker(text, max_chars) {
-                *text = truncated;
-            }
-        }
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| cap_json_strings(item, max_chars)),
-        Value::Object(object) => object
-            .values_mut()
-            .for_each(|item| cap_json_strings(item, max_chars)),
-        _ => {}
+        Value::String(text) => Value::String(
+            truncate_chars_with_marker(text, max_chars).unwrap_or_else(|| text.clone()),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| clone_with_capped_json_strings(item, max_chars))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        clone_with_capped_json_strings(value, max_chars),
+                    )
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
     }
 }
 
@@ -4137,6 +4530,44 @@ mod tests {
                 .as_deref(),
             Some("done")
         );
+        assert_eq!(
+            store.get_session(session.id).unwrap().unwrap().updated_at,
+            event.created_at
+        );
+    }
+
+    #[test]
+    fn late_event_cannot_move_session_activity_backwards() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "Concurrent writers")
+            .unwrap();
+        let latest = store
+            .append_event(
+                session.id,
+                SessionEventKind::SystemEvent,
+                "latest",
+                Value::Null,
+            )
+            .unwrap();
+        let mut earlier = SessionEvent::new(
+            session.id,
+            SessionEventKind::SystemEvent,
+            "earlier",
+            Value::Null,
+        );
+        earlier.created_at = latest.created_at - chrono::TimeDelta::seconds(1);
+        append_raw_lines(
+            &session.events_path,
+            &[serde_json::to_string(&earlier).unwrap()],
+        );
+
+        store.ensure_turn_index(session.id).unwrap();
+        assert_eq!(
+            store.get_session(session.id).unwrap().unwrap().updated_at,
+            latest.created_at
+        );
     }
 
     #[test]
@@ -4230,6 +4661,225 @@ mod tests {
         assert_eq!(appended[2].message, "activity 2");
         assert!(appended.iter().all(|event| event.turn_id == Some(turn_id)));
         assert_eq!(store.read_events(session.id).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn prompt_history_read_keeps_spoken_turns_and_context_signals() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "read prompt history")
+            .unwrap();
+        let append = |kind, payload| {
+            store
+                .append_event(session.id, kind, "fixture", payload)
+                .unwrap()
+        };
+        let cases = [
+            (
+                SessionEventKind::CommandOutput,
+                serde_json::json!({"output":"x".repeat(16_000)}),
+                false,
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"kind":"provider-activity","activityKind":"tool"}),
+                false,
+            ),
+            (SessionEventKind::UserMessage, Value::Null, true),
+            (SessionEventKind::AssistantMessage, Value::Null, true),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"kind":"model-switch"}),
+                true,
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"contextSummary":"earlier decisions"}),
+                true,
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({
+                    "kind":"provider-activity","activityKind":"context",
+                    "activityId":"context-compaction-1","status":"done",
+                }),
+                true,
+            ),
+            (
+                SessionEventKind::CommandOutput,
+                serde_json::json!({"contextUsage":{"inputTokens":500}}),
+                true,
+            ),
+        ];
+        let mut expected = vec![store.read_events(session.id).unwrap()[0].id];
+        for (kind, payload, keep) in cases {
+            let event = append(kind, payload);
+            if keep {
+                expected.push(event.id);
+            }
+        }
+        let (projected, revision) = store.read_prompt_history_events(session.id).unwrap();
+        assert_eq!(
+            projected.iter().map(|event| event.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            revision.unwrap(),
+            store.transcript_revision(session.id).unwrap()
+        );
+        assert_eq!(
+            store.read_events(session.id).unwrap().len(),
+            projected.len() + 2
+        );
+        // Imported records may escape a key or reorder the header.
+        assert!(line_can_affect_prompt_history(
+            r#"{"payload":{"\u0063ontextUsage":{"inputTokens":2}},"kind":"command-output"}"#
+        ));
+    }
+
+    #[test]
+    fn newest_first_session_scan_matches_the_bounded_tail_and_can_stop() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "Latest events")
+            .unwrap();
+        let path = store.session_events_path(session.id).unwrap();
+        let assert_same_events = || {
+            let expected = store.read_events(session.id).unwrap();
+            let mut ids = Vec::new();
+            store
+                .visit_recent_events_newest_first(session.id, |event| {
+                    ids.push(event.id);
+                    true
+                })
+                .unwrap();
+            assert_eq!(
+                ids,
+                expected
+                    .iter()
+                    .rev()
+                    .map(|event| event.id)
+                    .collect::<Vec<_>>()
+            );
+            ids
+        };
+        assert_eq!(assert_same_events().len(), 1);
+
+        let mut writer =
+            std::io::BufWriter::new(OpenOptions::new().append(true).open(path).unwrap());
+        for index in 0..MAX_SESSION_EVENTS_READ + 12 {
+            let event = SessionEvent::new(
+                session.id,
+                SessionEventKind::CommandOutput,
+                format!("Check {index}"),
+                serde_json::json!({"text": "café".repeat(20)}),
+            );
+            serde_json::to_writer(&mut writer, &event).unwrap();
+            writer.write_all(b"\r\n").unwrap();
+        }
+        writer.write_all(b"broken record\n{\"incomplete\"").unwrap();
+        writer.flush().unwrap();
+        let ids = assert_same_events();
+        assert_eq!(ids.len(), MAX_SESSION_EVENTS_READ);
+        let mut visited = Vec::new();
+        store
+            .visit_recent_events_newest_first(session.id, |event| {
+                visited.push(event.id);
+                visited.len() < 3
+            })
+            .unwrap();
+        assert_eq!(visited, &ids[..3]);
+    }
+
+    #[test]
+    fn checkpoint_projection_preserves_task_state_and_legacy_evidence() {
+        use crate::efficiency::checkpoint::TaskCheckpoint;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(dir.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(dir.path(), SessionOrigin::Desktop, "Checkpoint")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        let workspace = "/workspace";
+        let cases = [
+            (
+                SessionEventKind::GoalUpdated,
+                serde_json::json!({"text":"Keep offline validation"}),
+            ),
+            (
+                SessionEventKind::UserMessage,
+                serde_json::json!({"attachments":[{"kind":"file","path":"main.rs"}]}),
+            ),
+            (
+                SessionEventKind::CommandOutput,
+                serde_json::json!({"stdout":"unrelated output".repeat(1500)}),
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"kind":"efficiency-phase-route","escalated":true}),
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"kind":"task-check-recorded","sourceTurnId": turn, "reportId":"review"}),
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({"capabilityId":"local_run_test","result":{"data":{"id":"legacy","exitCode":0}}}),
+            ),
+            (
+                SessionEventKind::SystemEvent,
+                serde_json::json!({
+                    "status":"completed",
+                    "workspaceTaskOutcome": {
+                        "workspaceKey": workspace,
+                        "receipt": {
+                            "eventId": Uuid::new_v4(), "outputId": "current",
+                            "outcome": {"exitCode":0}, "sourceTruncated":false,
+                            "availability":"revalidate",
+                        }
+                    }
+                }),
+            ),
+            (
+                SessionEventKind::PlanUpdated,
+                serde_json::json!({"content":"Run offline tests"}),
+            ),
+            (SessionEventKind::AssistantMessage, Value::Null),
+        ];
+        let mut writer = std::io::BufWriter::new(
+            OpenOptions::new()
+                .append(true)
+                .open(&session.events_path)
+                .unwrap(),
+        );
+        for (kind, payload) in cases {
+            let mut event = SessionEvent::new(session.id, kind, "Test offline first", payload);
+            event.turn_id = Some(turn);
+            let line = serde_json::to_string(&event)
+                .unwrap()
+                .replace("run_test", r"run_t\u0065st");
+            writeln!(writer, "{line}").unwrap();
+        }
+        writer.flush().unwrap();
+
+        let full = store.read_events(session.id).unwrap();
+        let projected = store
+            .read_task_checkpoint_source_events(session.id)
+            .unwrap();
+        assert_eq!(projected.len() + 1, full.len());
+        assert!(projected
+            .iter()
+            .any(|event| event.payload["kind"] == "efficiency-phase-route"));
+        let expected = TaskCheckpoint::derive(session.id, &full, workspace, 7);
+        let actual = TaskCheckpoint::derive(session.id, &projected, workspace, 7);
+        assert_eq!(actual.verification.len(), 3);
+        assert_eq!(actual.attachment_references.len(), 1);
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 
     #[test]
@@ -4346,7 +4996,31 @@ mod tests {
         assert!(read_bounded_session_event_line(&mut &bytes[..]).is_err());
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(bytes).unwrap();
-        assert!(read_recent_event_lines(&mut file, 10).is_err());
+        assert!(read_recent_event_tail(&mut file, 10).is_err());
+    }
+
+    #[test]
+    fn recent_event_tail_enforces_the_line_limit_across_chunks() {
+        for line_len in [
+            MAX_SESSION_EVENT_LINE_BYTES,
+            MAX_SESSION_EVENT_LINE_BYTES + 1,
+        ] {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(b"older\n").unwrap();
+            file.write_all(&vec![b'x'; line_len]).unwrap();
+            file.write_all(b"\nnewer\n").unwrap();
+            let tail = read_recent_event_tail(&mut file, 3);
+            if line_len == MAX_SESSION_EVENT_LINE_BYTES {
+                let tail = tail.unwrap();
+                let lines: Vec<_> = tail.lines().collect();
+                assert_eq!(lines.len(), 3);
+                assert_eq!(lines[0], "older");
+                assert_eq!(lines[1].len(), line_len);
+                assert_eq!(lines[2], "newer");
+            } else {
+                assert!(tail.unwrap_err().to_string().contains("line exceeds"));
+            }
+        }
     }
 
     #[test]
@@ -4367,12 +5041,15 @@ mod tests {
         );
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(&bytes).unwrap();
-        let recent = read_recent_event_lines(&mut file, 10).unwrap();
-        assert_eq!(recent.len(), 1);
+        let recent = read_recent_event_tail(&mut file, 10).unwrap();
+        let mut lines = recent.lines();
         assert_eq!(
-            serde_json::from_str::<SessionEvent>(&recent[0]).unwrap().id,
+            serde_json::from_str::<SessionEvent>(lines.next().unwrap())
+                .unwrap()
+                .id,
             event.id
         );
+        assert!(lines.next().is_none());
     }
 
     #[test]
@@ -5674,6 +6351,7 @@ mod tests {
         let paths = GyroPaths::from_base_dir(temp.path().join("Gyro"));
         let session_id;
         let proposal_id;
+        let turn_id = Some(Uuid::new_v4());
         {
             let store = SessionStore::open(paths.clone()).unwrap();
             let session = store
@@ -5683,7 +6361,7 @@ mod tests {
             let proposal = store
                 .create_mutation_proposal(
                     session.id,
-                    Some(Uuid::new_v4()),
+                    turn_id,
                     "src/main.rs",
                     "fn main() {}\n",
                     None,
@@ -5699,10 +6377,34 @@ mod tests {
         let pending = store.list_pending_mutation_proposals(session_id).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, proposal_id);
+        assert_eq!(
+            store
+                .mutation_proposal_status_for_turn(proposal_id, session_id, turn_id)
+                .unwrap(),
+            Some(MutationProposalStatus::Pending),
+        );
+        for (owner, turn) in [
+            (Uuid::new_v4(), turn_id),
+            (session_id, Some(Uuid::new_v4())),
+            (session_id, None),
+        ] {
+            assert_eq!(
+                store
+                    .mutation_proposal_status_for_turn(proposal_id, owner, turn)
+                    .unwrap(),
+                None,
+            );
+        }
         let rejected = store
             .resolve_mutation_proposal_status(proposal_id, MutationProposalStatus::Rejected, None)
             .unwrap();
         assert_eq!(rejected.status, MutationProposalStatus::Rejected);
+        assert_eq!(
+            store
+                .mutation_proposal_status_for_turn(proposal_id, session_id, turn_id)
+                .unwrap(),
+            Some(MutationProposalStatus::Rejected),
+        );
         assert!(store
             .list_pending_mutation_proposals(session_id)
             .unwrap()

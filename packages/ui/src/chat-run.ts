@@ -10,15 +10,16 @@ import {
 } from "./chat-commentary.ts";
 import {
   expandAssistantMessageSegments,
+  hasResponseArtifact,
   isDurableAssistantResponse,
   orderedChatTimelineEvents,
 } from "./chat-timeline.ts";
 import { FILE_REVIEW_SCHEMA } from "./types.ts";
 import { reconcileCapabilityCalls } from "./capability-call-lifecycle.ts";
 import {
-  appliedFileChangeCounts,
   isAppliedFileMutationEvent,
   measuredFileCounts,
+  turnFileChangeCounts,
 } from "./file-change-counts.ts";
 import type { SessionEvent } from "./types.ts";
 import { isProviderQuotaError, PROVIDER_QUOTA_RECOVERY } from "./provider-quota.ts";
@@ -59,6 +60,7 @@ export type WorkItem =
       /** Recorded failure details; never inferred from assistant narration. */
       error?: string;
       category?: CommandCategory;
+      grouped?: boolean;
       /** What the command was for, when the provider says. Falls back to the command. */
       intent?: string;
     }
@@ -71,10 +73,13 @@ export type WorkItem =
       path?: string;
       error?: string;
       errorCode?: string;
+      noMatches?: boolean;
     }
   | {
       kind: "file";
       id: string;
+      /** Provider tool-call id when distinct edits share a file path. */
+      activityId?: string;
       status: WorkStatus;
       path: string;
       additions?: number;
@@ -311,16 +316,17 @@ export function segmentWorkSteps(
   );
 }
 
-/** Completed history may fold; running work and failures must remain visible. */
+/** Settled calls fold into the summary. Running and interrupted calls stay visible. */
 export function partitionSegmentCalls(
   calls: Array<Extract<RunStep, { kind: "work" }>>,
 ) {
-  const completed: typeof calls = [];
+  const summarized: typeof calls = [];
   const visible: typeof calls = [];
   for (const call of calls) {
-    (call.item.status === "done" ? completed : visible).push(call);
+    const { status } = call.item;
+    (status === "done" || status === "failed" ? summarized : visible).push(call);
   }
-  return { completed, visible };
+  return { summarized, visible };
 }
 
 type SegmentCountKey =
@@ -339,16 +345,17 @@ const SEGMENT_PHRASES = {
 const SEGMENT_NAMED_PARTS = 3;
 
 /**
- * One line for a finished stretch of work: "Ran 3 commands, Read 1 file,
- * 3 other tool calls".
+ * One line for settled work: "Ran 3 commands · Read 1 file · 3 other tool calls".
  *
  * Kinds are named in the order they first happened, so the line retells the
  * stretch rather than sorting it. Edits and reads count distinct paths — two
  * edits to one file are one edited file — while everything else counts calls,
- * folded repeats included. A failure is appended rather than hidden inside a
- * count, because it is the one thing in the line a person may need to act on.
+ * folded repeats included. Failed attempts get their own count.
  */
-export function summarizeSegment(steps: RunStep[]): string {
+export function summarizeSegment(steps: RunStep[]): {
+  lead: string;
+  failed: number;
+} {
   const counts = new Map<SegmentCountKey, number>();
   const paths = { file: new Set<string>(), read: new Set<string>() };
   let failed = 0;
@@ -358,7 +365,10 @@ export function summarizeSegment(steps: RunStep[]): string {
   for (const step of segmentWorkSteps(steps)) {
     const { item } = step;
     const times = step.repeat ?? 1;
-    if (item.status === "failed") failed += 1;
+    if (item.status === "failed") {
+      failed += times;
+      continue;
+    }
     switch (item.kind) {
       case "command":
       case "search":
@@ -401,25 +411,7 @@ export function summarizeSegment(steps: RunStep[]): string {
         : SEGMENT_PHRASES.other(folded),
     );
   }
-  if (failed > 0) {
-    parts.push(`${failed} failed`);
-  }
-  return parts.join(", ");
-}
-
-/**
- * Split a segment summary so only the failure clause can be emphasized.
- *
- * The rest of the line is ordinary work ("Ran 14 commands, Read 7 files").
- * "3 failed" is the only part that should read as a problem.
- */
-export function splitSegmentSummary(summary: string): {
-  lead: string;
-  failed: string | null;
-} {
-  const match = summary.match(/^(.*), (\d+ failed)$/);
-  if (!match) return { lead: summary, failed: null };
-  return { lead: match[1] ?? summary, failed: match[2] ?? null };
+  return { lead: parts.join(" · "), failed };
 }
 
 /**
@@ -495,8 +487,10 @@ export function runCallText(
   switch (item.kind) {
     case "command":
       return {
-        label: running ? "Running" : "Ran",
-        description: displayCommand(item.command),
+        label: item.status === "failed" && item.grouped
+          ? "Shell command group"
+          : running ? "Running" : "Ran",
+        description: minimalCommand(item.command),
       };
     case "file":
       return {
@@ -522,6 +516,7 @@ export function runCallText(
         : { label: `${verb} ${image ? "image" : "file"}` };
     }
     case "search": {
+      if (item.noMatches) return { label: "No matches", description: item.query };
       const verb = running ? "Searching" : "Searched";
       if (!item.query) {
         return {
@@ -541,17 +536,240 @@ export function runCallText(
   }
 }
 
+const MAX_MINIMAL_COMMAND_CHARS = 56;
+const MAX_MINIMAL_INTENT_CHARS = 80;
+
+const INLINE_CODE_PROGRAMS = new Set([
+  "python",
+  "python3",
+  "node",
+  "deno",
+  "bun",
+  "ruby",
+  "perl",
+  "php",
+  "osascript",
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "swift",
+  "sqlite3",
+]);
+
+const INLINE_CODE_FLAGS = new Set([
+  "-c",
+  "-e",
+  "--eval",
+  "-E",
+  "-p",
+  "-pe",
+  "-ne",
+  "-r",
+  "--execute",
+]);
+
 /**
- * The command as typed, without the shell wrapper and `cd` preamble providers
+ * The command as typed, without the shell wrapper and setup preamble providers
  * put around it: `/bin/zsh -lc 'cd /repo && git status'` → `git status`.
  */
-function displayCommand(command: string): string {
-  const wrapped =
-    /^\s*(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command);
-  const inner = wrapped ? wrapped[2]! : command;
-  return (
-    inner.replace(/^\s*(?:cd\s+[^;&|]+\s*(?:&&|;)\s*)+/i, "").trim() || inner
-  );
+export function displayCommand(command: string): string {
+  let inner = command.trim();
+  for (let depth = 0; depth < 2; depth += 1) {
+    const wrapped =
+      /^(?:(?:\S*\/)?env\s+)?(?:\S*\/)?(?:(?:ba|z|da|a)?sh|fish)\s+(?:-[a-zA-Z]+\s+)*-[a-zA-Z]*c\s+([\s\S]+)$/.exec(
+        inner,
+      );
+    if (!wrapped) break;
+    const body = wrapped[1]!.trim();
+    const unwrapped = unwrapWholeShellQuote(body);
+    if (unwrapped !== undefined) {
+      inner = unwrapped.trim();
+    } else if (!body.startsWith("'") && !body.startsWith('"')) {
+      // Joined argv form from providers: `/bin/zsh -lc cd /repo && git status`.
+      inner = body;
+    } else {
+      break;
+    }
+  }
+  return stripShellPreamble(inner) || inner;
+}
+
+function unwrapWholeShellQuote(text: string): string | undefined {
+  if (text.length < 2) return undefined;
+  const quote = text[0];
+  if (quote === "'" && text.endsWith("'")) {
+    let out = "";
+    for (let i = 1; i < text.length; i += 1) {
+      if (text[i] === "'") {
+        if (i === text.length - 1) return out;
+        if (text.slice(i, i + 4) === "'\\''") {
+          out += "'";
+          i += 3;
+          continue;
+        }
+        return undefined;
+      }
+      out += text[i];
+    }
+    return undefined;
+  }
+  if (quote === '"' && text.endsWith('"')) {
+    let out = "";
+    for (let i = 1; i < text.length; i += 1) {
+      const ch = text[i]!;
+      if (ch === "\\" && i + 1 < text.length) {
+        const next = text[i + 1]!;
+        if (next === "\n") {
+          i += 1;
+          continue;
+        }
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          out += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        return i === text.length - 1 ? out : undefined;
+      }
+      out += ch;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function stripShellPreamble(command: string): string {
+  let rest = command.trim();
+  for (;;) {
+    const next = rest.replace(
+      /^(?:cd\s+(?:"[^"]*"|'[^']*'|[^;&|\n]+)|set\s+[+-][^\s;&|\n]+(?:\s+[+-]?[^\s;&|\n]+)*)\s*(?:&&|;|\n+)\s*/i,
+      "",
+    );
+    if (next === rest || !next.trim()) break;
+    rest = next.trim();
+  }
+  return rest;
+}
+
+/**
+ * A compact, single-line summary of a shell command for the working process.
+ * Full multi-line scripts, heredocs, chained commands, and long flag lists stay
+ * out of the rail while remaining available via tooltip or failure details.
+ */
+export function minimalCommand(command: string): string {
+  const cleaned = displayCommand(command);
+  if (!cleaned) return "";
+
+  const firstLine = cleaned.split(/\r?\n/, 1)[0] ?? cleaned;
+  const hasHeredoc = /<<-?\s*['"]?[\w.-]+['"]?/.test(firstLine);
+  const parseSource = hasHeredoc
+    ? firstLine.replace(/<<-?\s*['"]?[\w.-]+['"]?/g, "").trim()
+    : cleaned;
+
+  const shape = parseShellCommand(parseSource);
+  const chainHeads: string[][] = [];
+  for (let i = 0; i < shape.segments.length; i += 1) {
+    const seg = shape.segments[i]!;
+    if (seg.length === 0) continue;
+    const prevJoin = i > 0 ? shape.joins[i - 1] : undefined;
+    if (prevJoin === "|") continue;
+    if (
+      prevJoin === "||" &&
+      /^(?:true|:|echo)$/.test(withoutEnvAssignments(seg)[0] ?? "")
+    ) {
+      continue;
+    }
+    chainHeads.push(seg);
+  }
+  if (chainHeads.length === 0) {
+    return truncateMinimal(parseSource || cleaned, MAX_MINIMAL_COMMAND_CHARS);
+  }
+
+  const head = formatMinimalCommandWords(chainHeads[0]!, hasHeredoc);
+  const extra = chainHeads.length - 1;
+  if (extra > 0) {
+    const suffix = ` (+${extra})`;
+    const compactHead = truncateMinimal(
+      head,
+      Math.max(12, MAX_MINIMAL_COMMAND_CHARS - suffix.length),
+    );
+    return `${compactHead}${suffix}`;
+  }
+  return truncateMinimal(head, MAX_MINIMAL_COMMAND_CHARS);
+}
+
+function formatMinimalCommandWords(words: string[], hasHeredoc: boolean): string {
+  const withoutEnv = withoutEnvAssignments(words);
+  const active = withoutEnv.length > 0 ? [...withoutEnv] : [...words];
+  if (active.length === 0) return "";
+
+  const rawProgram = active[0]!;
+  const program = rawProgram.split("/").at(-1) ?? rawProgram;
+  if (rawProgram.startsWith("/") && rawProgram.split("/").filter(Boolean).length >= 2) {
+    active[0] = program;
+  }
+
+  if (INLINE_CODE_PROGRAMS.has(program)) {
+    const args = active.slice(1);
+    if (
+      args.some(
+        (arg) =>
+          INLINE_CODE_FLAGS.has(arg) ||
+          arg.startsWith("--eval=") ||
+          /^-[a-zA-Z]*[ce]$/.test(arg),
+      )
+    ) {
+      return program;
+    }
+    if (program === "sqlite3") {
+      const positional = args.filter((arg) => !arg.startsWith("-"));
+      if (positional.length >= 2) {
+        return `${program} ${shortenPathToken(positional[0]!)}`;
+      }
+    }
+    if (hasHeredoc && active.at(-1) === "-") {
+      active.pop();
+    }
+  }
+
+  // `git -C /abs/path status` → `git status`
+  if (program === "git" && active[1] === "-C" && active.length >= 4) {
+    active.splice(1, 2);
+  }
+
+  return active.map(cleanMinimalCommandToken).filter(Boolean).join(" ");
+}
+
+function cleanMinimalCommandToken(token: string): string {
+  const firstLine = token.includes("\n")
+    ? `${token.split(/\r?\n/).find((line) => line.trim())?.trim() ?? ""}…`
+    : token;
+  const eqIndex = firstLine.indexOf("=");
+  if (eqIndex > 0 && firstLine.startsWith("-")) {
+    const value = firstLine.slice(eqIndex + 1);
+    return `${firstLine.slice(0, eqIndex + 1)}${shortenPathToken(value)}`;
+  }
+  return shortenPathToken(firstLine);
+}
+
+function shortenPathToken(token: string): string {
+  if (!token.startsWith("/")) return token;
+  const parts = token.split("/").filter(Boolean);
+  if (parts.length <= 3) return token;
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
+function truncateMinimal(text: string, maxChars: number): string {
+  const singleLine = text.replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxChars) return singleLine;
+  const budget = Math.max(1, maxChars - 1);
+  const slice = singleLine.slice(0, budget);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut =
+    lastSpace >= Math.floor(budget * 0.55) ? slice.slice(0, lastSpace) : slice;
+  return `${cut.trimEnd()}…`;
 }
 
 function workGroupStatus(
@@ -654,6 +872,7 @@ export function runNeedsFinalResponse(
   return (
     model.phase.name === "done" &&
     !model.response?.message.trim() &&
+    !hasResponseArtifact(model.response) &&
     (completionConfirmed ||
       model.files.length > 0 ||
       model.steps.some((step) => step.kind === "work"))
@@ -761,6 +980,22 @@ export function buildRunModel(
       if (!absorbRepeatedWork(steps, item)) {
         steps.push({ kind: "work", id: event.id, at: event.createdAt, item });
       }
+      if (item.kind === "file" && !item.lifecycle) {
+        const merged = files.find((file) => file.path === item.path);
+        if (merged) {
+          for (const step of steps) {
+            if (
+              step.kind === "work" &&
+              step.item.kind === "file" &&
+              !step.item.lifecycle &&
+              step.item.path === item.path
+            ) {
+              step.item.additions = merged.additions;
+              step.item.deletions = merged.deletions;
+            }
+          }
+        }
+      }
       continue;
     }
     if (event.kind === "assistant-message") {
@@ -795,11 +1030,11 @@ export function buildRunModel(
     }
   }
 
-  // Guarded mutations record exact per-operation counts before writing. These
-  // survive reloads and take precedence over duplicate provider/capability rows.
-  // The same numbers go on the file row, so the working-process line can show
-  // `+26 -9` instead of a bare path.
-  for (const [path, counts] of appliedFileChangeCounts(events)) {
+  // Guarded mutations record exact per-operation counts. A pending proposal
+  // already carries its own measurement, so the live row can show `+26 -9`
+  // before the edit is approved. Applied receipts replace that proposal and
+  // take precedence over duplicate provider or capability rows.
+  for (const [path, counts] of turnFileChangeCounts(events)) {
     const existing = files.find((file) => file.path === path);
     if (existing) {
       Object.assign(existing, counts);
@@ -986,7 +1221,7 @@ function partitionClosingResponse(
   ) {
     const text = events[index]!.message.trim();
     if (
-      text &&
+      (text || hasResponseArtifact(events[index])) &&
       (isDurableAssistantResponse(events[index]!) ||
         !isOrphanAssistantFragment(text))
     ) {
@@ -1262,7 +1497,8 @@ function classifyCommandActivity({
       : onlyLooks && INSPECT_COMMAND.test(programs[0] ?? "")
         ? "inspect"
         : undefined;
-  return { kind: "command", id, status, command, intent, category, ...(error ? { error } : {}) };
+  const grouped = shape.joins.some((join) => join !== "|");
+  return { kind: "command", id, status, command, intent, category, grouped, ...(error ? { error } : {}) };
 }
 
 const READ_PROGRAMS = new Set(["sed", "head", "tail", "cat", "awk"]);
@@ -1545,22 +1781,31 @@ export function workItemFromEvent(event: SessionEvent): WorkItem | undefined {
   switch (text(payload, "activityKind")) {
     case "command":
       return classifyCommandActivity({
-        command: text(payload, "command") ?? detail ?? label,
+        command: activityCommand(text(payload, "command") ?? detail, label),
         id,
         intent: text(payload, "intent") ?? (status === "failed" ? undefined : text(payload, "note")),
         error: status === "failed" ? text(payload, "error") ?? text(payload, "note") : undefined,
         status,
       });
-    case "file":
+    case "file": {
+      const rawPath = text(payload, "path") ?? detail;
+      const measuredAdditions = count(payload, "additions");
+      const measuredDeletions = count(payload, "deletions");
+      const fallbackCounts =
+        measuredAdditions === undefined && measuredDeletions === undefined
+          ? fallbackReplacementCounts(detail ?? rawPath)
+          : undefined;
       return {
         kind: "file",
         id,
+        activityId: text(payload, "activityId"),
         status,
-        path: text(payload, "path") ?? detail ?? stripUpdatedPrefix(label),
-        additions: count(payload, "additions"),
-        deletions: count(payload, "deletions"),
+        path: activityFilePath(rawPath, label),
+        additions: measuredAdditions ?? fallbackCounts?.additions,
+        deletions: measuredDeletions ?? fallbackCounts?.deletions,
         intent: text(payload, "intent") ?? text(payload, "note"),
       };
+    }
     case "search": {
       // Prefer the structured query; a note is a secondary scope (path) and is
       // not the thing being searched for.
@@ -1617,7 +1862,8 @@ export function workItemFromEvent(event: SessionEvent): WorkItem | undefined {
     // ACP providers (Grok/Kimi/Gemini) report native kinds that are not yet
     // renamed on the wire. Map them so the rail can show real verbs.
     case "read": {
-      const path = text(payload, "path") ?? detail;
+      const rawPath = text(payload, "path") ?? detail;
+      const path = rawPath || label ? activityFilePath(rawPath, label) : undefined;
       return {
         kind: "read",
         id,
@@ -1629,18 +1875,27 @@ export function workItemFromEvent(event: SessionEvent): WorkItem | undefined {
     case "create":
     case "edit":
     case "delete":
-    case "move":
+    case "move": {
+      const rawPath = text(payload, "path") ?? detail;
+      const measuredAdditions = count(payload, "additions");
+      const measuredDeletions = count(payload, "deletions");
+      const fallbackCounts =
+        measuredAdditions === undefined && measuredDeletions === undefined
+          ? fallbackReplacementCounts(detail ?? rawPath)
+          : undefined;
       return {
         kind: "file",
         id,
+        activityId: text(payload, "activityId"),
         status,
-        path: text(payload, "path") ?? detail ?? stripUpdatedPrefix(label),
-        additions: count(payload, "additions"),
-        deletions: count(payload, "deletions"),
+        path: activityFilePath(rawPath, label),
+        additions: measuredAdditions ?? fallbackCounts?.additions,
+        deletions: measuredDeletions ?? fallbackCounts?.deletions,
       };
+    }
     case "execute":
       return classifyCommandActivity({
-        command: text(payload, "command") ?? detail ?? label,
+        command: activityCommand(text(payload, "command") ?? detail, label),
         id,
         intent: text(payload, "intent") ?? text(payload, "note"),
         status,
@@ -1785,6 +2040,7 @@ function workItemFromCapabilityCall(
         path: text(inspection, "path"),
         error: status === "failed" ? summary : undefined,
         errorCode: text(inspection, "errorCode"),
+        noMatches: status === "done" && (summary === "No matches" || summary === "Returned 0 workspace matches"),
       };
 
     // Reading a workspace file is the same beat as a provider read, so it gets
@@ -2000,11 +2256,13 @@ export function runRowText(step: RunStep): RunRowText {
           item.status === "running"
             ? commandVerb(item.category, true)
             : item.status === "failed"
-              ? commandFailedVerb(item.category)
+              ? (item.grouped ? "Shell command group failed" : commandFailedVerb(item.category))
               : commandVerb(item.category, false),
         // Intent (why) wins over the raw command (what). A provider note is the
         // same shape as intent when Bash was reclassified with a description.
-        description: item.intent ?? item.command,
+        description: item.intent
+          ? truncateMinimal(item.intent, MAX_MINIMAL_INTENT_CHARS)
+          : minimalCommand(item.command),
       };
     case "file":
       return {
@@ -2017,6 +2275,7 @@ export function runRowText(step: RunStep): RunRowText {
         description: readTarget(item.path),
       };
     case "search":
+      if (item.noMatches) return { label: "No matches", description: item.query };
       return {
         label:
           item.status === "failed"
@@ -2071,7 +2330,7 @@ export function runRowText(step: RunStep): RunRowText {
         item.note.trim() &&
         !isRawToolPayload(item.note) &&
         item.note.trim().toLowerCase() !== item.tool.trim().toLowerCase()
-          ? item.note.trim()
+          ? truncateMinimal(item.note, MAX_MINIMAL_INTENT_CHARS)
           : undefined;
       const withNote = (label: string): RunRowText =>
         note ? { label, description: note } : { label };
@@ -2129,6 +2388,12 @@ function progressiveToolLabel(tool: string): string | undefined {
     "run task": "Running task",
     "run tests": "Running tests",
     "read output": "Reading output",
+    "list artifacts": "Listing artifacts",
+    "read artifact": "Reading artifact",
+    "create artifact": "Creating artifact",
+    "update artifact": "Updating artifact",
+    "delete artifact": "Deleting artifact",
+    "save artifact": "Saving artifact",
     "open browser": "Opening browser",
     "browser navigate": "Navigating",
     "browser screenshot": "Capturing browser",
@@ -2510,7 +2775,7 @@ function workIdentity(item: WorkItem): string | undefined {
     case "command":
       return `command:${item.command}`;
     case "search":
-      return item.query ? `search:${item.scope}:${item.query}` : undefined;
+      return item.query ? `search:${item.scope}:${item.query}:${item.noMatches ? "empty" : "matches"}` : undefined;
     case "browser":
       return item.target ? `browser:${item.action}:${item.target}` : undefined;
     case "tool":
@@ -2540,19 +2805,61 @@ function carryWorkStats(previous: WorkItem, next: WorkItem): WorkItem {
   };
 }
 
+const fileCallStatsByList = new WeakMap<
+  FileChange[],
+  Map<string, Map<string, { additions?: number; deletions?: number }>>
+>();
+
 function mergeFileChange(
   files: FileChange[],
   item: Extract<WorkItem, { kind: "file" }>,
 ) {
   // A file touched twice in one run is one entry, carrying the latest status
-  // and whichever stats have arrived.
+  // and whichever stats have arrived. Distinct tool-call ids carry per-edit
+  // counts and sum; repeat frames for the same call id update in place.
   const existing = files.find((file) => file.path === item.path);
+  let byPath = fileCallStatsByList.get(files);
+  if (item.activityId) {
+    if (!byPath) {
+      byPath = new Map();
+      fileCallStatsByList.set(files, byPath);
+    }
+    let byCall = byPath.get(item.path);
+    if (!byCall) {
+      byCall = new Map();
+      byPath.set(item.path, byCall);
+    }
+    const prior = byCall.get(item.activityId);
+    byCall.set(item.activityId, {
+      additions: item.additions ?? prior?.additions,
+      deletions: item.deletions ?? prior?.deletions,
+    });
+  }
+  const summedForCalls = (() => {
+    const byCall = item.activityId ? byPath?.get(item.path) : undefined;
+    if (!byCall || byCall.size === 0) return undefined;
+    let additions = 0;
+    let deletions = 0;
+    let allAdditions = true;
+    let allDeletions = true;
+    for (const entry of byCall.values()) {
+      if (typeof entry.additions === "number") additions += entry.additions;
+      else allAdditions = false;
+      if (typeof entry.deletions === "number") deletions += entry.deletions;
+      else allDeletions = false;
+    }
+    return {
+      additions: allAdditions ? additions : undefined,
+      deletions: allDeletions ? deletions : undefined,
+    };
+  })();
+
   if (!existing) {
     files.push({
       path: item.path,
       status: item.status,
-      additions: item.additions,
-      deletions: item.deletions,
+      additions: summedForCalls ? summedForCalls.additions : item.additions,
+      deletions: summedForCalls ? summedForCalls.deletions : item.deletions,
       // Only when the agent actually left a note — an empty key would read as a
       // note that says nothing.
       ...(item.intent ? { intent: item.intent } : {}),
@@ -2560,8 +2867,13 @@ function mergeFileChange(
     return;
   }
   existing.status = item.status;
-  existing.additions = item.additions ?? existing.additions;
-  existing.deletions = item.deletions ?? existing.deletions;
+  if (summedForCalls) {
+    existing.additions = summedForCalls.additions;
+    existing.deletions = summedForCalls.deletions;
+  } else {
+    existing.additions = item.additions ?? existing.additions;
+    existing.deletions = item.deletions ?? existing.deletions;
+  }
   // The first note explains the edit; later touches of the same file are
   // usually follow-ups, so an existing note is not overwritten by a vaguer one.
   if (!existing.intent && item.intent) existing.intent = item.intent;
@@ -2601,8 +2913,261 @@ function isHiddenRunEvent(event: SessionEvent) {
   );
 }
 
-function stripUpdatedPrefix(label: string) {
-  return label.replace(/^Updated\s+/, "");
+function stripUpdatedPrefix(label: string | undefined) {
+  return (label ?? "").replace(/^(?:Updated|File|Edit|Create|Delete|Move|Read)\s+/, "");
+}
+
+function parseJsonObject(value: string | undefined): Record<string, unknown> | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    return record(JSON.parse(trimmed));
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonStringField(
+  obj: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Extracts a clean file path from a provider activity payload. Older ACP
+ * sessions stored the serialized `rawInput` JSON blob in `path`/`detail` when
+ * a provider used PascalCase keys (`Path`, `Target`, `Replacement`).
+ */
+function activityFilePath(
+  rawPath: string | undefined,
+  label: string | undefined,
+): string {
+  const fromLabel = stripUpdatedPrefix(label).trim();
+  const trimmed = rawPath?.trim();
+  if (!trimmed) return fromLabel;
+  if (!trimmed.startsWith("{")) return trimmed;
+
+  const parsed = parseJsonObject(trimmed);
+  let extracted = parsed
+    ? jsonStringField(parsed, [
+        "path",
+        "Path",
+        "file_path",
+        "filePath",
+        "FilePath",
+        "target_file",
+        "TargetFile",
+        "file",
+        "File",
+        "filename",
+        "Filename",
+      ])
+    : undefined;
+  if (!extracted) {
+    // Handle payloads truncated at ACP_MAX_ACTIVITY_DETAIL_CHARS.
+    const match =
+      /"(?:path|Path|file_path|filePath|FilePath|target_file|TargetFile|file|File|filename|Filename)"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(
+        trimmed,
+      );
+    if (match?.[1]) {
+      try {
+        extracted = JSON.parse(`"${match[1]}"`) as string;
+      } catch {
+        extracted = match[1];
+      }
+    }
+  }
+  if (
+    extracted &&
+    fromLabel &&
+    !fromLabel.startsWith("{") &&
+    !fromLabel.startsWith("/") &&
+    !/^[A-Za-z]:[\\/]/.test(fromLabel)
+  ) {
+    const normalizedExtracted = extracted.replace(/\\/g, "/");
+    const normalizedLabel = fromLabel.replace(/\\/g, "/");
+    if (
+      normalizedExtracted === normalizedLabel ||
+      normalizedExtracted.endsWith(`/${normalizedLabel}`)
+    ) {
+      return normalizedLabel;
+    }
+  }
+  return extracted ?? (fromLabel || trimmed);
+}
+
+function activityCommand(
+  rawCommand: string | undefined,
+  label: string | undefined,
+): string {
+  const fallback = label ?? "";
+  const trimmed = rawCommand?.trim();
+  if (!trimmed) return fallback;
+  if (!trimmed.startsWith("{")) return trimmed;
+  const parsed = parseJsonObject(trimmed);
+  const extracted = parsed
+    ? jsonStringField(parsed, [
+        "command",
+        "Command",
+        "CommandLine",
+        "commandLine",
+        "command_line",
+        "cmd",
+        "Cmd",
+        "shell",
+        "script",
+      ])
+    : undefined;
+  return extracted ?? fallback;
+}
+
+function splitDiffLines(input: string): string[] {
+  if (!input) return [];
+  const normalized = input.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines;
+}
+
+function changedLineCounts(
+  oldText: string,
+  newText: string,
+): { additions: number; deletions: number } {
+  const oldLines = splitDiffLines(oldText);
+  const newLines = splitDiffLines(newText);
+  let start = 0;
+  while (
+    start < oldLines.length &&
+    start < newLines.length &&
+    oldLines[start] === newLines[start]
+  ) {
+    start += 1;
+  }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (
+    oldEnd > start &&
+    newEnd > start &&
+    oldLines[oldEnd - 1] === newLines[newEnd - 1]
+  ) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+  const a = oldLines.slice(start, oldEnd);
+  const b = newLines.slice(start, newEnd);
+  if (a.length === 0) return { additions: b.length, deletions: 0 };
+  if (b.length === 0) return { additions: 0, deletions: a.length };
+  if (a.length * b.length > 250_000) {
+    return { additions: b.length, deletions: a.length };
+  }
+  const cols = b.length + 1;
+  let prev = new Uint32Array(cols);
+  let curr = new Uint32Array(cols);
+  for (let i = 1; i <= a.length; i += 1) {
+    curr.fill(0);
+    const ai = a[i - 1];
+    for (let j = 1; j <= b.length; j += 1) {
+      curr[j] =
+        ai === b[j - 1]
+          ? prev[j - 1]! + 1
+          : Math.max(prev[j]!, curr[j - 1]!);
+    }
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+  const lcs = prev[b.length]!;
+  return { additions: b.length - lcs, deletions: a.length - lcs };
+}
+
+function replacementPairCounts(
+  obj: Record<string, unknown>,
+): { additions: number; deletions: number } | undefined {
+  if (
+    obj.replace_all === true ||
+    obj.replaceAll === true ||
+    obj.AllowMultiple === true
+  ) {
+    return undefined;
+  }
+  const oldKeys = [
+    "old_string",
+    "oldString",
+    "old_text",
+    "oldText",
+    "Target",
+    "TargetContent",
+  ];
+  const newKeys = [
+    "new_string",
+    "newString",
+    "new_text",
+    "newText",
+    "Replacement",
+    "ReplacementContent",
+  ];
+  let oldText: string | undefined;
+  for (const key of oldKeys) {
+    if (typeof obj[key] === "string") {
+      oldText = obj[key] as string;
+      break;
+    }
+  }
+  let newText: string | undefined;
+  for (const key of newKeys) {
+    if (typeof obj[key] === "string") {
+      newText = obj[key] as string;
+      break;
+    }
+  }
+  if (oldText === undefined || newText === undefined) return undefined;
+  if (!oldText && !newText) return undefined;
+  return changedLineCounts(oldText, newText);
+}
+
+function fallbackReplacementCounts(
+  raw: string | undefined,
+): { additions: number; deletions: number } | undefined {
+  const parsed = parseJsonObject(raw);
+  if (!parsed) return undefined;
+  const steps: Record<string, unknown>[] = [];
+  if (
+    [
+      "old_string",
+      "oldString",
+      "old_text",
+      "oldText",
+      "Target",
+      "TargetContent",
+    ].some((key) => key in parsed)
+  ) {
+    steps.push(parsed);
+  }
+  for (const arrayKey of ["edits", "ReplacementChunks"]) {
+    const entries = parsed[arrayKey];
+    if (Array.isArray(entries)) {
+      for (const entry of entries) {
+        const rec = record(entry);
+        if (rec) steps.push(rec);
+      }
+    }
+  }
+  if (!steps.length) return undefined;
+  let additions = 0;
+  let deletions = 0;
+  for (const step of steps) {
+    const counts = replacementPairCounts(step);
+    if (!counts) return undefined;
+    additions += counts.additions;
+    deletions += counts.deletions;
+  }
+  return { additions, deletions };
 }
 
 function workStatus(value: string | undefined): WorkStatus {

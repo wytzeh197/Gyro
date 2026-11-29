@@ -889,6 +889,13 @@ for (const message of ["Fixed.", "7", "✓"]) {
     false,
   );
 }
+const artifactOnly = {
+  ...answer, message: "",
+  payload: { ...answer.payload, artifacts: [{id:"checks", title:"Release checks", kind:"artifact", content:{type:"verification", scope:"Release", checks:[{name:"Open",status:"passed"}]}}] },
+};
+const artifactTurn = buildRunModel([user, tool, artifactOnly]);
+assert.equal(artifactTurn.response?.id, artifactOnly.id);
+assert.equal(runNeedsFinalResponse(artifactTurn, true), false);
 assert.equal(runNeedsFinalResponse(buildRunModel([user])), false);
 assert.equal(
   runNeedsFinalResponse(buildRunModel([user]), true),

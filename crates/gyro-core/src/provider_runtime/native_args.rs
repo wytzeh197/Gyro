@@ -82,7 +82,7 @@ pub fn claude_chat_args(
             args.push(capability_tools);
         }
     } else if permission_mcp_config.is_some() && posture != crate::ApprovalPosture::FullAccess {
-        // Ask is `manual`. Approve for me is `auto`: Claude lets the safe set
+        // Ask is `manual`. Approve for Me is `auto`: Claude lets the safe set
         // through and asks Gyro about the rest.
         args.extend([
             "--permission-prompt-tool".into(),
@@ -185,10 +185,18 @@ pub fn codex_chat_args(
     model_efforts: Option<&[String]>,
 ) -> Vec<String> {
     let mut args = vec!["exec".into()];
-    let full_access = *mode == ChatMode::Normal
-        && full_access
-        && !require_command_approval
-        && !require_file_edit_approval;
+    let posture = crate::approval_posture(
+        full_access,
+        require_command_approval,
+        require_file_edit_approval,
+    );
+    let full_access = *mode == ChatMode::Normal && posture == crate::ApprovalPosture::FullAccess;
+    let sandbox_mode =
+        if *mode == ChatMode::Normal && posture == crate::ApprovalPosture::ApproveForMe {
+            "workspace-write"
+        } else {
+            "read-only"
+        };
     if resume_session_id.is_some() {
         args.push("resume".into());
     } else {
@@ -196,7 +204,7 @@ pub fn codex_chat_args(
         if full_access {
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
         } else {
-            args.extend(["--sandbox".into(), "read-only".into()]);
+            args.extend(["--sandbox".into(), sandbox_mode.into()]);
         }
     }
     args.push("--json".into());
@@ -209,9 +217,12 @@ pub fn codex_chat_args(
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
         } else {
             // `codex exec resume` does not accept the top-level `--sandbox`
-            // option. Apply the same read-only policy through its supported
-            // config override so Plan mode and approval-gated resumes start.
-            args.extend(["--config".into(), "sandbox_mode=\"read-only\"".into()]);
+            // option. Apply the sandbox policy through its supported config
+            // override so Plan mode and non-Full-Access resumes start cleanly.
+            args.extend([
+                "--config".into(),
+                format!("sandbox_mode=\"{sandbox_mode}\""),
+            ]);
         }
     }
     if let Some(model) = codex_model_arg(model_id) {

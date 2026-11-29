@@ -307,7 +307,7 @@ impl AutomationStore {
     pub fn edit_automation(&self, id: Uuid, draft: CreateAutomationRequest) -> Result<Automation> {
         self.edit_automation_with_expected(id, draft, None)
     }
-    fn edit_automation_with_expected(
+    pub fn edit_automation_with_expected(
         &self,
         id: Uuid,
         draft: CreateAutomationRequest,
@@ -407,6 +407,15 @@ impl AutomationStore {
         automation_id: Uuid,
         status: AutomationStatus,
     ) -> Result<Option<Automation>> {
+        self.set_status_in_workspace(automation_id, status, None)
+    }
+
+    pub fn set_status_in_workspace(
+        &self,
+        automation_id: Uuid,
+        status: AutomationStatus,
+        workspace: Option<&str>,
+    ) -> Result<Option<Automation>> {
         let transaction = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
@@ -414,6 +423,11 @@ impl AutomationStore {
         let Some(automation) = self.get_automation(automation_id)? else {
             return Ok(None);
         };
+        if workspace
+            .is_some_and(|root| automation.execution.workspace_path.as_deref() != Some(root))
+        {
+            return Ok(None);
+        }
         if status == AutomationStatus::Current
             && automation.status != AutomationStatus::Current
             && automation.schedule == AutomationSchedule::Once
@@ -618,9 +632,30 @@ impl AutomationStore {
     }
 
     pub fn queue_automation_now(&self, automation_id: Uuid) -> Result<Option<Automation>> {
+        self.queue_in_workspace(automation_id, None)
+    }
+
+    pub fn queue_project_automation_now(
+        &self,
+        automation_id: Uuid,
+        workspace: &str,
+    ) -> Result<Option<Automation>> {
+        self.queue_in_workspace(automation_id, Some(workspace))
+    }
+
+    fn queue_in_workspace(
+        &self,
+        automation_id: Uuid,
+        workspace: Option<&str>,
+    ) -> Result<Option<Automation>> {
         let Some(automation) = self.get_automation(automation_id)? else {
             return Ok(None);
         };
+        if workspace
+            .is_some_and(|root| automation.execution.workspace_path.as_deref() != Some(root))
+        {
+            return Ok(None);
+        }
         if automation.status != AutomationStatus::Current {
             return Err(anyhow!("resume the automation before running it"));
         }
@@ -630,12 +665,20 @@ impl AutomationStore {
         let now = Utc::now();
         let changed = self.conn.execute(
             "update automations set next_run_at = ?1, updated_at = ?1
-             where id = ?2 and status = 'current' and lease_owner is null",
-            params![now.to_rfc3339(), automation_id.to_string()],
+             where id = ?2 and status = 'current' and lease_owner is null
+             and (?3 is null or json_extract(execution_context, '$.workspacePath') = ?3)",
+            params![now.to_rfc3339(), automation_id.to_string(), workspace],
         )?;
         if changed == 0 {
             let latest = self.get_automation(automation_id)?;
             return match latest {
+                Some(latest)
+                    if workspace.is_some_and(|root| {
+                        latest.execution.workspace_path.as_deref() != Some(root)
+                    }) =>
+                {
+                    Ok(None)
+                }
                 Some(latest) if latest.status != AutomationStatus::Current => {
                     Err(anyhow!("resume the automation before running it"))
                 }
@@ -675,15 +718,19 @@ impl AutomationStore {
         let Some(current_expiry) = automation.lease_expires_at else {
             return Ok(None);
         };
+        if current_expiry <= now {
+            return Ok(None);
+        }
         let requested_expiry = now + Duration::seconds(lease_seconds.clamp(30, 60 * 60 * 24));
         let lease_expires_at = current_expiry.max(requested_expiry);
         let changed = self.conn.execute(
             "update automations set lease_expires_at = ?1
-             where id = ?2 and lease_owner = ?3 and lease_expires_at is not null",
+             where id = ?2 and lease_owner = ?3 and lease_expires_at is not null and lease_expires_at > ?4",
             params![
                 lease_expires_at.to_rfc3339(),
                 automation_id.to_string(),
                 lease_owner,
+                now.to_rfc3339(),
             ],
         )?;
         if changed == 0 {
@@ -697,12 +744,27 @@ impl AutomationStore {
     }
 
     pub fn recover_expired_automation_leases(&self, now: DateTime<Utc>) -> Result<usize> {
+        Ok(self.recover_expired_automation_runs(now)?.len())
+    }
+
+    /// Return the rows recovered by this transaction. A second process may
+    /// find the same expired lease, but only the one that clears it can report
+    /// that it recovered the run.
+    pub fn recover_expired_automation_runs(&self, now: DateTime<Utc>) -> Result<Vec<Automation>> {
         let transaction = rusqlite::Transaction::new_unchecked(
             &self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let expired = self
-            .list_automations()?
+        let mut stmt = self.conn.prepare(
+            "select id, title, prompt, schedule, status, triage_state, project, provider,
+             branch, workspace_mode, worktree_name, stop_condition, last_run_at, next_run_at,
+             lease_owner, lease_expires_at, last_result, unread_results, run_history, created_at, updated_at,
+             execution_context
+             from automations
+             where lease_expires_at is not null and lease_expires_at <= ?1",
+        )?;
+        let rows = stmt.query_map(params![now.to_rfc3339()], row_to_automation)?;
+        let expired = workflow_support::collect_supported_automations(rows)?
             .into_iter()
             .filter(|automation| {
                 automation
@@ -710,7 +772,8 @@ impl AutomationStore {
                     .is_some_and(|expiry| expiry <= now)
             })
             .collect::<Vec<_>>();
-        let mut recovered = 0;
+        drop(stmt);
+        let mut recovered = Vec::new();
         for mut automation in expired {
             let Some(lease_owner) = automation.lease_owner.clone() else {
                 continue;
@@ -727,7 +790,7 @@ impl AutomationStore {
                 now,
                 None,
             );
-            recovered += self.conn.execute(
+            let changed = self.conn.execute(
                 "update automations set
                  last_run_at = ?1,
                  next_run_at = case when status = 'current' then ?2 else null end,
@@ -755,6 +818,12 @@ impl AutomationStore {
                     now.to_rfc3339(),
                 ],
             )?;
+            if changed != 0 {
+                let recorded = self
+                    .get_automation(automation.id)?
+                    .ok_or_else(|| anyhow!("recovered automation disappeared"))?;
+                recovered.push(recorded);
+            }
         }
         transaction.commit()?;
         Ok(recovered)
@@ -891,6 +960,15 @@ impl AutomationStore {
         {
             return Ok(());
         }
+        for previous in &mut automation.run_history {
+            if previous.status == AutomationRunStatus::Running && previous.finished_at.is_none() {
+                previous.status = AutomationRunStatus::Failed;
+                previous.finished_at = Some(started_at);
+                previous.summary =
+                    "Automation was interrupted before its previous scheduler lease completed"
+                        .into();
+            }
+        }
         automation.run_history.insert(
             0,
             AutomationRun {
@@ -971,14 +1049,15 @@ impl AutomationStore {
 	             on automations(updated_at desc);
 
                  create index if not exists idx_automations_next_run_at
-                 on automations(next_run_at);
-
-                 create index if not exists idx_automations_status_lease
-                 on automations(status, lease_expires_at);",
+                 on automations(next_run_at);",
         )?;
         self.ensure_column("lease_owner", "text")?;
         self.ensure_column("lease_expires_at", "text")?;
         self.ensure_column("execution_context", "text not null default '{}'")?;
+        self.conn.execute_batch(
+            "create index if not exists idx_automations_status_lease
+             on automations(status, lease_expires_at);",
+        )?;
         Ok(())
     }
 
@@ -1335,6 +1414,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scoped_controls_follow_the_current_automation_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            AutomationStore::open(GyroPaths::from_base_dir(directory.path().join("Gyro"))).unwrap();
+        let mut draft = CreateAutomationRequest {
+            title: "Project check".into(),
+            prompt: "Check the project".into(),
+            schedule: AutomationSchedule::Manual,
+            project: "Test".into(),
+            provider: "Codex".into(),
+            branch: "main".into(),
+            workspace_mode: SessionWorkspaceMode::Local,
+            worktree_name: None,
+            stop_condition: None,
+            next_run_at: None,
+            execution: AutomationExecutionContext {
+                workspace_path: Some("/project-a".into()),
+                ..Default::default()
+            },
+        };
+        let row = store.create_automation(draft.clone()).unwrap();
+        assert!(store
+            .queue_project_automation_now(row.id, "/project-b")
+            .unwrap()
+            .is_none());
+        draft.execution.workspace_path = Some("/project-b".into());
+        store.edit_automation(row.id, draft).unwrap();
+        assert!(store
+            .queue_project_automation_now(row.id, "/project-a")
+            .unwrap()
+            .is_none());
+        assert!(store
+            .set_status_in_workspace(row.id, AutomationStatus::Paused, Some("/project-a"))
+            .unwrap()
+            .is_none());
+        assert!(store
+            .queue_project_automation_now(row.id, "/project-b")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
     fn persists_and_updates_automation_lifecycle() {
         let temp = tempfile::tempdir().unwrap();
         let store =
@@ -1687,8 +1808,8 @@ mod tests {
     #[test]
     fn recovers_expired_automation_leases() {
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            AutomationStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let paths = GyroPaths::from_base_dir(temp.path().join("Gyro"));
+        let store = AutomationStore::open(paths.clone()).unwrap();
         store
             .create_automation(CreateAutomationRequest {
                 title: "Recoverable smoke".into(),
@@ -1709,12 +1830,18 @@ mod tests {
         assert!(claimed.is_some());
         assert!(store.list_due_automations(Utc::now()).unwrap().is_empty());
 
-        let recovered = store
-            .recover_expired_automation_leases(Utc::now() + Duration::minutes(1))
-            .unwrap();
-        assert_eq!(recovered, 1);
-        let recovered = store.list_automations().unwrap().remove(0);
+        let second_store = AutomationStore::open(paths).unwrap();
+        let now = Utc::now() + Duration::minutes(1);
+        let recovered = store.recover_expired_automation_runs(now).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert!(second_store
+            .recover_expired_automation_runs(now)
+            .unwrap()
+            .is_empty());
+        let recovered = &recovered[0];
         assert!(recovered.lease_owner.is_none());
+        assert!(recovered.lease_expires_at.is_none());
+        assert_eq!(recovered.run_history.len(), 1);
         assert_eq!(recovered.run_history[0].status, AutomationRunStatus::Failed);
         assert!(recovered.next_run_at.unwrap() > Utc::now());
     }

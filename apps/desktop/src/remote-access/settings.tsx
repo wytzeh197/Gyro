@@ -1,9 +1,10 @@
+import { Button, Input, Textarea } from "@gyro-dev/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   Copy,
   ShieldCheck,
-} from "../../../../packages/ui/node_modules/lucide-react";
+} from "@gyro-dev/ui/icons";
 import { PairQr } from "./pair-qr";
 import {
   SettingsEmptyState,
@@ -118,22 +119,22 @@ function PendingApproval({
         </div>
       </div>
       <div className="gyro-remote-actions is-end">
-        <button
+        <Button
           type="button"
-          className="gyro-secondary-button"
+          variant="outline"
           disabled={busy}
           onClick={onReject}
         >
           Reject
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className={primary ? "gyro-primary-button" : "gyro-secondary-button"}
+          variant={primary ? "default" : "outline"} leading={<ShieldCheck size={14} aria-hidden />}
           disabled={busy}
           onClick={onApprove}
         >
-          <ShieldCheck size={14} aria-hidden /> Approve
-        </button>
+           Approve
+        </Button>
       </div>
     </section>
   );
@@ -173,24 +174,24 @@ function TrustedDeviceRow({
       ) : (
         <>
           <DeviceKindPicker id={peer.id} name={peer.name} compact />
-          <button
+          <Button
             type="button"
-            className="gyro-secondary-button"
+            variant="outline"
             disabled={busy || !enabled}
             onClick={onOpen}
           >
             {connected ? "Open projects" : "Connect"}
-          </button>
+          </Button>
         </>
       )}
-      <button
+      <Button
         type="button"
-        className="gyro-secondary-button"
+        variant="outline"
         disabled={busy}
         onClick={onRevoke}
       >
         Revoke
-      </button>
+      </Button>
     </SettingsRow>
   );
 }
@@ -378,13 +379,13 @@ export default function RemoteAccessSettings() {
               loadError ?? "Gyro could not read this Mac's remote access state."
             }
           >
-            <button
+            <Button
               type="button"
-              className="gyro-secondary-button"
+              variant="outline"
               onClick={() => void refresh()}
             >
               Retry loading settings
-            </button>
+            </Button>
           </SettingsEmptyState>
         ) : (
           <>
@@ -401,7 +402,11 @@ export default function RemoteAccessSettings() {
                     </SettingsStatus>
                   ) : enabled ? (
                     <SettingsStatus status="good">
-                      {status.hostingActive ? "On · Reachable" : "On"}
+                      {status.hostingActive
+                        ? status.keepAwakeActive
+                          ? "On · Reachable · Keeping Mac awake"
+                          : "On · Reachable"
+                        : "On"}
                     </SettingsStatus>
                   ) : (
                     <SettingsStatus status="neutral">Off</SettingsStatus>
@@ -466,14 +471,10 @@ export default function RemoteAccessSettings() {
                     </span>
                   )}
                   {!pairOpen && (
-                    <button
+                    <Button
                       aria-describedby={pairingScopeId}
                       type="button"
-                      className={
-                        pairIsPrimary
-                          ? "gyro-primary-button"
-                          : "gyro-secondary-button"
-                      }
+                      variant={pairIsPrimary ? "default" : "outline"}
                       disabled={busy || !enabled}
                       title={
                         enabled ? undefined : "Turn on remote access to pair"
@@ -481,7 +482,7 @@ export default function RemoteAccessSettings() {
                       onClick={() => void startInvitation()}
                     >
                       Pair a device
-                    </button>
+                    </Button>
                   )}
                   {!pairOpen && (
                     <p className="gyro-remote-pairing-scope" id={pairingScopeId}>
@@ -544,26 +545,22 @@ export default function RemoteAccessSettings() {
                         </SettingsStatus>
                         <span>{inviteError}</span>
                         <span className="gyro-remote-spacer" />
-                        <button
+                        <Button
                           type="button"
-                          className="gyro-secondary-button"
+                          variant="outline"
                           disabled={busy}
                           onClick={closePairing}
                         >
                           Cancel
-                        </button>
-                        <button
+                        </Button>
+                        <Button
                           type="button"
-                          className={
-                            sheetIsPrimary
-                              ? "gyro-primary-button"
-                              : "gyro-secondary-button"
-                          }
+                          variant={sheetIsPrimary ? "default" : "outline"}
                           disabled={busy}
                           onClick={() => void startInvitation()}
                         >
                           Retry
-                        </button>
+                        </Button>
                       </div>
                     ) : pairTarget === "phone" ? (
                       <>
@@ -614,26 +611,22 @@ export default function RemoteAccessSettings() {
                             </SettingsStatus>
                             <span>Codes work for 5 minutes.</span>
                             <span className="gyro-remote-spacer" />
-                            <button
+                            <Button
                               type="button"
-                              className="gyro-secondary-button"
+                              variant="outline"
                               disabled={busy}
                               onClick={closePairing}
                             >
                               Close
-                            </button>
-                            <button
+                            </Button>
+                            <Button
                               type="button"
-                              className={
-                                sheetIsPrimary
-                                  ? "gyro-primary-button"
-                                  : "gyro-secondary-button"
-                              }
+                              variant={sheetIsPrimary ? "default" : "outline"}
                               disabled={busy}
                               onClick={() => void startInvitation()}
                             >
                               New code
-                            </button>
+                            </Button>
                           </div>
                         ) : (
                           <div className="gyro-remote-actions">
@@ -643,17 +636,17 @@ export default function RemoteAccessSettings() {
                                 : "Codes work once, for 5 minutes."}
                             </span>
                             <span className="gyro-remote-spacer" />
-                            <button
+                            <Button
                               type="button"
-                              className="gyro-secondary-button"
+                              variant="outline"
                               disabled={busy}
                               onClick={closePairing}
                             >
                               Cancel
-                            </button>
-                            <button
+                            </Button>
+                            <Button
                               type="button"
-                              className="gyro-secondary-button"
+                              variant="outline" leading={<Copy size={14} aria-hidden />}
                               disabled={!invitation}
                               title="For a phone that can't scan: paste this in Gyro on the phone"
                               onClick={() =>
@@ -665,8 +658,8 @@ export default function RemoteAccessSettings() {
                                 )
                               }
                             >
-                              <Copy size={14} aria-hidden /> Copy code instead
-                            </button>
+                               Copy code instead
+                            </Button>
                           </div>
                         )}
                       </>
@@ -703,26 +696,22 @@ export default function RemoteAccessSettings() {
                             </SettingsStatus>
                             <span>Invitations work for 5 minutes.</span>
                             <span className="gyro-remote-spacer" />
-                            <button
+                            <Button
                               type="button"
-                              className="gyro-secondary-button"
+                              variant="outline"
                               disabled={busy}
                               onClick={closePairing}
                             >
                               Close
-                            </button>
-                            <button
+                            </Button>
+                            <Button
                               type="button"
-                              className={
-                                sheetIsPrimary
-                                  ? "gyro-primary-button"
-                                  : "gyro-secondary-button"
-                              }
+                              variant={sheetIsPrimary ? "default" : "outline"}
                               disabled={busy}
                               onClick={() => void startInvitation()}
                             >
                               New invitation
-                            </button>
+                            </Button>
                           </div>
                         ) : (
                           <>
@@ -740,21 +729,17 @@ export default function RemoteAccessSettings() {
                                 once
                               </span>
                               <span className="gyro-remote-spacer" />
-                              <button
+                              <Button
                                 type="button"
-                                className="gyro-secondary-button"
+                                variant="outline"
                                 disabled={busy}
                                 onClick={closePairing}
                               >
                                 Cancel
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
-                                className={
-                                  sheetIsPrimary
-                                    ? "gyro-primary-button"
-                                    : "gyro-secondary-button"
-                                }
+                                variant={sheetIsPrimary ? "default" : "outline"} leading={<Copy size={14} aria-hidden />}
                                 onClick={() =>
                                   void run(() =>
                                     navigator.clipboard.writeText(
@@ -763,8 +748,8 @@ export default function RemoteAccessSettings() {
                                   )
                                 }
                               >
-                                <Copy size={14} aria-hidden /> Copy invitation
-                              </button>
+                                 Copy invitation
+                              </Button>
                             </div>
                           </>
                         )}
@@ -783,7 +768,7 @@ export default function RemoteAccessSettings() {
                     label="Device name"
                     detail="Shown on devices you pair with. Traffic is end-to-end encrypted; relay operators can see connection metadata."
                   >
-                    <input
+                    <Input
                       className="gyro-settings-input"
                       aria-label="Device name"
                       value={name}
@@ -818,30 +803,71 @@ export default function RemoteAccessSettings() {
                     </SettingsRow>
                   )}
                 </SettingsGroup>
-                <SettingsGroup
-                  id="remote-shared-projects"
-                  label="Shared projects"
-                  summary={
-                    status.projects.length
-                      ? `${status.projects.length} shared`
-                      : undefined
-                  }
-                  description="Projects in your sidebar are automatically available to paired devices while remote access is on."
-                >
-                  {status.projects.length === 0 && (
-                    <SettingsEmptyState
-                      title="No sidebar projects yet"
-                      description="Add a project to your sidebar to make it available to paired devices."
-                    />
-                  )}
-                  {status.projects.map((project) => (
-                    <SettingsRow
-                      key={project.id}
-                      label={project.name}
-                      detail={project.path}
-                    />
-                  ))}
-                </SettingsGroup>
+                {(() => {
+                  const allProjects = [
+                    ...status.projects.map((project) => ({
+                      key: project.path,
+                      id: project.id,
+                      name: project.name,
+                      path: project.path,
+                      shared: true as const,
+                    })),
+                    ...(status.excludedProjects ?? []).map((project) => ({
+                      key: project.path,
+                      id: undefined,
+                      name: project.name,
+                      path: project.path,
+                      shared: false as const,
+                    })),
+                  ].sort((a, b) => a.name.localeCompare(b.name));
+                  return (
+                    <SettingsGroup
+                      id="remote-shared-projects"
+                      label="Shared projects"
+                      summary={
+                        allProjects.length
+                          ? status.excludedProjects?.length
+                            ? `${status.projects.length} of ${allProjects.length} shared`
+                            : `${status.projects.length} shared`
+                          : undefined
+                      }
+                      description="Choose which sidebar projects paired devices can access while remote access is on."
+                    >
+                      {allProjects.length === 0 && (
+                        <SettingsEmptyState
+                          title="No sidebar projects yet"
+                          description="Add a project to your sidebar to make it available to paired devices."
+                        />
+                      )}
+                      {allProjects.map((project) => (
+                        <SettingsRow
+                          key={project.key}
+                          label={project.name}
+                          detail={project.path}
+                        >
+                          <SettingsSwitch
+                            checked={project.shared}
+                            disabled={busy}
+                            label={`Share ${project.name}`}
+                            onChange={(next) =>
+                              void run(() =>
+                                next
+                                  ? action({
+                                      action: "share",
+                                      path: project.path,
+                                    })
+                                  : action({
+                                      action: "unshare",
+                                      projectId: project.id,
+                                    }),
+                              )
+                            }
+                          />
+                        </SettingsRow>
+                      ))}
+                    </SettingsGroup>
+                  );
+                })()}
                 <SettingsGroup
                   id="remote-trusted-devices"
                   label="Trusted devices"
@@ -887,7 +913,10 @@ export default function RemoteAccessSettings() {
                     {controls.map(([sessionId, control]) => (
                       <SettingsRow
                         key={sessionId}
-                        label={`Session ${sessionId.slice(0, 8)}`}
+                        label={
+                          status.sessionTitles?.[sessionId] ??
+                          `Session ${sessionId.slice(0, 8)}`
+                        }
                         detail={
                           control.owner === "local"
                             ? control.requestedBy
@@ -897,9 +926,9 @@ export default function RemoteAccessSettings() {
                         }
                       >
                         {control.owner === "local" && control.requestedBy && (
-                          <button
+                          <Button
                             type="button"
-                            className="gyro-secondary-button"
+                            variant="outline"
                             disabled={busy}
                             onClick={() =>
                               void run(() =>
@@ -912,11 +941,11 @@ export default function RemoteAccessSettings() {
                             }
                           >
                             Allow requesting device
-                          </button>
+                          </Button>
                         )}
-                        <button
+                        <Button
                           type="button"
-                          className="gyro-secondary-button"
+                          variant="outline"
                           disabled={busy}
                           onClick={() =>
                             void run(() =>
@@ -933,7 +962,7 @@ export default function RemoteAccessSettings() {
                           {control.owner === "local"
                             ? "Release control"
                             : "Take control"}
-                        </button>
+                        </Button>
                       </SettingsRow>
                     ))}
                   </SettingsGroup>
@@ -944,7 +973,7 @@ export default function RemoteAccessSettings() {
                   description="Paste an invitation created on the Mac you want to use."
                 >
                   <div className="gyro-remote-stack">
-                    <textarea
+                    <Textarea
                       id="gyro-paste-invitation"
                       aria-label="Invitation from the host Mac"
                       className="gyro-settings-input"
@@ -955,9 +984,9 @@ export default function RemoteAccessSettings() {
                       spellCheck={false}
                     />
                     <div className="gyro-remote-actions">
-                      <button
+                      <Button
                         type="button"
-                        className="gyro-secondary-button"
+                        variant="outline"
                         disabled={busy || !pasted.trim()}
                         onClick={() =>
                           void run(async () => {
@@ -972,7 +1001,7 @@ export default function RemoteAccessSettings() {
                         }
                       >
                         {busy ? "Connecting…" : "Request pairing"}
-                      </button>
+                      </Button>
                       {pending && (
                         <span role="status">
                           {pending.status === "pending" ? (
@@ -992,13 +1021,13 @@ export default function RemoteAccessSettings() {
                         </span>
                       )}
                       {paired && (
-                        <button
+                        <Button
                           type="button"
-                          className="gyro-secondary-button"
+                          variant="outline"
                           onClick={() => selectHost(paired)}
                         >
                           Open remote workspace
-                        </button>
+                        </Button>
                       )}
                     </div>
                   </div>
@@ -1010,7 +1039,7 @@ export default function RemoteAccessSettings() {
         {status && <SettingsGroup label="Recent device activity" description="Latest 50 records. Repeated actions are counted together. Prompts, file contents and terminal input are never recorded here.">
           {!status.activity?.length ? <SettingsEmptyState title="No device activity yet" description="Actions from connected devices appear here." /> : status.activity.map((entry) => (
             <SettingsRow key={entry.id} label={`${status.peers.find((peer) => peer.id === entry.peerId)?.name ?? (entry.peerId.startsWith("ssh:") ? "SSH device" : fingerprint(entry.peerId))} · ${entry.action}`}
-              detail={`${new Date(entry.at * 1000).toLocaleString()}${entry.count > 1 ? ` · ${entry.count} times` : ""}${entry.sessionId ? ` · Chat ${entry.sessionId.slice(0, 8)}` : ""}`}>
+              detail={`${new Date(entry.at * 1000).toLocaleString()}${entry.count > 1 ? ` · ${entry.count} times` : ""}${entry.sessionId ? ` · ${status.sessionTitles?.[entry.sessionId] ?? `Chat ${entry.sessionId.slice(0, 8)}`}` : ""}`}>
               <SettingsStatus status={entry.ok ? "good" : "critical"}>{entry.ok ? "Succeeded" : "Failed"}</SettingsStatus>
             </SettingsRow>
           ))}

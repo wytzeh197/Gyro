@@ -107,7 +107,7 @@ try {
   };
   const click = (label) =>
     evaluate(
-      `(() => { const button = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled && b.checkVisibility()); if (!button) throw Error('Button unavailable: ' + ${JSON.stringify(label)}); button.click(); return true; })()`,
+      `(() => { const button = [...document.querySelectorAll('button, [role="menuitem"]')].find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled && b.checkVisibility()); if (!button) throw Error('Button unavailable: ' + ${JSON.stringify(label)}); button.click(); return true; })()`,
     );
   const environment = async () => {
     if (
@@ -174,18 +174,24 @@ try {
       ),
     "SSH missing host validation",
   );
-  await evaluate(
-    `(() => { const select = document.querySelector('.gyro-remote-ssh-form select'); select.value = 'fixture-offline'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`,
-  );
+  const chooseSshHost = async (host) => {
+    await evaluate('document.querySelector(\'.gyro-remote-ssh-form [role="combobox"][id$="-host"]\').click()');
+    const option = `[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(host)})`;
+    await until(() => evaluate(`!!(${option})`), `SSH host option ${host}`);
+    await evaluate(`(${option}).click()`);
+    await until(
+      () => evaluate(`document.querySelector('.gyro-remote-ssh-form [role="combobox"][id$="-host"]').textContent.includes(${JSON.stringify(host)})`),
+      `selected SSH host ${host}`,
+    );
+  };
+  await chooseSshHost("fixture-offline");
   await click("Connect");
   await until(
     () =>
       evaluate("document.body.innerText.includes('SSH connection refused')"),
     "SSH connection error",
   );
-  await evaluate(
-    `(() => { const select = document.querySelector('.gyro-remote-ssh-form select'); select.value = 'fixture-ssh-host'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`,
-  );
+  await chooseSshHost("fixture-ssh-host");
   await click("Connect");
   await until(
     () => evaluate("document.body.innerText.includes('Connected to SSH Mac')"),
@@ -963,6 +969,10 @@ try {
     "less restores compact project list",
   );
   await click("New session");
+  await until(
+    () => evaluate(`!!document.querySelector('[role="menuitem"][aria-label="New Chat"]')?.checkVisibility()`),
+    "new session menu becomes visible",
+  );
   await click("New Chat");
   await until(
     () =>
@@ -973,7 +983,7 @@ try {
   );
   assert.equal(
     await evaluate(
-      "Boolean(document.querySelector('.gyro-chat-start .gyro-brand-logo img[alt=\"Gyro\"]'))",
+      "Boolean(document.querySelector('.gyro-chat-start .gyro-brand-logo[role=\"img\"][aria-label=\"Gyro\"]'))",
     ),
     true,
     "new remote sessions reuse the Gyro logo",
@@ -1170,6 +1180,28 @@ try {
   assert.ok(reading.samples.every(top=>Math.abs(top-reading.top)<=1),
     "reading earlier output stays still through command completion and history refresh");
   console.log("Remote scroll: stable command identity, no duplicate rows, bottom following and manual reading passed.");
+  await click("Continue on Remote Mac · Fixture");
+  await until(() => evaluate("window.gyroRemoteFixture.watchedSessions().includes('existing-chat')"), "follow host focus");
+  await environment();
+  await click("Split chat");
+  const second = await evaluate(`(() => {
+    const picker = document.querySelector('.gyro-remote-actions select');
+    picker.value = [...picker.options].find(option => option.value && option.value !== 'existing-chat').value;
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
+    return picker.value;
+  })()`);
+  await until(() => evaluate(`window.gyroRemoteFixture.watchedSessions().includes(${JSON.stringify(second)}) &&
+    window.gyroRemoteFixture.watchedSessions().includes('existing-chat')`), "two host chats watched independently");
+  assert.equal(await evaluate("!!document.querySelector('.gyro-remote-watching .gyro-chat-composer-dock')?.checkVisibility()"), false,
+    "the observing chat has no inactive composer");
+  await shot("shared-chat-split.png");
+  await click("Close split");
+  await until(() => evaluate("window.gyroRemoteFixture.watchedSessions().length === 1 && window.gyroRemoteFixture.watchedSessions()[0] === 'existing-chat'"), "closing one split keeps original watch");
+  await tool("Run and test");
+  await until(() => evaluate("document.querySelector('.gyro-remote-project-tool')?.innerText.includes('Project checks')"), "host task discovery");
+  await click("Run");
+  await until(() => evaluate("document.querySelector('.gyro-remote-project-tool')?.innerText.includes('Checked on host')"), "project task runs on host");
+  await shot("shared-project-task.png");
   assert.deepEqual(errors, [], "no browser exceptions");
   await writeFile(
     join(artifacts, "result.json"),

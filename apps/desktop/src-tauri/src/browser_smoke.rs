@@ -256,7 +256,6 @@ fn run(app: &AppHandle, url: &str, output: &std::path::Path) -> Result<Vec<Strin
         &previous_owner,
         &json!({}),
         None,
-        None,
         Vec::new(),
         Vec::new(),
     )
@@ -284,7 +283,6 @@ fn run(app: &AppHandle, url: &str, output: &std::path::Path) -> Result<Vec<Strin
         app,
         &previous_owner,
         &json!({}),
-        None,
         None,
         Vec::new(),
         Vec::new(),

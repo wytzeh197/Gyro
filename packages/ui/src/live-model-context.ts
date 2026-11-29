@@ -19,6 +19,7 @@ const keyFor = (providerId: string, modelId: string, baseUrl?: string | null) =>
   JSON.stringify([providerId, modelId, baseUrl ?? null]);
 
 export function getLiveModelContext(providerId: string, modelId: string, baseUrl?: string | null): LiveModelContext | undefined {
+  if (!readings.size) return undefined;
   const reading = readings.get(keyFor(providerId, modelId, baseUrl));
   return liveModelContextTokens({ liveContextWindow: reading }, Date.now(), baseUrl ?? null) ? reading : undefined;
 }

@@ -1169,6 +1169,7 @@ const responses: Record<string, unknown> = {
   git_unstage: sourceControl,
   git_discard: sourceControl,
   git_diff: {
+    status: "done",
     stdout: isReelCapture ? reelDiff : diff,
     stderr: "",
     exitCode: 0,
@@ -1268,6 +1269,7 @@ const responses: Record<string, unknown> = {
 };
 
 const emptyArray = new Set([
+  "artifact_library_list",
   "list_automations",
   "github_workflow_runs",
   "github_pull_requests",
@@ -1363,6 +1365,11 @@ const invoke: Invoke = (command, args) => {
   // Deterministic folder choice for exercising project editing in browser QA.
   if (command === "plugin:dialog|open") return "/Users/dev/Projects/components";
   if (command === "timing_diagnostics_enabled") return false;
+  if (command === "watch_workspace_update") {
+    return args?.knownGeneration === 1
+      ? null
+      : { generation: 1, files: invoke("watch_workspace", args) };
+  }
   if (command === "prepare_workspace") {
     const request = args?.request as
       { runId?: string; workspacePath?: string } | undefined;

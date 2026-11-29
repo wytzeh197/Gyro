@@ -6,13 +6,16 @@
 
 use crate::usage::{UsageReason, UsageTokens};
 use crate::CancellationToken;
+use crate::{chat_http::ChatTools, provider_observation::ChatObservation};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::io::BufReader;
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 mod context;
-use context::{context_overflow_message, request_context_window, OllamaContextOverflow};
+use context::{request_context_window, resident_context_window};
+pub(crate) use context::{OllamaContextOverflow, OllamaContextReuse};
 
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/api";
 pub const OLLAMA_CANCELLED_MESSAGE: &str = "Ollama chat cancelled";
@@ -22,6 +25,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // This is the longest silence between bytes, not a limit on the whole answer.
 const CHAT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DISCOVERED_MODELS: usize = 100;
+const MODEL_METADATA_TTL: Duration = Duration::from_secs(120);
+const MAX_CACHED_MODEL_METADATA: usize = 64;
+
+static MODEL_METADATA: Mutex<VecDeque<CachedModelMetadata>> = Mutex::new(VecDeque::new());
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,11 +74,11 @@ pub struct OllamaChatResponse {
 }
 
 #[derive(Clone, Debug)]
-pub struct OllamaToolChatRequest<'a> {
+pub struct OllamaToolChatRequest<'a, Tools = Vec<serde_json::Value>> {
     pub base_url: Option<&'a str>,
     pub model: &'a str,
     pub messages: Vec<serde_json::Value>,
-    pub tools: Vec<serde_json::Value>,
+    pub tools: Tools,
     /// The selected model's maximum window. Allocation is sized to the request;
     /// an explicit context rejection may grow it within this limit.
     pub context_window_tokens: Option<u64>,
@@ -138,6 +145,23 @@ pub fn ollama_endpoint(base_url: Option<&str>) -> Result<Url> {
     Ok(url)
 }
 
+/// Lightweight readiness probe: lists tags in a single HTTP request without
+/// issuing N+1 `/api/show` enrichment calls for every installed model.
+pub fn probe_ollama_models_summary(base_url: Option<&str>) -> Result<(String, usize)> {
+    let endpoint = ollama_endpoint(base_url)?;
+    let tags_url = endpoint.join("tags")?;
+    let response = agent()
+        .get(tags_url.as_str())
+        .call()
+        .map_err(ollama_http_error)?;
+    ensure_loopback_response(&response, &endpoint)?;
+    let tags: OllamaTagsResponse = response.into_json().context("invalid Ollama model list")?;
+    Ok((
+        endpoint.as_str().trim_end_matches('/').to_string(),
+        tags.models.len().min(MAX_DISCOVERED_MODELS),
+    ))
+}
+
 pub fn discover_ollama_models(base_url: Option<&str>) -> Result<OllamaDiscovery> {
     let endpoint = ollama_endpoint(base_url)?;
     let tags_url = endpoint.join("tags")?;
@@ -170,7 +194,21 @@ pub fn discover_ollama_model_with_cancellation(
     model: &str,
     cancellation: &CancellationToken,
 ) -> Result<Option<OllamaModel>> {
-    let result = discover_selected_model(base_url, model, cancellation);
+    discover_selected_model(base_url, model, cancellation)
+        .map(|selected| selected.map(|selected| selected.model))
+}
+
+pub(crate) struct SelectedOllamaModel {
+    pub(crate) model: OllamaModel,
+    pub(crate) digest: Option<String>,
+}
+
+pub(crate) fn discover_selected_model(
+    base_url: Option<&str>,
+    model: &str,
+    cancellation: &CancellationToken,
+) -> Result<Option<SelectedOllamaModel>> {
+    let result = read_selected_model(base_url, model, cancellation);
     if cancellation.is_cancelled() {
         Err(anyhow!(OLLAMA_CANCELLED_MESSAGE))
     } else {
@@ -178,11 +216,11 @@ pub fn discover_ollama_model_with_cancellation(
     }
 }
 
-fn discover_selected_model(
+fn read_selected_model(
     base_url: Option<&str>,
     model: &str,
     cancellation: &CancellationToken,
-) -> Result<Option<OllamaModel>> {
+) -> Result<Option<SelectedOllamaModel>> {
     if cancellation.is_cancelled() {
         return Err(anyhow!(OLLAMA_CANCELLED_MESSAGE));
     }
@@ -197,21 +235,22 @@ fn discover_selected_model(
     let Some(tag) = tags.models.into_iter().find(|tag| tag.name == model) else {
         return Ok(None);
     };
-    let show = crate::chat_http::post_with_deadline(
-        &endpoint.join("show")?,
-        &ureq::json!({ "model": tag.name }),
-        cancellation,
-        REQUEST_TIMEOUT,
-    )
-    .ok()
-    .and_then(|response| {
+    let digest = tag.local_digest().map(str::to_owned);
+    let model = resolve_tag(&endpoint, tag, |name| {
+        let response = crate::chat_http::post_with_deadline(
+            &endpoint.join("show").ok()?,
+            &ureq::json!({ "model": name }),
+            cancellation,
+            REQUEST_TIMEOUT,
+        )
+        .ok()?;
         ensure_loopback_response_url(response.get_url(), &endpoint).ok()?;
-        read_metadata::<OllamaShowResponse>(response.into_reader()).ok()
+        read_metadata(response.into_reader()).ok()
     });
     if cancellation.is_cancelled() {
         return Err(anyhow!(OLLAMA_CANCELLED_MESSAGE));
     }
-    Ok(Some(model_from_show(tag, show)))
+    Ok(Some(SelectedOllamaModel { model, digest }))
 }
 
 fn read_metadata<T: serde::de::DeserializeOwned>(reader: impl std::io::Read) -> Result<T> {
@@ -282,36 +321,83 @@ pub fn ollama_tool_chat_with_updates<F, U>(
     request: OllamaToolChatRequest<'_>,
     cancellation: &CancellationToken,
     on_delta: F,
-    mut on_usage: U,
+    on_usage: U,
 ) -> Result<OllamaChatResponse>
 where
     F: FnMut(&str),
     U: FnMut(UsageTokens, Option<u64>),
 {
-    let mut window = request_context_window(&request)?;
-    crate::provider_retry::stream_response(
+    ollama_tool_chat_ref(
+        &request,
+        None,
+        None,
         cancellation,
-        |mut emit| loop {
-            match ollama_tool_chat_once_with_updates(
-                &request,
-                window,
-                cancellation,
-                &mut emit,
-                &mut on_usage,
-            ) {
-                Err(error) if error.is::<OllamaContextOverflow>() => {
-                    let can_grow = window
-                        .zip(request.context_window_tokens)
-                        .is_some_and(|(allocated, maximum)| allocated < maximum);
-                    if !can_grow || !crate::provider_retry::compatibility_retry() {
-                        return Err(error);
+        on_delta,
+        on_usage,
+        || Ok(()),
+    )
+}
+
+pub(crate) fn ollama_tool_chat_ref<F, U>(
+    request: &OllamaToolChatRequest<'_, impl ChatTools>,
+    model_digest: Option<&str>,
+    reuse: Option<&mut OllamaContextReuse>,
+    cancellation: &CancellationToken,
+    on_delta: F,
+    mut on_usage: U,
+    mut before_attempt: impl FnMut() -> Result<()>,
+) -> Result<OllamaChatResponse>
+where
+    F: FnMut(&str),
+    U: FnMut(UsageTokens, Option<u64>),
+{
+    let prompt_observation = ChatObservation::for_tools(&request.messages, &request.tools);
+    let estimated_window = request_context_window(request, || prompt_observation.content_chars())?;
+    let mut window = reuse
+        .as_deref()
+        .and_then(|reuse| reuse.reusable_window(request, estimated_window))
+        .or_else(|| resident_context_window(request, estimated_window, model_digest, cancellation))
+        .or(estimated_window);
+    let mut context_retried = false;
+    let result = crate::provider_retry::stream_response(
+        cancellation,
+        |mut emit| {
+            loop {
+                match ollama_tool_chat_once_with_updates(
+                    request,
+                    window,
+                    &prompt_observation,
+                    cancellation,
+                    &mut emit,
+                    &mut on_usage,
+                    &mut before_attempt,
+                ) {
+                    Err(error) => {
+                        let mut overflow = error.downcast::<OllamaContextOverflow>()?;
+                        let retry_window = (!context_retried)
+                            .then(|| {
+                                overflow.recovery_window(window, request.context_window_tokens)
+                            })
+                            .flatten()
+                            .map(|larger| larger.max(estimated_window.unwrap_or_default()));
+                        match retry_window {
+                            Some(larger)
+                                if !cancellation.is_cancelled()
+                                    && crate::provider_retry::compatibility_retry() =>
+                            {
+                                // Only the allocation changes. A rejection cannot
+                                // discard messages or repeat an executed tool.
+                                context_retried = true;
+                                window = Some(larger);
+                            }
+                            _ => {
+                                overflow.rejected_allocation = window;
+                                return Err(overflow.into());
+                            }
+                        }
                     }
-                    // A tokenizer-confirmed rejection happened before any
-                    // published output or tool calls. One bounded retry uses
-                    // the model's capacity, with identical messages and tools.
-                    window = request.context_window_tokens;
+                    result => return result,
                 }
-                result => return result,
             }
         },
         on_delta,
@@ -322,7 +408,11 @@ where
         } else {
             error
         }
-    })
+    });
+    if let (Some(reuse), Ok(response)) = (reuse, &result) {
+        reuse.observe(request, response);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -335,15 +425,26 @@ fn ollama_tool_chat_once<F>(
 where
     F: FnMut(&str),
 {
-    ollama_tool_chat_once_with_updates(request, window, cancellation, on_delta, |_, _| {})
+    let prompt_observation = ChatObservation::for_tools(&request.messages, &request.tools);
+    ollama_tool_chat_once_with_updates(
+        request,
+        window,
+        &prompt_observation,
+        cancellation,
+        on_delta,
+        |_, _| {},
+        || Ok(()),
+    )
 }
 
 fn ollama_tool_chat_once_with_updates<F, U>(
-    request: &OllamaToolChatRequest<'_>,
+    request: &OllamaToolChatRequest<'_, impl ChatTools>,
     window: Option<u64>,
+    prompt_observation: &ChatObservation<'_>,
     cancellation: &CancellationToken,
     mut on_delta: F,
     mut on_usage: U,
+    mut before_attempt: impl FnMut() -> Result<()>,
 ) -> Result<OllamaChatResponse>
 where
     F: FnMut(&str),
@@ -359,40 +460,40 @@ where
     }
     let endpoint = ollama_endpoint(request.base_url)?;
     let url = endpoint.join("chat")?;
-    let mut payload = ureq::json!({"model": model, "stream": true,
-        "messages": request.messages, "tools": request.tools,
-        "truncate": false, "shift": false});
+    let mut payload =
+        crate::chat_http::ChatPayload::with_tools(&request.messages, Some(&request.tools));
+    payload.insert("model", model.into());
+    payload.insert("stream", true.into());
+    payload.insert("truncate", false.into());
+    payload.insert("shift", false.into());
     if let Some(window) = window {
         anyhow::ensure!(
             window > 0 && window <= i32::MAX as u64,
             "Ollama model returned an invalid context window"
         );
-        payload["options"] = ureq::json!({ "num_ctx": window });
+        payload.insert("options", ureq::json!({ "num_ctx": window }));
     }
     let mut observation = None;
     let mut receipt = crate::openai_compatible::UsageReceipt::start(cancellation);
-    let response = crate::provider_retry::http_response(cancellation, || {
-        observation = Some(crate::provider_observation::Request::start(&payload));
-        let response = crate::chat_http::post(
-            &url,
-            "",
-            &payload,
-            &receipt.transport,
-            CHAT_IDLE_TIMEOUT,
-            true,
-        );
+    let mut post = crate::chat_http::ChatPost::new(&url, "", payload, CHAT_IDLE_TIMEOUT, true);
+    let send = || {
+        drop(observation.take());
+        crate::provider_observation::before_owned_request(&mut before_attempt)?;
+        observation = Some(prompt_observation.start(post.payload()));
+        let response = post.send(&receipt.transport);
         if matches!(&response, Err(ureq::Error::Status(400..=499, _))) {
             observation.as_mut().unwrap().rejected();
         }
-        response
-    })
-    .map_err(ollama_generation_error)?;
+        Ok(response)
+    };
+    let response =
+        crate::provider_retry::http_response_checked(cancellation, send, ollama_generation_error)?;
     if (300..400).contains(&response.status()) {
         anyhow::bail!("Ollama redirected the chat request");
     }
     ensure_loopback_response_url(response.get_url(), &endpoint)?;
     let mut is_stream = response.content_type().contains("ndjson");
-    let mut reader = BufReader::new(response.into_reader());
+    let mut reader = response.into_reader();
     let mut observation = observation.expect("a completed HTTP exchange was observed");
     let mut content = String::new();
     let mut tool_calls = Vec::new();
@@ -403,6 +504,7 @@ where
     let mut line = String::new();
     let mut remaining = crate::provider_retry::MAX_CHAT_RESPONSE_BYTES;
     let mut completed = false;
+    let mut saw_frame = false;
     let mut receipt_completed = false;
     let mut final_usage = false;
     let mut usage_regressed = false;
@@ -463,13 +565,15 @@ where
             }
         }
         if let Some(error) = frame.error {
-            if content.is_empty()
+            if terminal_error.is_none()
+                && content.is_empty()
                 && thinking_chars == 0
                 && tool_calls.is_empty()
-                && context_overflow_message(&error)
             {
-                observation.rejected();
-                return Err(OllamaContextOverflow.into());
+                if let Some(overflow) = OllamaContextOverflow::from_response_error(&error) {
+                    observation.rejected();
+                    return Err(overflow.into());
+                }
             }
             terminal_error.get_or_insert_with(|| {
                 anyhow!("Ollama reported a generation error; no tool calls were executed")
@@ -482,9 +586,18 @@ where
             truncated = true;
             tool_calls.clear();
         }
+        if matches!(
+            frame.done_reason.as_deref(),
+            Some("error" | "cancelled" | "canceled")
+        ) {
+            terminal_error.get_or_insert_with(|| {
+                anyhow!("Ollama reported an interrupted generation; no tool calls were executed")
+            });
+        }
         // Some gateways label NDJSON as JSON. Incomplete frames still require
         // the terminal done marker before any tool call can be used.
-        is_stream |= frame.done == Some(false);
+        is_stream |= saw_frame || frame.done == Some(false);
+        saw_frame = true;
         if !completed && terminal_error.is_none() {
             if !frame.message.thinking.is_empty() {
                 thinking_chars =
@@ -528,16 +641,25 @@ where
         "Ollama stream ended before completion; partial tool calls were not executed"
     );
     let content = content.trim().to_string();
-    let output_chars = content.chars().count().saturating_add(thinking_chars)
-        + tool_calls
-            .iter()
-            .map(|call| call.name.chars().count() + call.arguments.to_string().chars().count())
-            .sum::<usize>();
+    // Provider receipts, including partial ones, use only reported counts.
+    // Size tool arguments only when the adapter has to estimate usage.
+    let output_chars = if input_tokens.is_none()
+        && output_tokens.is_none()
+        && cached_input_tokens.is_none()
+    {
+        content.chars().count().saturating_add(thinking_chars)
+            + tool_calls
+                .iter()
+                .map(|call| call.name.chars().count() + call.arguments.to_string().chars().count())
+                .sum::<usize>()
+    } else {
+        0
+    };
     let mut accounted_usage = ollama_accounted_usage(
         input_tokens,
         output_tokens,
         cached_input_tokens,
-        crate::provider_observation::text_size(&payload).0,
+        observation.input_chars(),
         output_chars,
         receipt_completed && (final_usage || !is_stream),
     );
@@ -665,12 +787,12 @@ fn ollama_generation_error(error: ureq::Error) -> anyhow::Error {
             let value =
                 serde_json::from_reader::<_, serde_json::Value>(response.into_reader().take(8192))
                     .ok();
-            if value
+            if let Some(overflow) = value
                 .as_ref()
                 .and_then(|value| value.get("error"))
-                .is_some_and(context_overflow_message)
+                .and_then(OllamaContextOverflow::from_response_error)
             {
-                OllamaContextOverflow.into()
+                overflow.into()
             } else {
                 anyhow!("Ollama returned HTTP 400")
             }
@@ -688,8 +810,34 @@ struct OllamaTagsResponse {
 #[derive(Deserialize)]
 struct OllamaTag {
     name: String,
+    digest: Option<String>,
+    capabilities: Option<Vec<String>>,
+    remote_model: Option<String>,
+    remote_host: Option<String>,
     #[serde(default)]
     details: OllamaModelDetails,
+}
+
+impl OllamaTag {
+    fn is_local(&self) -> bool {
+        self.remote_model.as_deref().unwrap_or("").is_empty()
+            && self.remote_host.as_deref().unwrap_or("").is_empty()
+    }
+
+    fn local_digest(&self) -> Option<&str> {
+        self.digest
+            .as_deref()
+            .map(normalize_digest)
+            .filter(|digest| {
+                self.is_local()
+                    && digest.len() == 64
+                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    }
+}
+
+fn normalize_digest(digest: &str) -> &str {
+    digest.strip_prefix("sha256:").unwrap_or(digest)
 }
 
 #[derive(Default, Deserialize)]
@@ -697,6 +845,7 @@ struct OllamaModelDetails {
     family: Option<String>,
     parameter_size: Option<String>,
     quantization_level: Option<String>,
+    context_length: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -705,6 +854,36 @@ struct OllamaShowResponse {
     capabilities: Vec<String>,
     #[serde(default)]
     model_info: serde_json::Value,
+}
+
+#[derive(Default, Clone, Copy)]
+struct ModelMetadata {
+    supports_tools: bool,
+    supports_images: bool,
+    context_window_tokens: Option<u64>,
+}
+
+impl ModelMetadata {
+    fn new(capabilities: &[String], context_window_tokens: Option<u64>) -> Self {
+        Self {
+            supports_tools: capabilities.iter().any(|capability| capability == "tools"),
+            supports_images: capabilities.iter().any(|capability| capability == "vision"),
+            context_window_tokens,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ModelMetadataKey {
+    endpoint: Url,
+    name: String,
+    digest: String,
+}
+
+struct CachedModelMetadata {
+    key: ModelMetadataKey,
+    metadata: ModelMetadata,
+    observed_at: Instant,
 }
 
 #[derive(Default, Deserialize)]
@@ -766,33 +945,34 @@ struct OllamaToolFunctionWire {
 }
 
 fn enrich_model(endpoint: &Url, tag: OllamaTag) -> OllamaModel {
-    let show = endpoint.join("show").ok().and_then(|url| {
+    resolve_tag(endpoint, tag, |name| {
+        let url = endpoint.join("show").ok()?;
         let response = agent()
             .post(url.as_str())
-            .send_json(ureq::json!({ "model": tag.name }));
-        let response = response.ok()?;
+            .send_json(ureq::json!({ "model": name }))
+            .ok()?;
         ensure_loopback_response(&response, endpoint).ok()?;
-        response.into_json::<OllamaShowResponse>().ok()
-    });
-    model_from_show(tag, show)
+        response.into_json().ok()
+    })
 }
 
-fn model_from_show(tag: OllamaTag, show: Option<OllamaShowResponse>) -> OllamaModel {
+fn resolve_tag(
+    endpoint: &Url,
+    tag: OllamaTag,
+    show: impl FnOnce(&str) -> Option<OllamaShowResponse>,
+) -> OllamaModel {
+    let metadata = resolve_tag_metadata(endpoint, &tag, show);
     let fallback_description = tag
         .details
         .family
         .as_deref()
         .map(|family| format!("Local {family} model through Ollama."))
         .unwrap_or_else(|| "Local model through Ollama.".into());
-    let supports_tools = show.as_ref().is_some_and(|value| {
-        value
-            .capabilities
-            .iter()
-            .any(|capability| capability == "tools")
-    });
-    let context_window_tokens = show
-        .as_ref()
-        .and_then(|value| model_context_window(&value.model_info));
+    let ModelMetadata {
+        supports_tools,
+        supports_images,
+        context_window_tokens,
+    } = metadata;
     OllamaModel {
         display_name: tag.name.clone(),
         id: tag.name,
@@ -805,13 +985,62 @@ fn model_from_show(tag: OllamaTag, show: Option<OllamaShowResponse>) -> OllamaMo
         quantization_level: tag.details.quantization_level,
         context_window_tokens,
         supports_tools,
-        supports_images: show.as_ref().is_some_and(|value| {
-            value
-                .capabilities
-                .iter()
-                .any(|capability| capability == "vision")
-        }),
+        supports_images,
     }
+}
+
+fn resolve_tag_metadata(
+    endpoint: &Url,
+    tag: &OllamaTag,
+    show: impl FnOnce(&str) -> Option<OllamaShowResponse>,
+) -> ModelMetadata {
+    let valid_window = |window: &u64| (1..=i32::MAX as u64).contains(window);
+    let capabilities = tag.capabilities.as_deref().unwrap_or_default();
+    let window = tag.details.context_length.filter(valid_window);
+    if tag.is_local() && !capabilities.is_empty() && window.is_some() {
+        return ModelMetadata::new(capabilities, window);
+    }
+
+    // Only reuse successful /show metadata for a manifest the current /tags
+    // response still identifies. Remote aliases and legacy rows without a
+    // full digest still probe the daemon on each lookup.
+    let key = tag.local_digest().map(|digest| ModelMetadataKey {
+        endpoint: endpoint.clone(),
+        name: tag.name.clone(),
+        digest: digest.to_owned(),
+    });
+    if let Some(metadata) = key.as_ref().and_then(|key| {
+        let entries = MODEL_METADATA.lock().ok()?;
+        entries
+            .iter()
+            .rev()
+            .find(|entry| &entry.key == key && entry.observed_at.elapsed() < MODEL_METADATA_TTL)
+            .map(|entry| entry.metadata)
+    }) {
+        return metadata;
+    }
+
+    let Some(show) = show(&tag.name) else {
+        return ModelMetadata::default();
+    };
+    let window = model_context_window(&show.model_info);
+    let metadata = ModelMetadata::new(&show.capabilities, window);
+    if !show.capabilities.is_empty() && window.filter(valid_window).is_some() {
+        if let (Some(key), Ok(mut entries)) = (key, MODEL_METADATA.lock()) {
+            entries.retain(|entry| {
+                entry.key != key && entry.observed_at.elapsed() < MODEL_METADATA_TTL
+            });
+            if entries.len() >= MAX_CACHED_MODEL_METADATA {
+                entries.pop_front();
+            }
+            entries.push_back(CachedModelMetadata {
+                key,
+                metadata,
+                observed_at: Instant::now(),
+            });
+        }
+    }
+    metadata
 }
 
 fn model_context_window(value: &serde_json::Value) -> Option<u64> {
@@ -831,12 +1060,17 @@ mod tests {
     use std::net::{Shutdown, TcpListener};
 
     fn read_payload(stream: &mut std::net::TcpStream) -> serde_json::Value {
+        read_request(stream).1
+    }
+
+    fn read_request(stream: &mut std::net::TcpStream) -> (String, serde_json::Value) {
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
         let mut header = String::new();
-        reader.read_line(&mut header).unwrap();
         let mut length = 0;
         loop {
             header.clear();
@@ -852,56 +1086,318 @@ mod tests {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
-        if body.is_empty() {
+        let payload = if body.is_empty() {
             serde_json::Value::Null
         } else {
             serde_json::from_slice(&body).unwrap()
+        };
+        (request_line, payload)
+    }
+
+    #[test]
+    fn the_first_chat_round_reuses_only_the_selected_live_model_window() {
+        let digest = "a".repeat(64);
+        for (same_manifest, ttl_seconds, loaded_window, expected) in [
+            (true, 60, 16384, 16384),
+            (true, 60, 12288, 12288),
+            (true, 60, 10000, 4096),
+            (false, 60, 16384, 4096),
+            (true, 0, 16384, 4096),
+            (true, 60, 65536, 4096),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let running = serde_json::json!({"models":[{
+                "name":"fixture",
+                "digest": if same_manifest { digest.clone() } else { "b".repeat(64) },
+                "context_length":loaded_window,
+                "expires_at":chrono::Utc::now() + chrono::Duration::seconds(ttl_seconds),
+            }]});
+            let server = std::thread::spawn(move || {
+                let (mut status, _) = listener.accept().unwrap();
+                assert!(read_request(&mut status).0.starts_with("GET /api/ps "));
+                let body = running.to_string();
+                write!(status, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let (mut chat, _) = listener.accept().unwrap();
+                let (route, payload) = read_request(&mut chat);
+                assert!(route.starts_with("POST /api/chat "));
+                assert_eq!(payload["options"]["num_ctx"], expected);
+                assert_eq!(payload["truncate"], false);
+                assert_eq!(payload["shift"], false);
+                assert_eq!(payload["messages"][0]["content"], "Original request");
+                let body = r#"{"message":{"content":"ready"},"done":true,"prompt_eval_count":5,"eval_count":2}"#;
+                write!(chat, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let response = ollama_tool_chat_ref(
+                &OllamaToolChatRequest {
+                    base_url: Some(&format!("http://{address}/api")),
+                    model: "fixture",
+                    messages: vec![serde_json::json!({"role":"user","content":"Original request"})],
+                    tools: Vec::new(),
+                    context_window_tokens: Some(32768),
+                    minimum_context_window_tokens: None,
+                },
+                Some(&digest),
+                None,
+                &CancellationToken::default(),
+                |_| {},
+                |_, _| {},
+                || Ok(()),
+            )
+            .unwrap();
+            server.join().unwrap();
+            assert_eq!(response.context_window_tokens, Some(expected));
+            assert_eq!(response.input_tokens, Some(5));
         }
     }
 
     #[test]
+    fn first_generation_stopped_locally_does_not_estimate_prompt_spend() {
+        use crate::provider_runtime::{
+            accounting::provider_turn_tokens, types::ProviderChatRequest,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/api", listener.local_addr().unwrap());
+        drop(listener);
+        let request: ProviderChatRequest = serde_json::from_value(serde_json::json!({
+            "sessionId":"fixture", "providerId":"ollama", "message":"the unsent prompt"
+        }))
+        .unwrap();
+        let _scope = crate::provider_observation::Scope::start();
+        crate::provider_observation::attempt();
+        let error = ollama_tool_chat_ref(
+            &OllamaToolChatRequest {
+                base_url: Some(&endpoint),
+                model: "budget-fixture",
+                messages: vec![serde_json::json!({"role":"user", "content":request.message})],
+                tools: Vec::new(),
+                context_window_tokens: None,
+                minimum_context_window_tokens: None,
+            },
+            None,
+            None,
+            &CancellationToken::default(),
+            |_| {},
+            |_, _| {},
+            || anyhow::bail!("rolling token limit reached"),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "rolling token limit reached");
+        let summary = crate::provider_observation::snapshot().unwrap();
+        assert_eq!(summary.requests, 0);
+        assert_eq!(summary.provider_attempts, 1);
+        assert!(summary.owned_request_blocked);
+        assert_eq!(provider_turn_tokens(&request, None).total_tokens, 0);
+    }
+
+    #[test]
     fn a_context_rejection_grows_once_without_discarding_the_prompt_or_tools() {
+        use serde_json::json;
+
+        let structured = |prompt, window| json!({"type": "exceed_context_size_error", "n_prompt_tokens": prompt, "n_ctx": window});
+        let wrapped = |prompt, window| json!({"error": json!({"error": structured(prompt, window)}).to_string()});
+        for (rejection, retry_window, reject_again) in [
+            (
+                json!({"error": "the input length exceeds the context length"}),
+                Some(32768),
+                false,
+            ),
+            (wrapped(5271, 4096), Some(8192), false),
+            (json!({"error": structured(8192, 4096)}), Some(16384), false),
+            (wrapped(32768, 4096), None, false),
+            (wrapped(5271, 4096), Some(8192), true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let rejected_retry = wrapped(10240, 8192);
+            let server = std::thread::spawn(move || {
+                let mut requests = Vec::new();
+                let mut replies = vec![(400, rejection)];
+                if retry_window.is_some() {
+                    replies.push(if reject_again {
+                    (400, rejected_retry)
+                } else {
+                    (200, json!({"message":{"content":"ready"},"done":true,"prompt_eval_count":5,"eval_count":2}))
+                });
+                }
+                for (status, reply) in replies {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    requests.push(read_payload(&mut stream));
+                    let body = reply.to_string();
+                    write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+                assert_eq!(requests[0]["options"]["num_ctx"], 4096);
+                if let Some(window) = retry_window {
+                    assert_eq!(requests[1]["options"]["num_ctx"], window);
+                    for key in ["messages", "tools", "model", "truncate", "shift"] {
+                        assert_eq!(requests[0][key], requests[1][key], "{key}");
+                    }
+                }
+                assert_eq!(requests[0]["truncate"], false);
+                assert_eq!(requests[0]["shift"], false);
+            });
+            let _scope = crate::provider_observation::Scope::start();
+            let response = ollama_tool_chat_with_progress(
+                OllamaToolChatRequest {
+                    base_url: Some(&format!("http://{address}/api")),
+                    model: "fixture",
+                    messages: vec![
+                        serde_json::json!({"role":"user", "content":"Keep this original request."}),
+                    ],
+                    tools: vec![
+                        serde_json::json!({"function":{"name":"read_file", "parameters":{"type":"object"}}}),
+                    ],
+                    context_window_tokens: Some(32768),
+                    minimum_context_window_tokens: None,
+                },
+                &CancellationToken::default(),
+                |_| {},
+            );
+            server.join().unwrap();
+            let summary = crate::provider_observation::snapshot().unwrap();
+            let retries = u32::from(retry_window.is_some());
+            assert_eq!(
+                (summary.requests, summary.rejected, summary.retries),
+                (1 + retries, 1 + u32::from(reject_again), retries)
+            );
+            if retry_window.is_none() || reject_again {
+                assert!(response.unwrap_err().is::<OllamaContextOverflow>());
+            } else {
+                assert_eq!(response.unwrap().context_window_tokens, retry_window);
+                assert_eq!(summary.tokens.unwrap().total_tokens, 7);
+            }
+        }
+    }
+
+    #[test]
+    fn a_retained_context_retries_the_same_request_at_the_larger_window() {
+        use serde_json::json;
+
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for (status, body) in [
+            let replies = [
+                (
+                    200,
+                    json!({"message":{"tool_calls":[{"function":{"name":"read_file","arguments":{}}}]},"done":true,"prompt_eval_count":3500,"eval_count":20}),
+                ),
                 (
                     400,
-                    r#"{"error":"the input length exceeds the context length"}"#,
+                    json!({"error":{"type":"exceed_context_size_error","n_prompt_tokens":8193,"n_ctx":8192}}),
                 ),
                 (
                     200,
-                    r#"{"message":{"content":"ready"},"done":true,"prompt_eval_count":5,"eval_count":2}"#,
+                    json!({"message":{"content":"ready"},"done":true,"prompt_eval_count":8193,"eval_count":2}),
                 ),
-            ] {
+            ];
+            let requests = replies.map(|(status, reply)| {
                 let (mut stream, _) = listener.accept().unwrap();
-                requests.push(read_payload(&mut stream));
+                let payload = read_payload(&mut stream);
+                let body = reply.to_string();
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                payload
+            });
+            assert_eq!(requests[0]["options"]["num_ctx"], 8192);
+            assert_eq!(requests[1]["options"]["num_ctx"], 8192);
+            assert_eq!(requests[2]["options"]["num_ctx"], 16384);
+            for key in ["messages", "tools", "model", "truncate", "shift"] {
+                assert_eq!(requests[1][key], requests[2][key], "{key}");
             }
-            assert_eq!(requests[0]["options"]["num_ctx"], 4096);
-            assert_eq!(requests[1]["options"]["num_ctx"], 32768);
+            assert_eq!(requests[2]["truncate"], false);
+            assert_eq!(requests[2]["shift"], false);
+        });
+        let endpoint = format!("http://{address}/api");
+        let mut request = OllamaToolChatRequest {
+            base_url: Some(&endpoint),
+            model: "fixture",
+            messages: vec![json!({"role":"user", "content":"a".repeat(16_600)})],
+            tools: vec![json!({"function":{"name":"read_file"}})],
+            context_window_tokens: Some(32_768),
+            minimum_context_window_tokens: None,
+        };
+        let mut reuse = OllamaContextReuse::default();
+        let cancellation = CancellationToken::default();
+        let first = ollama_tool_chat_ref(
+            &request,
+            None,
+            Some(&mut reuse),
+            &cancellation,
+            |_| {},
+            |_, _| {},
+            || Ok(()),
+        )
+        .unwrap();
+        request.minimum_context_window_tokens = first.context_window_tokens;
+        request
+            .messages
+            .push(json!({"role":"tool", "content":"b".repeat(1_600)}));
+        let second = ollama_tool_chat_ref(
+            &request,
+            None,
+            Some(&mut reuse),
+            &cancellation,
+            |_| {},
+            |_, _| {},
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(second.context_window_tokens, Some(16384));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_intermediate_context_retries_without_changing_the_input() {
+        use serde_json::json;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let replies = [
+                (
+                    400,
+                    json!({"error":{"type":"exceed_context_size_error","n_prompt_tokens":12_300,"n_ctx":12_288}}),
+                ),
+                (
+                    200,
+                    json!({"message":{"content":"complete"},"done":true,"prompt_eval_count":12_300,"eval_count":2}),
+                ),
+            ];
+            let requests = replies.map(|(status, reply)| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let payload = read_payload(&mut stream);
+                let body = reply.to_string();
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                payload
+            });
+            assert_eq!(requests[0]["options"]["num_ctx"], 12_288);
+            assert_eq!(requests[1]["options"]["num_ctx"], 16_384);
             for key in ["messages", "tools", "model", "truncate", "shift"] {
                 assert_eq!(requests[0][key], requests[1][key], "{key}");
             }
-            assert_eq!(requests[0]["truncate"], false);
-            assert_eq!(requests[0]["shift"], false);
+            assert_eq!(requests[1]["truncate"], false);
+            assert_eq!(requests[1]["shift"], false);
         });
         let _scope = crate::provider_observation::Scope::start();
-        let response = ollama_tool_chat_with_progress(OllamaToolChatRequest {
-            base_url: Some(&format!("http://{address}/api")), model: "fixture",
-            messages: vec![serde_json::json!({"role":"user", "content":"Keep this original request."})],
-            tools: vec![serde_json::json!({"function":{"name":"read_file", "parameters":{"type":"object"}}})],
-            context_window_tokens: Some(32768), minimum_context_window_tokens: None,
-        }, &CancellationToken::default(), |_| {}).unwrap();
+        let response = ollama_tool_chat_with_progress(
+            OllamaToolChatRequest {
+                base_url: Some(&format!("http://{address}/api")),
+                model: "fixture",
+                messages: vec![json!({"role":"user","content":"x".repeat(27_000)})],
+                tools: vec![json!({"function":{"name":"read_file"}})],
+                context_window_tokens: Some(32_768),
+                minimum_context_window_tokens: Some(8_192),
+            },
+            &CancellationToken::default(),
+            |_| {},
+        )
+        .unwrap();
         server.join().unwrap();
-        assert_eq!(response.context_window_tokens, Some(32768));
-        let summary = crate::provider_observation::snapshot().unwrap();
-        assert_eq!(
-            (summary.requests, summary.rejected, summary.retries),
-            (2, 1, 1)
-        );
-        assert_eq!(summary.tokens.unwrap().total_tokens, 7);
+        assert_eq!(response.context_window_tokens, Some(16_384));
+        assert_eq!(response.content, "complete");
+        let observation = crate::provider_observation::snapshot().unwrap();
+        assert_eq!((observation.requests, observation.rejected), (2, 1));
+        assert_eq!(observation.tokens.unwrap().total_tokens, 12_302);
     }
 
     #[test]
@@ -1166,6 +1662,12 @@ mod tests {
         let body = r#"{"message":{"tool_calls":[{"function":{"name":"write_file","arguments":{}}}]},"done":false}"#;
         let error = chat_once_from_body(body.to_string(), "application/json").unwrap_err();
         assert!(error.to_string().contains("stream ended before completion"));
+        let missing_flags = body.replace(",\"done\":false", "");
+        let unclosed = format!("{missing_flags}\n{{\"eval_count\":1}}\n");
+        assert!(chat_once_from_body(unclosed, "application/json")
+            .unwrap_err()
+            .to_string()
+            .contains("stream ended before completion"));
 
         let complete = format!("{body}\n{{\"done\":true}}\n");
         assert_eq!(
@@ -1186,6 +1688,11 @@ mod tests {
         );
         let error = chat_once_from_body(body.to_string(), "application/x-ndjson").unwrap_err();
         assert!(error.to_string().contains("generation error"));
+        let cancelled = r#"{"message":{"tool_calls":[{"function":{"name":"write_file","arguments":{}}}]},"done":true,"done_reason":"cancelled"}"#;
+        assert!(chat_once_from_body(cancelled.into(), "application/json")
+            .unwrap_err()
+            .to_string()
+            .contains("interrupted generation"));
     }
 
     #[test]
@@ -1564,6 +2071,80 @@ mod tests {
         assert!(requests[1].starts_with("POST /api/show"));
         assert!(model.supports_tools && model.supports_images);
         assert_eq!(model.context_window_tokens, Some(32768));
+    }
+
+    #[test]
+    fn model_metadata_reuses_current_digests_and_prefers_complete_tags() {
+        use serde_json::{json, Value};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let first_digest = "a".repeat(64);
+        let next_digest = "b".repeat(64);
+        let first = json!({"models":[{"name":"chosen", "digest":first_digest}]});
+        let changed = json!({"models":[{"name":"chosen", "digest":next_digest}]});
+        let inline = json!({"models":[{
+            "name":"chosen", "digest":next_digest, "capabilities":["completion","tools"],
+            "details":{"context_length":98304}
+        }]});
+        let show_original = json!({
+            "capabilities":["completion","tools","vision"], "model_info":{"model.context_length":32768}
+        });
+        let show_updated = json!({
+            "capabilities":["completion"], "model_info":{"model.context_length":65536}
+        });
+        let server = std::thread::spawn(move || {
+            let responses: [(bool, u16, Value); 9] = [
+                (false, 200, first.clone()),
+                (true, 200, show_original),
+                (false, 200, first),
+                (false, 200, changed.clone()),
+                (true, 503, json!({"error":"show unavailable"})),
+                (false, 200, changed),
+                (true, 200, show_updated),
+                (false, 200, inline),
+                (false, 200, json!({"models":[]})),
+            ];
+            for (show, status, payload) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_payload(&mut stream);
+                assert_eq!(
+                    request,
+                    if show {
+                        json!({"model":"chosen"})
+                    } else {
+                        Value::Null
+                    }
+                );
+                let body = payload.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len(),
+                )
+                .unwrap();
+            }
+        });
+        let endpoint = format!("http://{address}");
+        let discover = || discover_ollama_model(Some(&endpoint), "chosen").unwrap();
+        for (tools, images, context) in [
+            (true, true, Some(32768)),
+            (true, true, Some(32768)),
+            (false, false, None),
+            (false, false, Some(65536)),
+            (true, false, Some(98304)),
+        ] {
+            let model = discover().unwrap();
+            assert_eq!(
+                (
+                    model.supports_tools,
+                    model.supports_images,
+                    model.context_window_tokens
+                ),
+                (tools, images, context)
+            );
+        }
+        assert!(discover().is_none());
+        server.join().unwrap();
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub(crate) fn start_automation_scheduler(app: tauri::AppHandle) {
         let mut running_workspaces: HashMap<Uuid, PathBuf> = HashMap::new();
 
         loop {
+            if app.state::<AutomationSchedulerControl>().is_stopped() {
+                break;
+            }
             while let Ok(automation_id) = completed_rx.try_recv() {
                 running_workspaces.remove(&automation_id);
             }
@@ -222,35 +225,13 @@ where
     F: FnMut(&Automation),
 {
     let store = AutomationStore::open(paths.clone()).map_err(to_string)?;
-    let expired_ids = store
-        .list_automations()
-        .map_err(to_string)?
-        .into_iter()
-        .filter(|automation| {
-            automation
-                .lease_expires_at
-                .is_some_and(|expires_at| expires_at <= now)
-        })
-        .map(|automation| automation.id)
-        .collect::<Vec<_>>();
-    if expired_ids.is_empty() {
-        return Ok(0);
-    }
-
     let recovered = store
-        .recover_expired_automation_leases(now)
+        .recover_expired_automation_runs(now)
         .map_err(to_string)?;
-    for automation_id in expired_ids {
-        let Some(automation) = store.get_automation(automation_id).map_err(to_string)? else {
-            continue;
-        };
-        // Lease ownership cleared by recovery is enough signal; exact timestamp
-        // equality with the recovery clock is fragile under store rounding.
-        if automation.lease_owner.is_none() {
-            on_recovered(&automation);
-        }
+    for automation in &recovered {
+        on_recovered(automation);
     }
-    Ok(recovered)
+    Ok(recovered.len())
 }
 #[cfg(test)]
 pub(crate) fn run_automation_scheduler_once_with<F>(
@@ -486,6 +467,7 @@ fn execute_claimed_automation(
         model_id: automation.execution.model_id.clone(),
         model_label: automation.execution.model_label.clone(),
         reasoning_effort: automation.execution.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,

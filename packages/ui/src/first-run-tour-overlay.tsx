@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { popoverViewportRect } from "./composer-popover-bounds";
 import { useDialogDismiss } from "./use-dialog-dismiss";
+import { Button } from "./primitives";
+import { ArrowRight, FolderOpen, Layers, SquarePen } from "./icons";
 import type { AppDestination } from "./types";
 import {
   TOUR_VERSION,
@@ -191,6 +193,7 @@ function TourCoachmark({
       document.removeEventListener("pointerdown", onPointerDown, true);
   }, [step.anchor]);
   const { ref: cardRef, dismiss } = useDialogDismiss<HTMLElement>(onDismiss);
+  const primaryRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     const layer = layerRef.current;
@@ -291,7 +294,12 @@ function TourCoachmark({
     };
   }, [cardRef, destination, step]);
 
+  useLayoutEffect(() => {
+    primaryRef.current?.focus({ preventScroll: true });
+  }, [step]);
+
   const isLast = index + 1 === total;
+  const StepIcon = { project: FolderOpen, composer: SquarePen, model: Layers }[step.id];
   const primaryLabel =
     finalAction === "first-task"
       ? "Try a first task"
@@ -321,56 +329,55 @@ function TourCoachmark({
         ref={cardRef}
         role="dialog"
       >
-        <div className="gyro-tour-progress">
-          <span className="gyro-tour-step-count">
-            Step {index + 1} of {total}
-          </span>
-          <div aria-hidden="true" className="gyro-tour-dots">
-            {Array.from({ length: total }, (_, dot) => (
-              <span
-                className={
-                  dot === index
-                    ? "is-active"
-                    : dot < index
-                      ? "is-done"
-                      : undefined
-                }
-                key={dot}
-              />
-            ))}
-          </div>
+        <div className="gyro-tour-heading">
+          <h2 className="gyro-tour-title" id="gyro-tour-title">
+            <StepIcon aria-hidden="true" />
+            {step.title(copyContext)}
+          </h2>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="gyro-tour-skip"
+            onClick={finalAction ? onNotNow : dismiss}
+          >
+            {finalAction ? "Not now" : "Skip tour"}
+          </Button>
         </div>
-        <h2 className="gyro-tour-title" id="gyro-tour-title">
-          {step.title(copyContext)}
-        </h2>
-        <p className="gyro-tour-body" id="gyro-tour-body">
+        <p aria-live="polite" className="gyro-tour-body" id="gyro-tour-body">
           {step.body(copyContext)}
         </p>
         <div className="gyro-tour-actions">
-          <button
-            className="gyro-tour-skip"
-            onClick={finalAction ? onNotNow : dismiss}
-            type="button"
-          >
-            {finalAction ? "Not now" : "Skip tour"}
-          </button>
+          <div className="gyro-tour-progress">
+            <div aria-hidden="true" className="gyro-tour-dots">
+              {Array.from({ length: total }, (_, dot) => (
+                <span data-seen={dot <= index} key={dot} />
+              ))}
+            </div>
+            <span className="gyro-tour-step-count">
+              Step {index + 1} of {total}
+            </span>
+          </div>
           <div className="gyro-tour-nav">
             {index > 0 ? (
-              <button
-                className="gyro-tour-secondary"
+              <Button
+                variant="ghost"
+                size="sm"
                 onClick={() => onMove(index - 1)}
                 type="button"
               >
                 Back
-              </button>
+              </Button>
             ) : null}
-            <button
+            <Button
+              size="sm"
               className="gyro-tour-primary"
+              ref={primaryRef}
+              trailing={!isLast && <ArrowRight aria-hidden="true" />}
               onClick={() => (finalAction ? onAction() : onMove(index + 1))}
               type="button"
             >
               {primaryLabel}
-            </button>
+            </Button>
           </div>
         </div>
       </section>

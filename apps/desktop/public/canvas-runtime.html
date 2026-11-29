@@ -9,9 +9,10 @@
 "use strict";
 // Only the containing Canvas may initialize this isolated document, once.
 // There is deliberately no message channel from the preview to native APIs.
+// A saved mockup can contain 200,000 Unicode code points, plus the Canvas wrapper.
 function initialize(event) {
   if (event.source !== parent || event.data?.type !== "gyro.canvas.render" ||
-      typeof event.data.document !== "string" || event.data.document.length > 100000) return;
+      typeof event.data.document !== "string" || event.data.document.length > 405000) return;
   removeEventListener("message", initialize);
   document.open();
   document.write(event.data.document);

@@ -31,20 +31,6 @@ pub(super) fn has_dispatched_tools(app: &tauri::AppHandle, session_id: &str) -> 
         })
 }
 
-pub(super) fn set_usage_offset(app: &tauri::AppHandle, session: &str, tokens: Option<UsageTokens>) {
-    if let Some(control) = app
-        .state::<ProviderCancellationManager>()
-        .flags
-        .lock()
-        .ok()
-        .and_then(|flags| flags.get(session).cloned())
-    {
-        if let Ok(mut offset) = control.usage_offset.lock() {
-            *offset = tokens;
-        }
-    }
-}
-
 struct TokenEmission {
     display: UsageTokens,
     spend: Option<(UsageTokens, u32)>,
@@ -86,17 +72,12 @@ impl TokenEmission {
         let worker_tokens = observed.and_then(|(_, tokens)| tokens).unwrap_or(tokens);
         Self {
             display: delegated_agents::add_tokens(offset, Some(tokens)).unwrap(),
-            spend: Some((
-                delegated_agents::add_tokens(offset, Some(worker_tokens)).unwrap(),
-                observed.map_or(0, |(requests, _)| requests),
-            )),
+            spend: Some((worker_tokens, observed.map_or(0, |(requests, _)| requests))),
         }
     }
 
     fn task(tokens: UsageTokens) -> Self {
-        // The worker receipts were checked while running. This cumulative
-        // display reading may also include child receipts in the ledger, so
-        // feeding it back into the live guard would count those children twice.
+        // Committed receipts already appear in the guard's ledger.
         Self {
             display: tokens,
             spend: None,
@@ -237,6 +218,7 @@ pub(super) fn record_provider_usage(
         return;
     };
     let tokens = provider_turn_tokens(request, output);
+    let observation = gyro_core::provider_observation::snapshot();
     let entry = UsageEntry {
         session_id,
         turn_id: request
@@ -253,24 +235,18 @@ pub(super) fn record_provider_usage(
         wall_ms,
         retry_count: output
             .map_or(0, |output| output.retry_count)
-            .max(gyro_core::provider_observation::snapshot().map_or(0, |summary| summary.retries)),
+            .max(observation.as_ref().map_or(0, |summary| summary.retries)),
     };
     match store.record_usage(&entry) {
         Ok(id) => {
             let cfg = efficiency::config();
-            let observation = gyro_core::provider_observation::snapshot();
+            let owns_requests = gyro_core::efficiency::controls(&request.provider_id).owns_requests;
             let mut attribution = observation
                 .as_ref()
                 .map(|summary| summary.context_attribution.clone())
                 .unwrap_or_default();
-            attach_owned_diagnostics(
-                &mut attribution,
-                observation.as_ref(),
-                gyro_core::efficiency::controls(&request.provider_id).owns_requests,
-            );
-            let price = if gyro_core::efficiency::controls(&request.provider_id).owns_requests
-                && request.provider_id != "ollama"
-            {
+            attach_owned_diagnostics(&mut attribution, observation.as_ref(), owns_requests);
+            let price = if owns_requests && request.provider_id != "ollama" {
                 request.model_id.as_deref().and_then(|model| {
                     gyro_core::efficiency::pricing::snapshot(
                         &cfg.prices,
@@ -284,17 +260,21 @@ pub(super) fn record_provider_usage(
             };
             let _ = store.record_efficiency_metadata(id, price, &attribution);
             if let Some(turn) = entry.turn_id {
-                let task = efficiency::checkpoint(
-                    store,
-                    session_id,
-                    request.workspace_path.as_deref().unwrap_or(""),
-                    0,
-                )
-                .map(|c| c.task_id)
-                .unwrap_or(session_id);
+                let task = efficiency::receipt_task_id(store, session_id).unwrap_or(session_id);
                 let _ = store.link_efficiency_task(task, session_id, turn);
                 let totals = store.efficiency_task_totals(task).ok();
-                let _ = store.append_event_with_turn_id(session_id,SessionEventKind::SystemEvent,"",serde_json::json!({"kind":"efficiency-receipt","taskId":task,"contextAttribution":attribution,"optimizationOverheadMicros":timing::efficiency_overhead(),"generationRequests":observation.as_ref().map(|s|s.requests.max(s.provider_attempts)),"retryCount":entry.retry_count,"requestedReasoningEffort":request.reasoning_effort,"usageTokens":tokens,"usageAccounting":tokens.effective_accounting(),"estimatedCost":price.and_then(|p|p.price(tokens)),"taskTotals":totals,"subscriptionBilling":!gyro_core::efficiency::controls(&request.provider_id).owns_requests}),Some(turn));
+                let checkpoint_recoveries = observation
+                    .as_ref()
+                    .and_then(|summary| summary.context_attribution.efficiency_events.as_ref())
+                    .map(|events| events.checkpoint_recoveries);
+                let generation_requests = observation.as_ref().map(|summary| {
+                    if summary.owned_request_blocked {
+                        summary.requests
+                    } else {
+                        summary.requests.max(summary.provider_attempts)
+                    }
+                });
+                let _ = store.append_event_with_turn_id(session_id,SessionEventKind::SystemEvent,"",serde_json::json!({"kind":"efficiency-receipt","taskId":task,"contextAttribution":attribution,"optimizationOverheadMicros":timing::efficiency_overhead(),"generationRequests":generation_requests,"retryCount":entry.retry_count,"requestedReasoningEffort":request.reasoning_effort,"usageTokens":tokens,"usageAccounting":tokens.effective_accounting(),"estimatedCost":price.and_then(|p|p.price(tokens)),"checkpointRecoveries":checkpoint_recoveries,"taskTotals":totals,"subscriptionBilling":!owns_requests}),Some(turn));
             }
         }
         Err(error) => eprintln!(
@@ -317,7 +297,7 @@ pub(super) fn record_provider_usage(
                 "kind": "provider-turn-tokens", "accountingVersion": 1,
                 "providerId": request.provider_id, "modelId": request.model_id,
                 "turnTokens": total,
-                "usageObservations": gyro_core::provider_observation::snapshot()
+                "usageObservations": observation
                     .map(|summary| summary.usage_observations).unwrap_or_default(),
             }),
             Some(turn_id),
@@ -357,6 +337,115 @@ mod tests {
         retry_recovery::run_provider_chat_with_retry_using, types::ProviderResumeCursor,
     };
     use gyro_core::{GyroPaths, SessionOrigin, UsageOrigin};
+
+    #[test]
+    fn usage_receipts_follow_the_task_across_checkpoints_and_goal_changes() {
+        use gyro_core::efficiency::checkpoint::TaskCheckpoint;
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let paths = GyroPaths::from_base_dir(temp.path().join("data"));
+        let store = SessionStore::open(paths.clone()).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "receipt attribution")
+            .unwrap();
+        let record = |store: &SessionStore, expected_task: Uuid, expected_calls: u64| {
+            let turn = Uuid::new_v4();
+            let request = serde_json::from_value(json!({
+                "sessionId":session.id, "turnId":turn, "providerId":"openrouter", "message":"Continue"
+            }))
+            .unwrap();
+            let _scope = gyro_core::provider_observation::Scope::start();
+            let mut exchange = gyro_core::provider_observation::Request::start(&json!("fixture"));
+            exchange.complete(Some(10), Some(1), 0);
+            drop(exchange);
+            record_provider_usage(
+                store,
+                &request,
+                UsageContext::new(UsageOrigin::Chat),
+                None,
+                UsageOutcome::Done,
+                1,
+            );
+            let receipt = store
+                .read_events(session.id)
+                .unwrap()
+                .into_iter()
+                .find(|event| {
+                    event.turn_id == Some(turn) && event.payload["kind"] == "efficiency-receipt"
+                })
+                .unwrap();
+            assert_eq!(receipt.payload["taskId"], json!(expected_task));
+            let totals = store.efficiency_task_totals(expected_task).unwrap();
+            assert_eq!(totals.calls, expected_calls);
+            assert_eq!(totals.tokens.unwrap().total_tokens, 11 * expected_calls);
+        };
+        record(&store, session.id, 1);
+        let mut checkpoint = TaskCheckpoint::derive(session.id, &[], "", 0);
+        checkpoint.task_id = Uuid::new_v4();
+        store
+            .append_event(
+                session.id,
+                SessionEventKind::TaskCheckpoint,
+                "",
+                serde_json::to_value(&checkpoint).unwrap(),
+            )
+            .unwrap();
+        record(&store, checkpoint.task_id, 1);
+        store
+            .append_event(
+                session.id,
+                SessionEventKind::TaskCheckpoint,
+                "",
+                json!({"taskId":Uuid::new_v4()}),
+            )
+            .unwrap();
+        record(&store, session.id, 2);
+
+        let append_goal = |store: &SessionStore, payload| {
+            store
+                .append_event(session.id, SessionEventKind::GoalUpdated, "", payload)
+                .unwrap()
+                .id
+        };
+        append_goal(&store, json!({"action":"set","text":"Earlier objective"}));
+        let goal = append_goal(
+            &store,
+            json!({"action":"set","text":"Test receipt attribution"}),
+        );
+        append_goal(
+            &store,
+            json!({"action":"update","text":"Test receipt attribution"}),
+        );
+        store
+            .append_system_events_with_turn_id(
+                session.id,
+                (0..1_005)
+                    .map(|_| (String::new(), json!({"kind":"fixture"}), None))
+                    .collect(),
+            )
+            .unwrap();
+        drop(store);
+
+        let store = SessionStore::open(paths).unwrap();
+        record(&store, goal, 1);
+        let cleared = append_goal(&store, json!({"action":"clear"}));
+        record(&store, cleared, 1);
+        let goal = append_goal(
+            &store,
+            json!({"action":"set","text":"Recover a legacy goal"}),
+        );
+        store
+            .append_event(
+                session.id,
+                SessionEventKind::UserMessage,
+                "Recover a legacy goal",
+                json!(null),
+            )
+            .unwrap();
+        append_goal(&store, json!({"action":"update"}));
+        record(&store, goal, 1);
+    }
 
     #[test]
     fn diagnostics_do_not_turn_native_or_unattempted_runs_into_zeroes() {
@@ -436,30 +525,27 @@ mod tests {
             .link_usage_turn(child.id, child_turn, parent.id, turn)
             .unwrap();
         let task = store.task_usage_tokens(parent.id, turn).unwrap().unwrap();
-        let outside = store
-            .provider_usage_outside_turn_since(
+        let settled = store
+            .provider_usage_totals_since(
                 "openrouter",
                 chrono::Utc::now() - chrono::Duration::hours(24),
-                parent.id,
-                turn,
             )
             .unwrap();
+        let direct = store.direct_turn_usage_tokens(parent.id, turn).unwrap();
         assert_eq!(task.total_tokens, 300);
-        assert_eq!(outside.total_tokens, 800);
+        assert_eq!(settled.total_tokens, 900);
         let display = TokenEmission::task(task);
         assert_eq!(display.display.total_tokens, 300);
-        assert!(
-            display.spend.is_none(),
-            "child spend is already in the outside-turn ledger"
-        );
+        assert!(display.spend.is_none());
         let live = TokenEmission::live(
             UsageTokens::measured(Some(100), None, Some(0), None, None),
             None,
-            None,
+            direct,
         );
+        assert_eq!(live.display.total_tokens, 200);
         assert_eq!(
-            outside.total_tokens + live.spend.unwrap().0.total_tokens,
-            900
+            settled.total_tokens + live.spend.unwrap().0.total_tokens,
+            1_000
         );
     }
 
@@ -475,7 +561,7 @@ mod tests {
                 Some(tokens(5)),
             );
             assert_eq!(emission.display.total_tokens, 105 + active);
-            assert_eq!(emission.spend.unwrap().0.total_tokens, 105 + active);
+            assert_eq!(emission.spend.unwrap().0.total_tokens, 100 + active);
         }
         let first = TokenEmission::request(tokens(20), None, Some((1, None)), None);
         assert_eq!(first.display.total_tokens, 20);
@@ -506,14 +592,14 @@ mod tests {
         );
         assert_eq!(emission.display.total_tokens, 150);
         let (spend, requests) = emission.spend.unwrap();
-        assert_eq!((requests, spend.total_tokens), (2, 150));
+        assert_eq!((requests, spend.total_tokens), (2, 120));
         assert_eq!(
             gyro_core::call_ceiling_tokens(
                 Some(spend.input_tokens),
                 Some(spend.cached_input_tokens),
                 Some(spend.output_tokens),
             ),
-            140
+            120
         );
         assert!(
             !spend.measured,

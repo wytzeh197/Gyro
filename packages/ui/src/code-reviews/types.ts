@@ -36,6 +36,9 @@ export type CodeReviewRun = {
   status: CodeReviewStatus;
   providerId: string;
   modelId: string;
+  batchId?: string;
+  reasoningEffort?: string;
+  fastMode?: boolean;
   createdAt: string;
   finishedAt?: string;
   previousReviewId?: string;

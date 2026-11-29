@@ -350,6 +350,7 @@ impl Connection {
     fn public_post(&self, path: &str, value: Value) -> Result<Value, Error> {
         use std::io::Read;
         let agent = ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
             .redirects(0)
             .timeout(std::time::Duration::from_secs(15))
             .build();
@@ -492,15 +493,18 @@ impl Connection {
         };
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.generation != generation {
+            drop(s);
             let _ = self.auth.logout_current_session(&session);
             return Err(Error::Identity);
         }
         if remember {
             if self.store.save(&session).is_err() {
+                drop(s);
                 let _ = self.auth.logout_current_session(&session);
                 return Err(Error::Keychain);
             }
         } else if self.store.clear().is_err() {
+            drop(s);
             let _ = self.auth.logout_current_session(&session);
             return Err(Error::Keychain);
         }

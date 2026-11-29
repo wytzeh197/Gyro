@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef } from "react";
+import { routineRefresh } from "./mac-resources";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import {
   applyModelContextWindows, providersForConfig,
-  type GyroConfig, type ModelContextWindow,
+  type GyroConfig, type ModelContextWindow, type ProviderChatStreamEvent,
 } from "@gyro-dev/ui";
 
 /** Refresh metadata without delaying startup or changing the selected provider. */
@@ -15,10 +15,10 @@ export function useLiveModelContext(
   const current = useRef(config);
   current.current = config;
   const pending = useRef(new Map<string, Promise<ModelContextWindow[]>>());
-  const scopeKey = JSON.stringify(providersForConfig(config).map((provider) => [
+  const scopeKey = useMemo(() => JSON.stringify(providersForConfig(config).map((provider) => [
     provider.id, provider.baseUrl, provider.authStatus,
     provider.models.map((model) => model.id),
-  ]));
+  ])), [config]);
 
   const refresh = useCallback(async (providerId?: string, force = false) => {
     if (!isTauri()) return [];
@@ -58,44 +58,39 @@ export function useLiveModelContext(
   useEffect(() => {
     if (!isTauri() || optimizing) return;
     let cancelled = false;
-    let unlisten: (() => void) | undefined;
     const refreshVisible = () => {
       if (!cancelled && document.visibilityState === "visible") void refresh();
     };
     void refresh();
-    const timer = window.setInterval(refreshVisible, 60_000);
+    const stop = routineRefresh(refreshVisible, 60_000);
     window.addEventListener("focus", refreshVisible);
     window.addEventListener("online", refreshVisible);
     document.addEventListener("visibilitychange", refreshVisible);
-    void listen<{
-      providerId?: string; modelId?: string; phase?: string; status?: string;
-      contextWindowSource?: string;
-      contextUsage?: { modelContextWindow?: number };
-    }>("gyro://provider-chat-event", ({ payload }) => {
-      if (cancelled || !payload.providerId) return;
-      if (payload.phase === "context-usage" && payload.modelId &&
-          payload.contextWindowSource === "runtime" && payload.contextUsage?.modelContextWindow) {
-        // Apply real runtime limits immediately, even if an older metadata request is pending.
-        const reading: ModelContextWindow = {
-          providerId: payload.providerId, modelId: payload.modelId,
-          contextWindowTokens: payload.contextUsage.modelContextWindow,
-          source: "runtime", checkedAt: new Date().toISOString(),
-        };
-        setConfig((saved) => applyModelContextWindows({
-          ...saved, modelProviders: providersForConfig(saved),
-        }, [reading]));
-      } else if (payload.phase === "context-usage" || payload.status === "done") {
-        void refresh(payload.providerId);
-      }
-    }).then((stop) => { if (cancelled) stop(); else unlisten = stop; }).catch(() => {});
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      unlisten?.();
+      stop();
       window.removeEventListener("focus", refreshVisible);
       window.removeEventListener("online", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
   }, [scopeKey, optimizing, refresh, setConfig]);
-  return refresh;
+  // The main stream listener already crosses the native bridge for every
+  // token. Reuse its metadata frames without subscribing a second time.
+  const observe = useCallback((payload: ProviderChatStreamEvent) => {
+    if (payload.phase === "context-usage" && payload.modelId &&
+        payload.contextWindowSource === "runtime" && payload.contextUsage?.modelContextWindow) {
+      // Apply real runtime limits immediately, even if an older metadata request is pending.
+      const reading: ModelContextWindow = {
+        providerId: payload.providerId, modelId: payload.modelId,
+        contextWindowTokens: payload.contextUsage.modelContextWindow,
+        source: "runtime", checkedAt: new Date().toISOString(),
+      };
+      setConfig((saved) => applyModelContextWindows({
+        ...saved, modelProviders: providersForConfig(saved),
+      }, [reading]));
+    } else if (payload.phase === "context-usage" || payload.status === "done") {
+      void refresh(payload.providerId);
+    }
+  }, [refresh, setConfig]);
+  return { refresh, observe };
 }

@@ -9,6 +9,7 @@ pub mod codex_home;
 mod codex_startup;
 pub mod codex_turn_completion;
 pub mod file_patch_counts;
+mod focused_catalog;
 pub mod host;
 pub mod limits;
 pub mod native_args;
@@ -17,6 +18,10 @@ pub mod runners;
 pub mod support;
 pub mod text;
 pub mod types;
+mod warm_codex;
+
+pub(crate) use warm_codex::discard_warm_codex_any;
+pub use warm_codex::{discard_warm_codex, warm_codex_capability_nonce};
 
 pub mod catalog;
 

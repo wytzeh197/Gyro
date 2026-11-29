@@ -61,14 +61,10 @@
 .gyro-remote-toolbar > select {
   max-width: 100%;
 }
-.gyro-remote-dialog {
-  background: var(--gyro-surface);
-  color: var(--gyro-text);
-  border: thin solid var(--gyro-border);
-  border-radius: var(--gyro-radius-lg);
-  padding: 0;
-  max-width: min(90vw, calc(var(--gyro-ide-sidebar-width) * 3));
-  max-height: 90vh;
+.gyro-dialog.gyro-remote-dialog {
+  display: block;
+  max-inline-size: min(90vw, calc(var(--gyro-ide-sidebar-width) * 3));
+  max-block-size: min(100%, 90dvh);
   overflow: auto;
 }
 /* The settings title already names the dialog; only Close sits on top. */
@@ -76,9 +72,6 @@
   display: flex;
   justify-content: flex-end;
   padding: var(--gyro-space-standard) var(--gyro-space-panel) 0;
-}
-.gyro-remote-dialog::backdrop {
-  background: var(--gyro-heavy-shadow);
 }
 .gyro-remote-settings p,
 .gyro-remote-settings small {
@@ -96,7 +89,7 @@
   box-sizing: border-box;
   min-width: 0;
   min-height: var(--gyro-control-height);
-  background: var(--gyro-surface-soft);
+  background: var(--gyro-pane);
   color: var(--gyro-text);
   border: thin solid var(--gyro-border);
   border-radius: var(--gyro-radius-sm);
@@ -461,6 +454,9 @@
   border-radius: var(--gyro-radius-md);
   background: var(--gyro-surface-raised);
 }
+.gyro-remote-hero .gyro-settings-status {
+  border: thin solid var(--gyro-border);
+}
 .gyro-remote-hero-icon {
   display: grid;
   place-items: center;
@@ -644,7 +640,7 @@
   border-radius: var(--gyro-radius-md);
   background: var(--gyro-ink-bg);
   color: var(--gyro-ink-text);
-  transition: opacity var(--gyro-premium-motion) var(--gyro-premium-ease);
+  transition: opacity var(--gyro-motion) var(--gyro-ease);
 }
 :root[data-theme="light"] .gyro-remote-qr {
   border: thin solid var(--gyro-border);
@@ -837,14 +833,15 @@
 }
 .gyro-remote-ssh-fields .gyro-settings-input,
 .gyro-remote-ssh-fields .gyro-settings-select-field,
-.gyro-remote-ssh-fields .gyro-settings-select {
+.gyro-remote-ssh-fields .gyro-settings-select,
+.gyro-remote-ssh-fields .gyro-settings-choice {
   width: 100%;
   max-width: none;
 }
 .gyro-remote-ssh-fields .gyro-settings-select-field {
   display: block;
 }
-.gyro-remote-ssh-fields .gyro-settings-select {
+.gyro-remote-ssh-fields :is(.gyro-settings-select, .gyro-settings-choice) {
   min-height: var(--gyro-control-height);
 }
 .gyro-remote-text-button {
@@ -929,17 +926,9 @@
   padding-top: var(--gyro-space-section);
   margin: 0;
 }
-.gyro-remote-ssh :is(button, input, select, summary):focus-visible {
+.gyro-remote-ssh :is(button, input, select, summary):not(:where(.gyro-btn, .gyro-input, .gyro-select-trigger)):focus-visible {
   outline: thin solid var(--gyro-focus-ring);
   outline-offset: var(--gyro-space-compact);
-}
-.gyro-remote-ssh-spinner {
-  animation: gyro-ssh-rotate 1s linear infinite;
-}
-@keyframes gyro-ssh-rotate {
-  to {
-    transform: rotate(360deg);
-  }
 }
 @media (max-width: 700px) {
   .gyro-remote-ssh-connect {
@@ -954,11 +943,6 @@
   }
   .gyro-remote-ssh-host > .gyro-settings-status {
     flex: 0 1 auto;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .gyro-remote-ssh-spinner {
-    animation: none;
   }
 }
 :root[data-theme]
@@ -983,4 +967,103 @@
 }
 .gyro-remote-device-kind svg {
   flex: none;
+}
+.gyro-remote-project-tool {
+  display: grid;
+  align-content: start;
+  gap: var(--gyro-space-standard);
+  padding: var(--gyro-space-panel);
+  min-inline-size: 0;
+}
+.gyro-remote-project-tool img { max-inline-size: 100%; height: auto; }
+.gyro-remote-project-tool pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.gyro-remote-project-tool input { min-inline-size: 0; flex: 1; }
+.gyro-remote-split.has-split-chat { display: flex; }
+.gyro-remote-split.has-split-chat > * { flex: 1; min-width: 0; }
+.gyro-remote-watching { display: flex; flex-direction: column; min-height: 0; border-inline-start: 1px solid var(--gyro-border); }
+.gyro-remote-watching > .gyro-remote-actions { padding: var(--gyro-space-compact); }
+
+.gyro-remote-watching .gyro-chat-composer-dock { display: none; }
+
+/* Per-project new chat button beside remote sidebar folders. */
+.gyro-remote-project-header {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.gyro-remote-project-header > .gyro-sidebar-project-row {
+  flex: 1;
+  min-width: 0;
+}
+.gyro-remote-project-new {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  background: transparent;
+  color: var(--gyro-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.gyro-remote-project-header:hover .gyro-remote-project-new,
+.gyro-remote-project-header:focus-within .gyro-remote-project-new {
+  opacity: 1;
+}
+.gyro-remote-project-new:hover,
+.gyro-remote-project-new:focus-visible {
+  background: var(--gyro-surface-soft);
+  color: var(--gyro-text);
+}
+.gyro-remote-nav-error {
+  margin: var(--gyro-space-compact) var(--gyro-space-standard);
+  color: var(--gyro-danger);
+  font-size: var(--gyro-font-micro);
+}
+
+/* Host-side alert bar for incoming pairing or control requests. */
+.gyro-remote-alert-bar {
+  position: fixed;
+  right: var(--gyro-space-panel);
+  bottom: var(--gyro-space-panel);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gyro-space-comfortable);
+  max-width: min(440px, calc(100vw - var(--gyro-space-panel) * 2));
+  padding: var(--gyro-space-standard) var(--gyro-space-comfortable);
+  border: thin solid var(--gyro-border-strong);
+  border-radius: var(--gyro-radius-md);
+  background: var(--gyro-surface-raised);
+  color: var(--gyro-text);
+  font-size: var(--gyro-font-support);
+  box-shadow: var(--gyro-shadow-popover, 0 8px 24px color-mix(in srgb, var(--gyro-text) 14%, transparent));
+}
+
+/* Searchable host file picker dialog for remote attachments. */
+.gyro-remote-file-picker-dialog {
+  display: grid;
+  gap: var(--gyro-space-comfortable);
+}
+.gyro-remote-file-picker {
+  display: grid;
+  gap: var(--gyro-space-standard);
+}
+.gyro-remote-file-picker-list {
+  display: grid;
+  gap: var(--gyro-space-compact);
+  max-height: 280px;
+  overflow: auto;
+  padding-right: var(--gyro-space-compact);
+}
+.gyro-remote-file-picker-list .gyro-sidebar-row {
+  display: block;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

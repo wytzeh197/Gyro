@@ -664,13 +664,34 @@ pub(crate) fn handle_desktop_provider_approval_request(
     }
     let config = crate::chat_permissions::for_active_turn(app, &request.session_id, config);
     let approval_type = desktop_claude_approval_type(&request.tool_name);
+    let workspace =
+        match crate::providers::binding::session_execution_workspace(&session, store.paths()) {
+            Ok(workspace) => workspace,
+            Err(error) => return DesktopProviderApprovalResponse::deny(error),
+        };
+    if !config.full_access {
+        let policy = match store.get_project_capability_policy(&workspace.to_string_lossy()) {
+            Ok(policy) => policy,
+            Err(error) => return DesktopProviderApprovalResponse::deny(error.to_string()),
+        };
+        use gyro_core::{
+            CapabilityAccess::Deny,
+            CapabilityClass::{TerminalExecute, WorkspaceWrite},
+        };
+        if (matches!(approval_type, "file-change" | "command")
+            && policy.access_for(WorkspaceWrite) == Deny)
+            || (approval_type == "command" && policy.access_for(TerminalExecute) == Deny)
+        {
+            return DesktopProviderApprovalResponse::deny("The project denies this action.");
+        }
+    }
     let posture = gyro_core::approval_posture(
         config.full_access,
         config.require_command_approval,
         config.require_file_edit_approval,
     );
     // Claude `auto` already approved the safe set. A prompt that still arrives
-    // is outside that set, so Approve for me asks instead of allowing it.
+    // is outside that set, so Approve for Me asks instead of allowing it.
     let required = if posture == gyro_core::ApprovalPosture::ApproveForMe
         && gyro_core::approve_for_me_keeps_escalations("anthropic")
     {
@@ -682,7 +703,7 @@ pub(crate) fn handle_desktop_provider_approval_request(
             _ => config.require_command_approval || config.require_file_edit_approval,
         }
     };
-    let details = desktop_claude_approval_details(&request, &session.workspace_path);
+    let details = desktop_claude_approval_details(&request, &workspace);
     let context = ProviderApprovalContext {
         session_id: request.session_id.clone(),
         turn_id: request.turn_id.clone(),
@@ -691,7 +712,7 @@ pub(crate) fn handle_desktop_provider_approval_request(
     };
     let file_transaction = if approval_type == "file-change" {
         match prepare_claude_provider_mutation_transaction(
-            &session.workspace_path,
+            &workspace,
             &request.tool_name,
             &request.input,
         ) {

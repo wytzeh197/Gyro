@@ -10,6 +10,7 @@ export type TimingSurface =
   | "tools"
   | "settings"
   | "automations"
+  | "artifacts"
   | "cloud"
   | "providers"
   | "onboarding";

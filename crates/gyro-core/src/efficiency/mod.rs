@@ -14,6 +14,7 @@ pub mod retrieval;
 pub mod routing;
 pub mod spill;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -111,6 +112,9 @@ pub struct Config {
     pub cache_assembly: bool,
     /// Experimental catalog routing for request-owned tool loops only.
     pub compact_tool_catalog: bool,
+    /// Start native API workspace requests with fewer tool schemas.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub focused_workspace_catalog: bool,
     pub recoverable_evidence: bool,
     /// Retired results keep identity and a spill address, without a preview.
     /// Off is not written: `deny_unknown_fields` makes an older build reject the key.
@@ -139,6 +143,12 @@ pub struct Config {
     /// Keep owned API message prefixes stable between bounded retirement checkpoints.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stable_api_prefix: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tool_recovery_feedback: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub checkpoint_recovery: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness_routes: BTreeMap<String, HarnessRoute>,
     pub task_state: bool,
     pub repository_retrieval: bool,
     pub progress_detection: bool,
@@ -155,6 +165,7 @@ impl Default for Config {
             structured_evidence: true,
             cache_assembly: true,
             compact_tool_catalog: false,
+            focused_workspace_catalog: false,
             recoverable_evidence: false,
             tight_evidence: false,
             batch_reads: false,
@@ -164,6 +175,9 @@ impl Default for Config {
             fresh_read_inline_bytes: 0,
             repeated_work_detection: false,
             stable_api_prefix: false,
+            tool_recovery_feedback: false,
+            checkpoint_recovery: false,
+            harness_routes: BTreeMap::new(),
             task_state: true,
             repository_retrieval: true,
             progress_detection: true,
@@ -180,7 +194,43 @@ const FRESH_READ_CAPABILITIES: &[&str] = &[
     "workspace.read_range",
     "workspace.read_editor",
 ];
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct HarnessRoute {
+    pub tool_recovery_feedback: bool,
+    pub checkpoint_recovery: bool,
+    pub stable_api_prefix: bool,
+}
+
 impl Config {
+    pub fn tool_feedback_for(&self, provider: &str) -> bool {
+        self.enabled
+            && harness_upgrade_provider(provider)
+            && self
+                .harness_routes
+                .get(provider)
+                .map_or(self.tool_recovery_feedback, |route| {
+                    route.tool_recovery_feedback
+                })
+    }
+
+    pub fn checkpoint_recovery_for(&self, provider: &str) -> bool {
+        self.enabled
+            && harness_upgrade_provider(provider)
+            && self
+                .harness_routes
+                .get(provider)
+                .map_or(self.checkpoint_recovery, |route| route.checkpoint_recovery)
+    }
+
+    pub fn stable_prefix_for(&self, provider: &str) -> bool {
+        self.enabled
+            && self
+                .harness_routes
+                .get(provider)
+                .map_or(self.stable_api_prefix, |route| route.stable_api_prefix)
+    }
+
     pub fn policies(&self) -> bool {
         self.enabled && self.experimental
     }
@@ -194,7 +244,7 @@ impl Config {
     pub fn fresh_read_window(&self, capability: &str) -> Option<usize> {
         (self.enabled && FRESH_READ_CAPABILITIES.contains(&capability)).then_some(
             if self.fresh_read_inline_bytes == 0 {
-                8 * 1024
+                spill::FRESH_READ_DEFAULT_BYTES
             } else {
                 self.fresh_read_inline_bytes as usize
             },
@@ -213,6 +263,11 @@ impl Config {
         }
     }
 }
+
+fn harness_upgrade_provider(provider: &str) -> bool {
+    matches!(provider, "openai" | "anthropic")
+        || (provider != "ollama" && controls(provider).owns_requests)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +275,7 @@ mod tests {
     fn defaults_preserve_selection() {
         assert!(!Config::default().policies());
         assert!(!Config::default().compact_tool_catalog);
+        assert!(!Config::default().focused_workspace_catalog);
         assert!(!Config::default().recoverable_evidence);
         assert!(!Config::default().retain_tool_catalog);
         assert!(!Config::default().tight_evidence);
@@ -245,6 +301,7 @@ mod tests {
         // An installed older build shares this config and rejects unknown keys.
         let saved = serde_json::to_value(Config::default()).unwrap();
         for key in [
+            "focusedWorkspaceCatalog",
             "tightEvidence",
             "batchReads",
             "compactCliCatalog",

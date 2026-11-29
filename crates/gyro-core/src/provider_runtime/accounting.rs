@@ -112,6 +112,12 @@ impl CodexTurnUsage {
     pub fn tokens(&self) -> Option<UsageTokens> {
         self.tokens
     }
+    /// Cumulative total a warm follow-up can delta against. Absent when this
+    /// turn never saw a usage total, so the next turn bills the provider's
+    /// per-request `last` instead of guessing from a synthetic zero.
+    pub fn carried_baseline(&self) -> Option<UsageTokens> {
+        self.high_water
+    }
     pub fn interrupt(&mut self) -> Option<UsageTokens> {
         let reason = crate::usage::UsageReason::Interrupted;
         self.uncertain = Some(reason);

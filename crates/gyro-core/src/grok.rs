@@ -51,7 +51,7 @@ pub fn format_acp_program_args(
         // `auto` lets routine local work through and still asks Gyro about the
         // rest. `bypassPermissions` is always-approve. The sandbox is
         // process-wide: workspace keeps writes in the project, `off` is the
-        // unrestricted Full access profile.
+        // unrestricted Full Access profile.
         crate::provider_permissions::ApprovalPosture::Ask => ("default", "workspace"),
         crate::provider_permissions::ApprovalPosture::ApproveForMe => ("auto", "workspace"),
         crate::provider_permissions::ApprovalPosture::FullAccess => ("bypassPermissions", "off"),
@@ -78,6 +78,52 @@ pub fn format_acp_program_args(
     }
     args.push(OsString::from("stdio"));
     args
+}
+
+/// Built-in Grok tools stripped for tool-free advisory reviews.
+///
+/// The review runner also checks the `system:init` frame and fails closed if
+/// `tools` or `mcp_servers` is non-empty, so any future built-in tool added by
+/// Grok is rejected rather than silently exposed.
+pub const GROK_REVIEW_DISALLOWED_TOOLS: &str = "\
+run_terminal_command,read_file,search_replace,list_dir,grep,\
+kill_command_or_subagent,todo_write,get_command_or_subagent_output,\
+scheduler_create,scheduler_delete,scheduler_list,monitor,search_tool,\
+use_tool,workflow,enter_plan_mode,exit_plan_mode,ask_user_question,\
+send_feedback,image_gen,image_edit,image_to_video,reference_to_video,write";
+
+/// Headless Grok argv for a tool-free second-opinion or browser-trace review.
+pub fn review_program_args(
+    cwd: &std::path::Path,
+    prompt_file: &std::path::Path,
+    model_id: &str,
+) -> Vec<OsString> {
+    vec![
+        OsString::from("--no-auto-update"),
+        OsString::from("--cwd"),
+        cwd.as_os_str().to_os_string(),
+        OsString::from("--disallowed-tools"),
+        OsString::from(GROK_REVIEW_DISALLOWED_TOOLS),
+        OsString::from("--disable-web-search"),
+        OsString::from("--no-subagents"),
+        OsString::from("--no-plan"),
+        OsString::from("--permission-mode"),
+        OsString::from("dontAsk"),
+        OsString::from("--sandbox"),
+        OsString::from("workspace"),
+        OsString::from("--deny"),
+        OsString::from("*"),
+        OsString::from("--max-turns"),
+        OsString::from("1"),
+        OsString::from("--system-prompt-override"),
+        OsString::from("Review only the supplied frozen input and return the requested JSON."),
+        OsString::from("--output-format"),
+        OsString::from("streaming-messages-json"),
+        OsString::from("-m"),
+        OsString::from(model_id),
+        OsString::from("--prompt-file"),
+        prompt_file.as_os_str().to_os_string(),
+    ]
 }
 
 /// `grok agent stdio` argv, dropping effort levels the built-in menu rejects.
@@ -198,5 +244,35 @@ mod tests {
         assert!(auto
             .windows(2)
             .any(|pair| pair == ["--sandbox", "workspace"]));
+    }
+
+    #[test]
+    fn review_args_disable_tools_web_search_and_subagents() {
+        let args = review_program_args(
+            std::path::Path::new("/tmp/empty"),
+            std::path::Path::new("/tmp/prompt.txt"),
+            "grok-4.7",
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+        assert!(args.contains(&"--disable-web-search".to_string()));
+        assert!(args.contains(&"--no-subagents".to_string()));
+        assert!(args.contains(&"--no-plan".to_string()));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--disallowed-tools", GROK_REVIEW_DISALLOWED_TOOLS]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "dontAsk"]));
+        assert!(args.windows(2).any(|pair| pair == ["--deny", "*"]));
+        assert!(args.windows(2).any(|pair| pair == ["--max-turns", "1"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--output-format", "streaming-messages-json"]));
+        assert!(args.windows(2).any(|pair| pair == ["-m", "grok-4.7"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--prompt-file", "/tmp/prompt.txt"]));
     }
 }

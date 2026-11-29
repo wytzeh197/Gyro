@@ -51,7 +51,19 @@ const server = await createServer({
   configFile: false,
   esbuild: { jsx: "automatic" },
   root: resolve("apps/desktop"),
-  optimizeDeps: { noDiscovery: true, include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "react/jsx-dev-runtime"], entries: [] },
+  optimizeDeps: {
+    noDiscovery: true,
+    include: [
+      "react",
+      "react-dom",
+      "react-dom/client",
+      "react/jsx-runtime",
+      "react/jsx-dev-runtime",
+      "@gyro-dev/ui > @base-ui/react > @base-ui/utils > use-sync-external-store/shim",
+      "@gyro-dev/ui > @base-ui/react > @base-ui/utils > use-sync-external-store/shim/with-selector",
+    ],
+    entries: [],
+  },
   cacheDir: join(profile, "vite-cache"),
   server: { host: "127.0.0.1", port: 0, hmr: false },
   plugins: [{

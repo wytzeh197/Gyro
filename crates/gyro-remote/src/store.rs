@@ -46,6 +46,12 @@ pub struct Project {
     pub name: String,
     pub path: PathBuf,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedProject {
+    pub name: String,
+    pub path: PathBuf,
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Invitation {
@@ -74,6 +80,28 @@ pub enum Receipt {
     Failed(String),
     Uncertain,
 }
+/// One catalog read uses the same shared projects and worktree bindings for every row.
+pub struct CatalogScope {
+    pub projects: Vec<Project>,
+    worktrees: std::collections::HashMap<String, (String, PathBuf)>,
+}
+
+impl CatalogScope {
+    pub fn belongs(&self, session: &str, canonical: &Path, project: &Project) -> bool {
+        canonical.starts_with(&project.path)
+            || self
+                .worktrees
+                .get(session)
+                .is_some_and(|(id, path)| id == &project.id && path == canonical)
+    }
+
+    pub fn authorizes(&self, session: &str, canonical: &Path) -> bool {
+        self.projects
+            .iter()
+            .any(|project| self.belongs(session, canonical, project))
+    }
+}
+
 pub struct Store {
     db: Mutex<Connection>,
     invitation: Mutex<Option<PendingInvite>>,
@@ -99,16 +127,19 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         }
-        db.execute_batch("pragma journal_mode=WAL; pragma synchronous=FULL;
+        db.execute_batch("pragma busy_timeout=5000; pragma journal_mode=WAL; pragma synchronous=FULL;
           create table if not exists audit(id integer primary key,peer text not null,action text not null,session text not null,at integer not null,ok integer not null,count integer not null default 1);
           create table if not exists settings(id integer primary key check(id=1),value text not null);
           create table if not exists peers(id text primary key,name text not null,role text not null);
           create table if not exists pending(id text primary key,name text not null,expires integer not null);
           create table if not exists projects(id text primary key,name text not null,path text not null unique);
+          create table if not exists excluded_projects(path text primary key,name text not null);
           create table if not exists scopes(session text primary key,project text not null,path text not null);
+          create table if not exists project_task_results(workspace text not null, kind text not null, value text not null, primary key(workspace,kind));
           create table if not exists receipts(peer text not null,id text not null,hash text not null,status text not null,value text,primary key(peer,id));
           create table if not exists ssh_hosts(id text primary key,value text not null);
           create table if not exists ssh_meta(key text primary key,value text not null);
+          create table if not exists server_runs(id text primary key,host text not null,value text not null);
           create table if not exists submitted_turns(session text not null,turn text not null,primary key(session,turn));
           create index if not exists audit_recent on audit(at desc,id desc);
           create index if not exists audit_bucket on audit(peer,action,session,ok,at desc,id desc);")?;
@@ -180,6 +211,31 @@ impl Store {
     pub fn remove_ssh_host(&self, id: &str) -> Result<()> {
         self.db()?
             .execute("delete from ssh_hosts where id=?1", [id])?;
+        Ok(())
+    }
+    /// Server runs Gyro can reattach to, oldest first.
+    #[cfg(unix)]
+    pub fn server_runs(&self) -> Result<Vec<crate::server_runs::ServerRun>> {
+        let db = self.db()?;
+        let mut statement = db.prepare("select value from server_runs order by rowid")?;
+        let rows = statement.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+    }
+    #[cfg(unix)]
+    pub fn save_server_run(&self, run: &crate::server_runs::ServerRun) -> Result<()> {
+        if !crate::server_runs::valid_name(&run.id) {
+            bail!("Invalid run id");
+        }
+        self.db()?.execute(
+            "insert into server_runs values(?1,?2,?3) on conflict(id) do update set host=excluded.host,value=excluded.value",
+            params![run.id, run.host_id, serde_json::to_string(run)?],
+        )?;
+        Ok(())
+    }
+    #[cfg(unix)]
+    pub fn remove_server_run(&self, id: &str) -> Result<()> {
+        self.db()?
+            .execute("delete from server_runs where id=?1", [id])?;
         Ok(())
     }
     #[cfg(unix)]
@@ -267,9 +323,13 @@ impl Store {
         Ok(rows)
     }
     pub fn trusts(&self, peer: &str, role: &str) -> bool {
-        self.peers().is_ok_and(|ps| {
-            ps.iter()
-                .any(|p| p.id == peer && (p.role == role || p.role == "both"))
+        self.db().is_ok_and(|db| {
+            db.query_row(
+                "select exists(select 1 from peers where id=?1 and role in (?2, 'both'))",
+                params![peer, role],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
         })
     }
     pub fn trust(&self, peer: &Peer) -> Result<()> {
@@ -377,6 +437,36 @@ impl Store {
             .execute("delete from pending where id=?1", [id])?;
         Ok(())
     }
+    pub fn catalog_scope(&self) -> Result<CatalogScope> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let projects = {
+            let mut statement = tx.prepare("select id,name,path from projects order by name")?;
+            let rows = statement.query_map([], |r| {
+                Ok(Project {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    path: PathBuf::from(r.get::<_, String>(2)?),
+                })
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let worktrees = {
+            let mut statement = tx.prepare("select session,project,scopes.path from scopes join projects on project=projects.id")?;
+            let rows = statement.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    (r.get(1)?, PathBuf::from(r.get::<_, String>(2)?)),
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        tx.commit()?;
+        Ok(CatalogScope {
+            projects,
+            worktrees,
+        })
+    }
     pub fn projects(&self) -> Result<Vec<Project>> {
         let db = self.db()?;
         let mut q = db.prepare("select id,name,path from projects order by name")?;
@@ -391,19 +481,45 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
+    pub fn excluded_projects(&self) -> Result<Vec<ExcludedProject>> {
+        let db = self.db()?;
+        let mut q = db.prepare("select name,path from excluded_projects order by name")?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(ExcludedProject {
+                    name: r.get(0)?,
+                    path: PathBuf::from(r.get::<_, String>(1)?),
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
     pub fn share(&self, path: &Path) -> Result<()> {
         let root = path.canonicalize()?;
         if !root.is_dir() || root.parent().is_none() {
             bail!("Choose a project folder");
         }
-        let name = root
-            .file_name()
-            .context("Choose a project folder")?
-            .to_string_lossy()
-            .to_string();
-        self.db()?.execute(
+        let root_str = root.to_string_lossy().into_owned();
+        let db = self.db()?;
+        let saved_name: Option<String> = db
+            .query_row(
+                "select name from excluded_projects where path=?1",
+                [&root_str],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let name = saved_name.unwrap_or_else(|| {
+            root.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        if name.is_empty() {
+            bail!("Choose a project folder");
+        }
+        db.execute("delete from excluded_projects where path=?1", [&root_str])?;
+        db.execute(
             "insert or ignore into projects values(?1,?2,?3)",
-            params![Uuid::new_v4().to_string(), name, root.to_string_lossy()],
+            params![Uuid::new_v4().to_string(), name, root_str],
         )?;
         Ok(())
     }
@@ -449,6 +565,18 @@ impl Store {
         }
         let mut db = self.db()?;
         let tx = db.transaction()?;
+        let excluded: std::collections::HashSet<String> = {
+            let mut q = tx.prepare("select path from excluded_projects")?;
+            let rows = q
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+            rows
+        };
+        for path in &excluded {
+            if !roots.iter().any(|(root, _)| root == path) && !unavailable.contains(path) {
+                tx.execute("delete from excluded_projects where path=?1", [path])?;
+            }
+        }
         let existing = {
             let mut q = tx.prepare("select id,path from projects")?;
             let rows = q
@@ -457,20 +585,48 @@ impl Store {
             rows
         };
         for (id, path) in existing {
-            if !roots.iter().any(|(root, _)| root == &path) && !unavailable.contains(&path) {
+            if excluded.contains(&path)
+                || (!roots.iter().any(|(root, _)| root == &path) && !unavailable.contains(&path))
+            {
                 tx.execute("delete from projects where id=?1", [id])?;
             }
         }
-        for (path, name) in roots {
-            tx.execute("insert into projects values(?1,?2,?3) on conflict(path) do update set name=excluded.name",
-                params![Uuid::new_v4().to_string(),name,path])?;
+        {
+            let mut upsert = tx.prepare(
+                "insert into projects values(?1,?2,?3)
+                 on conflict(path) do update set name=excluded.name
+                 where projects.name != excluded.name",
+            )?;
+            for (path, name) in roots {
+                if excluded.contains(&path) {
+                    tx.execute(
+                        "update excluded_projects set name=?2 where path=?1",
+                        params![path, name],
+                    )?;
+                } else {
+                    upsert.execute(params![Uuid::new_v4().to_string(), name, path])?;
+                }
+            }
         }
         tx.commit()?;
         Ok(())
     }
     pub fn unshare(&self, id: &str) -> Result<()> {
-        self.db()?
-            .execute("delete from projects where id=?1", [id])?;
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let existing: Option<(String, String)> = tx
+            .query_row("select path,name from projects where id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        if let Some((path, name)) = existing {
+            tx.execute(
+                "insert into excluded_projects values(?1,?2) on conflict(path) do update set name=excluded.name",
+                params![path, name],
+            )?;
+        }
+        tx.execute("delete from projects where id=?1", [id])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn project(&self, id: &str) -> Result<Project> {
@@ -486,6 +642,46 @@ impl Store {
             "insert or replace into scopes values(?1,?2,?3)",
             params![session, project, canonical.to_string_lossy()],
         )?;
+        Ok(())
+    }
+    /// Retain the most recent output for the shared workspace across device handoffs.
+    pub fn save_task_result(&self, workspace: &Path, is_test: bool, value: &Value) -> Result<()> {
+        let path = workspace.canonicalize()?;
+        let encoded = serde_json::to_string(value)?;
+        if encoded.len() > 2 * 1024 * 1024 {
+            bail!("Task result exceeds retention budget");
+        }
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        for kind in if is_test {
+            &["latest", "test"][..]
+        } else {
+            &["latest"][..]
+        } {
+            tx.execute("insert or replace into project_task_results(workspace,kind,value) values(?1,?2,?3)",
+                params![path.to_string_lossy(), kind, encoded])?;
+        }
+        tx.execute("delete from project_task_results where rowid not in (select rowid from project_task_results order by rowid desc limit 128)", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn task_result(&self, workspace: &Path, test: bool) -> Result<Option<Value>> {
+        let path = workspace.canonicalize()?;
+        let result: Option<String> = self
+            .db()?
+            .query_row(
+                "select value from project_task_results where workspace=?1 and kind=?2",
+                params![path.to_string_lossy(), if test { "test" } else { "latest" }],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(result
+            .map(|encoded| serde_json::from_str(&encoded))
+            .transpose()?)
+    }
+    pub fn remove_scope(&self, session: &str) -> Result<()> {
+        self.db()?
+            .execute("delete from scopes where session=?1", [session])?;
         Ok(())
     }
     pub fn authorizes(&self, session: &str, path: &Path) -> bool {
@@ -552,6 +748,10 @@ impl Store {
             "insert into receipts values(?1,?2,?3,'started',null)",
             params![peer, id.to_string(), hash],
         )?;
+        let _ = db.execute(
+            "delete from receipts where rowid not in (select rowid from receipts order by rowid desc limit 512)",
+            [],
+        );
         Ok(Receipt::New)
     }
     pub fn finish(&self, peer: &str, id: Uuid, result: &Result<Value, String>) -> Result<()> {
@@ -566,13 +766,18 @@ impl Store {
         Ok(())
     }
     pub fn reserve_turn(&self, session: &str, turn: &str) -> Result<()> {
-        let changed = self.db()?.execute(
+        let db = self.db()?;
+        let changed = db.execute(
             "insert or ignore into submitted_turns values(?1,?2)",
             params![session, turn],
         )?;
         if changed == 0 {
             bail!("This turn was already submitted. Refresh the session.")
         }
+        let _ = db.execute(
+            "delete from submitted_turns where rowid not in (select rowid from submitted_turns order by rowid desc limit 1024)",
+            [],
+        );
         Ok(())
     }
     pub fn request_status(&self, peer: &str, id: Uuid) -> Result<Value> {
@@ -743,6 +948,9 @@ mod tests {
         s.sync_projects(&input).unwrap();
         let first = s.projects().unwrap().remove(0);
         assert!(!s.authorizes("s", tree.path()));
+        let changes = s.db().unwrap().total_changes();
+        s.sync_projects(&input).unwrap();
+        assert_eq!(s.db().unwrap().total_changes(), changes);
         s.sync_projects(&[SidebarProject {
             name: "Renamed".into(),
             ..input[0].clone()
@@ -840,6 +1048,36 @@ mod tests {
         assert!(matches!(s.begin("other", id, &op).unwrap(), Receipt::New));
     }
     #[test]
+    fn catalog_and_task_results_remain_project_scoped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store.share(root.path()).unwrap();
+        let project = store.projects().unwrap().remove(0);
+        store.scope("session", &project.id, other.path()).unwrap();
+        let tree = other.path().canonicalize().unwrap();
+        let scope = store.catalog_scope().unwrap();
+        assert!(scope.authorizes("session", &tree));
+        assert!(!scope.authorizes("unrelated", &tree));
+        store
+            .save_task_result(root.path(), true, &serde_json::json!({"status":"passed"}))
+            .unwrap();
+        store
+            .save_task_result(root.path(), false, &serde_json::json!({"status":"done"}))
+            .unwrap();
+        assert_eq!(
+            store.task_result(root.path(), true).unwrap().unwrap()["status"],
+            "passed"
+        );
+        assert_eq!(
+            store.task_result(root.path(), false).unwrap().unwrap()["status"],
+            "done"
+        );
+        assert!(store.task_result(other.path(), false).unwrap().is_none());
+    }
+
+    #[test]
     fn removing_share_revokes_worktree_scope() {
         let d = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -851,5 +1089,53 @@ mod tests {
         assert!(s.authorizes("s", tree.path()));
         s.unshare(&p.id).unwrap();
         assert!(!s.authorizes("s", tree.path()));
+    }
+    #[test]
+    fn unshared_project_stays_excluded_across_sidebar_sync_until_reshared() {
+        let d = tempfile::tempdir().unwrap();
+        let kept = tempfile::tempdir().unwrap();
+        let private = tempfile::tempdir().unwrap();
+        let s = Store::open(d.path()).unwrap();
+        let input = [
+            SidebarProject {
+                path: kept.path().into(),
+                name: "Shared".into(),
+            },
+            SidebarProject {
+                path: private.path().into(),
+                name: "Private".into(),
+            },
+        ];
+        s.sync_projects(&input).unwrap();
+        let private_project = by_path(&s, &private.path().canonicalize().unwrap());
+        s.unshare(&private_project.id).unwrap();
+        assert_eq!(s.projects().unwrap().len(), 1);
+        assert_eq!(s.excluded_projects().unwrap().len(), 1);
+        assert_eq!(s.excluded_projects().unwrap()[0].name, "Private");
+
+        // Subsequent sidebar syncs preserve the opt-out and still update display names.
+        s.sync_projects(&[
+            input[0].clone(),
+            SidebarProject {
+                name: "Private Renamed".into(),
+                ..input[1].clone()
+            },
+        ])
+        .unwrap();
+        assert_eq!(s.projects().unwrap().len(), 1);
+        assert!(!s.authorizes("local", private.path()));
+        assert_eq!(s.excluded_projects().unwrap()[0].name, "Private Renamed");
+
+        // Re-sharing removes the exclusion and restores access.
+        s.share(private.path()).unwrap();
+        assert_eq!(s.projects().unwrap().len(), 2);
+        assert!(s.excluded_projects().unwrap().is_empty());
+        assert!(s.authorizes("local", private.path()));
+
+        // Removing an unshared project from the sidebar clears its exclusion record.
+        let private_project = by_path(&s, &private.path().canonicalize().unwrap());
+        s.unshare(&private_project.id).unwrap();
+        s.sync_projects(&input[..1]).unwrap();
+        assert!(s.excluded_projects().unwrap().is_empty());
     }
 }

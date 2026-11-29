@@ -414,6 +414,7 @@ await vm.runInNewContext(callbackJs("refreshSessions"), {
     throw new Error("unavailable");
   },
   sessionsLoadedRef: loaded,
+  sessionListReadRef: {},
   notify: (...x) => notices.push(x),
 })();
 assert.equal(
@@ -422,6 +423,36 @@ assert.equal(
   "A failed load must not prune restored chat panes",
 );
 assert.equal(notices[0][1], "Could not load chats");
+
+const olderList = deferred();
+const activeRead = {};
+let listCalls = 0;
+let visibleChats = [];
+const refreshList = vm.runInNewContext(callbackJs("refreshSessions"), {
+  isTauriRuntime: () => true,
+  readChatSessionList: (read) => read(),
+  invoke: () => {
+    if (++listCalls === 1) return olderList.promise;
+    activeRead.current.set("remote", { id: "remote" });
+    return Promise.resolve([{ id: "new" }]);
+  },
+  sessionListReadRef: activeRead,
+  sessionsLoadedRef: { current: false },
+  sideChatSessionIdsRef: { current: new Set() },
+  withoutSideChatSessions: (items) => items,
+  visibleSessionsForProjects: (items) => items,
+  removedProjectPaths: [],
+  dispatchWorkbench: noop,
+  setSessions: (items) => { visibleChats = items; },
+  setActiveSessionId: noop,
+  setWorkspacePath: noop,
+  notify: () => assert.fail("A superseded read must be silent"),
+});
+const supersededList = refreshList();
+await refreshList();
+olderList.resolve([{ id: "outdated" }]);
+await supersededList;
+assert.deepEqual([...visibleChats], [{ id: "remote" }, { id: "new" }]);
 
 let cache = {};
 for (let i = 0; i < 300; i++)

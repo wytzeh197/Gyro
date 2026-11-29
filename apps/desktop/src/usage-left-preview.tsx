@@ -6,9 +6,26 @@ import "@gyro-dev/ui/styles.css";
 
 const empty: GyroConfig = { commandProfiles: [], modelProviders: [], requireCommandApproval: true, requireFileEditApproval: true, telemetryEnabled: false };
 const config: GyroConfig = { ...empty, selectedProviderId:"openai", modelProviders:providersForConfig(empty).filter(p => p.id === "openai").map(p => ({ ...p, enabled:true, authStatus:"connected", defaultModelId:"gpt-6.1-sol" })) };
-const scenes: Record<string, { used?: number; status?: ProviderUsageWindow["status"]; context: number; unknownContext?: boolean; estimated?: boolean; quota?: boolean }> = {
+const scenes: Record<string, { used?: number; status?: ProviderUsageWindow["status"]; context: number; unknownContext?: boolean; estimated?: boolean; quota?: boolean; windows?: (resetsAt: string) => ProviderUsageWindow[]; modelLabel?: string }> = {
   quota: { used:1, context:234_000, quota:true },
   reported: { used:46, context:32_000 },
+  twoWindows: {
+    context: 194_000,
+    windows: (resetsAt) => [
+      { id: "five-hour", label: "5-hour window", usedPercent: 38, status: "ok", resetsAt: new Date(Date.now() + 2.5 * 3600_000).toISOString() },
+      { id: "weekly", label: "Weekly window", usedPercent: 16, status: "ok", resetsAt },
+    ],
+  },
+  multiPool: {
+    context: 194_000,
+    modelLabel: "Gemini 4 Neon",
+    windows: (resetsAt) => [
+      { id: "gemini-5h", label: "5-hour · Gemini", usedPercent: 25, status: "ok", resetsAt: new Date(Date.now() + 2.68 * 3600_000).toISOString() },
+      { id: "gemini-weekly", label: "Weekly · Gemini", usedPercent: 7, status: "ok", resetsAt },
+      { id: "3p-5h", label: "5-hour · Claude & GPT", usedPercent: 0, status: "ok", resetsAt: new Date(Date.now() + 1.9 * 3600_000).toISOString() },
+      { id: "3p-weekly", label: "Weekly · Claude & GPT", usedPercent: 0, status: "ok", resetsAt },
+    ],
+  },
   nearlyEmpty: { used:99.6, context:474_900 },
   windowFull: { used:25, context:475_000, estimated:true },
   exhausted: { status:"exhausted", context:475_000 },
@@ -23,7 +40,9 @@ function Preview() {
   document.documentElement.dataset.theme = light ? "light" : "dark";
   const state = scenes[scene]!;
   const resetsAt = new Date(Date.now() + 6 * 86400_000).toISOString();
-  const windows: ProviderUsageWindow[] = [{ id:"weekly",label:"Weekly window",usedPercent:state.used,status:state.status,resetsAt }];
+  const windows: ProviderUsageWindow[] = state.windows
+    ? state.windows(resetsAt)
+    : [{ id:"weekly",label:"Weekly window",usedPercent:state.used,status:state.status,resetsAt }];
   const modelId = state.unknownContext ? "unknown-model" : "gpt-6.1-sol";
   const providerId: ProviderId = state.unknownContext ? "custom:fixture" : "openai";
   const events: SessionEvent[] = [{ id:"fixture-reply",sessionId:"capacity-fixture",turnId:"fixture-turn",kind:"assistant-message",createdAt:new Date().toISOString(),message:"Capacity fixture. Plan readings and context counts are simulated.",payload:{providerId,modelId,contextUsage:{inputTokens:state.context,outputTokens:0,totalTokens:state.context,...(state.estimated ? {estimated:true} : {}),...(state.unknownContext ? {} : {modelContextWindow:475_000})}} }];
@@ -45,14 +64,17 @@ function Preview() {
       .usage-preview-cards p { margin:0;color:var(--gyro-muted);font-size:12px; }
       .usage-preview-chat { min-height:0;min-width:0;position:relative; }
       .usage-preview-chat > .gyro-chat-surface { height:100%; }
-      .usage-preview.is-inspecting .gyro-composer-context-tooltip { opacity:1;visibility:visible;transform:none; }
+      .usage-preview.is-inspecting .gyro-composer-context-tooltip { opacity:1;pointer-events:auto;visibility:visible;transform:none; }
       @media(max-width:800px) { .usage-preview-content { grid-template-columns:260px minmax(0,1fr); } .usage-preview-cards { padding:14px; } }
     `}</style>
     <header>
       <strong>Usage left · context used · actual components / fixture readings</strong>
       <select aria-label="Capacity scenario" value={scene} onChange={e => {setScene(e.target.value);setDraft("");}}>
         <option value="quota">Quota rejected · 99% weekly left</option>
-        <option value="reported">46% spent · 54% left</option><option value="nearlyEmpty">Nearly empty</option><option value="windowFull">Window full · 75% plan left</option><option value="exhausted">Exhausted, no percentage</option><option value="unknown">Unknown limits</option><option value="full">Full allowance</option>
+        <option value="reported">Weekly only (full width) · 54% left</option>
+        <option value="twoWindows">5-hour + Weekly (2-up)</option>
+        <option value="multiPool">Multi-pool (Gemini + Claude &amp; GPT)</option>
+        <option value="nearlyEmpty">Nearly empty</option><option value="windowFull">Window full · 75% plan left</option><option value="exhausted">Exhausted, no percentage</option><option value="unknown">Unknown limits</option><option value="full">Full allowance</option>
       </select>
       <button onClick={() => setInspect(!inspect)}>Inspect composer meter</button>
       <button onClick={() => setLight(!light)}>{light ? "Dark theme" : "Light theme"}</button>
@@ -65,7 +87,7 @@ function Preview() {
       </section>
       <section className="usage-preview-chat" aria-label="Composer usage fixture">
         <ChatSurface key={scene} events={events} config={config} draft={draft} onDraftChange={setDraft} onSend={() => undefined}
-          sessionModel={{providerId,modelId,modelLabel:state.unknownContext ? "Unknown model" : "GPT-6.1 Sol"}}
+          sessionModel={{providerId,modelId,modelLabel:state.modelLabel ?? (state.unknownContext ? "Unknown model" : "GPT-6.1 Sol")}}
           providerUsageByProvider={{ [providerId]: {providerId,status:"available" as const,windows,fetchedAt:new Date().toISOString()} }}
           dailyPaceWarning={false} shellReady />
       </section>

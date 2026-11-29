@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::prompt::{owned_context_sections, provider_context_sections};
 
 #[test]
 fn model_search_keeps_regex_and_glob_semantics() {
@@ -52,7 +53,7 @@ fn internal_summary_requests_carry_only_their_own_input() {
         InternalRequestPurpose::SessionTitle,
     ] {
         request.internal_purpose = Some(purpose);
-        assert_eq!(local_conversation_history_for_request(&request), None);
+        assert_eq!(local_conversation_history_for_request(&request, None), None);
         let prompt =
             provider_context_message_with_capabilities(&request, Some(history), true, true);
         assert!(!prompt.contains(history), "{purpose:?} leaked chat history");
@@ -62,6 +63,7 @@ fn internal_summary_requests_carry_only_their_own_input() {
             "GYRO_QUESTIONS",
             "GYRO_TASKS",
             "Selected workspace",
+            "Omit rootId",
             "Gyro Browser",
         ] {
             assert!(
@@ -76,12 +78,72 @@ fn internal_summary_requests_carry_only_their_own_input() {
             chat.len()
         );
         // Owned runners split the same prompt into a cacheable prefix and a tail.
-        let (stable, dynamic) = efficiency::capture_prompt(|| {
-            provider_context_message_with_capabilities(&request, None, true, true)
-        });
+        let (stable, dynamic) = provider_context_sections(&request, None, true, true, Some(1));
         assert!(stable.starts_with("Gyro internal request:"));
         assert!(dynamic.ends_with("+ added line"));
+        assert_eq!(prompt, format!("{stable}\n\n{dynamic}"));
     }
+}
+
+#[test]
+fn focused_read_prompt_preserves_turn_context_and_full_fallback() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    request.message = "Read src/main.rs in the workspace. Do not edit anything.".into();
+    let history = Some("Earlier: keep the stable Rust interface.");
+    let (stable, dynamic) = provider_context_sections(&request, history, true, true, Some(1));
+    let focused = owned_context_sections(&request, history, true, true, Some(1), true);
+
+    assert_eq!(focused.stable, stable);
+    assert_eq!(focused.dynamic, dynamic);
+    let short = focused.focused_read_only.unwrap();
+    for omitted in [
+        "Should I commit these changes?",
+        "Finish requested implementation",
+        "gyro_terminal_wait",
+        "gyro_workspace_open_folder",
+    ] {
+        assert!(stable.contains(omitted), "{omitted}");
+        assert!(!short.contains(omitted), "{omitted}");
+    }
+    for preserved in [
+        "Preserve each user-supplied path exactly",
+        "multiple roots",
+        "Never claim success without confirming tool evidence",
+    ] {
+        assert!(short.contains(preserved), "{preserved}");
+    }
+    assert!(short.len() < stable.len());
+}
+
+#[test]
+fn single_root_tool_prompts_offer_workspace_location_on_demand() {
+    let mut request = anthropic_provider_request();
+    let workspace = "/tmp/gyro-prompt-workspace";
+    request.workspace_path = Some(workspace.into());
+    let guidance = "Workspace tools select this chat's only root automatically. Omit rootId.";
+    let (stable, dynamic) = provider_context_sections(&request, None, true, false, Some(1));
+    assert!(!stable.contains(guidance));
+    assert!(dynamic.contains(guidance));
+    assert!(
+        dynamic.contains("If you need the root's absolute path, call gyro_workspace_get_context.")
+    );
+    assert!(!stable.contains(workspace));
+    assert!(!dynamic.contains(workspace));
+    for root_count in [None, Some(2)] {
+        let (_, dynamic) = provider_context_sections(&request, None, true, false, root_count);
+        assert!(!dynamic.contains(guidance));
+        assert!(dynamic.contains(&format!("Selected workspace: {workspace}")));
+    }
+    request.message = format!("Inspect {workspace}/src/main.rs");
+    let (_, dynamic) = provider_context_sections(&request, None, true, false, Some(1));
+    assert!(dynamic.ends_with(&request.message));
+    assert_eq!(dynamic.matches(workspace).count(), 1);
+    let (_, dynamic) = provider_context_sections(&request, None, false, false, Some(1));
+    assert!(!dynamic.contains(guidance));
+    request.mode = ChatMode::Council;
+    let (_, dynamic) = provider_context_sections(&request, None, true, false, Some(1));
+    assert!(!dynamic.contains(guidance));
 }
 
 #[test]
@@ -187,16 +249,18 @@ fn owned_turns_share_one_stable_block_across_history_and_check_duration() {
     second.workspace_check.as_mut().unwrap().duration_ms = 4_000;
     second.message = "edit it again".into();
     let build = |request: &ProviderChatRequest, history: &str| {
-        provider_context_message_with_capabilities(request, Some(history), true, false)
+        provider_context_sections(request, Some(history), true, false, None)
     };
-    let (stable_a, dynamic_a) =
-        efficiency::capture_prompt(|| build(&first, "User: one\n\nAssistant: first answer"));
-    let (stable_b, dynamic_b) = efficiency::capture_prompt(|| {
-        build(
-            &second,
-            "User: one\n\nAssistant: a different and longer answer",
-        )
-    });
+    let history = "User: one\n\nAssistant: first answer";
+    let (stable_a, dynamic_a) = build(&first, history);
+    let (stable_b, dynamic_b) = build(
+        &second,
+        "User: one\n\nAssistant: a different and longer answer",
+    );
+    assert_eq!(
+        format!("{stable_a}\n{dynamic_a}"),
+        provider_context_message_with_capabilities(&first, Some(history), true, false)
+    );
     assert!(!stable_a.is_empty());
     assert_eq!(stable_a, stable_b);
     assert_ne!(dynamic_a, dynamic_b);
@@ -1104,6 +1168,41 @@ fn provider_chat_command_args_use_resume_contracts() {
     assert!(full_access_codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
     assert!(!full_access_codex.contains(&"read-only".to_string()));
 
+    let approve_for_me_codex = codex_chat_args(
+        None,
+        &output_path,
+        None,
+        None,
+        &ChatMode::Normal,
+        false,
+        false,
+        false,
+        &[],
+        "edit it",
+    );
+    assert!(approve_for_me_codex
+        .windows(2)
+        .any(|args| args == ["--sandbox", "workspace-write"]));
+    assert!(
+        !approve_for_me_codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string())
+    );
+
+    let approve_for_me_resumed_codex = codex_chat_args(
+        Some("019f4612-7e58-7412-9fe9-5f0d6cb29c8e"),
+        &output_path,
+        None,
+        None,
+        &ChatMode::Normal,
+        false,
+        false,
+        false,
+        &[],
+        "again",
+    );
+    assert!(approve_for_me_resumed_codex
+        .windows(2)
+        .any(|args| args == ["--config", "sandbox_mode=\"workspace-write\""]));
+
     let resumed_codex = codex_chat_args(
         Some("019f4612-7e58-7412-9fe9-5f0d6cb29c8e"),
         &output_path,
@@ -1451,6 +1550,20 @@ fn provider_stream_parsers_extract_live_activity_and_commentary() {
     assert_eq!(command.kind, "command");
     assert_eq!(command.label, "Listed files");
     assert_eq!(command.status, "done");
+
+    let failed = extract_provider_activity(&serde_json::json!({
+        "type": "item.completed",
+        "item": {
+            "id": "item_1",
+            "type": "command_execution",
+            "command": "git status\nls missing",
+            "status": "completed",
+            "exit_code": 1
+        }
+    }))
+    .expect("completed command with a nonzero exit");
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.note.as_deref(), Some("Exit code: 1"));
 
     let compaction = extract_provider_activity(&serde_json::json!({
         "type": "item.completed",
@@ -2222,7 +2335,14 @@ fn a_frame_only_carries_quiet_seconds_when_quiet() {
         quiet_seconds,
     };
     let idle = serde_json::to_value(frame(None)).expect("serializes");
-    assert!(idle.get("quietSeconds").is_none());
+    assert_eq!(
+        idle,
+        serde_json::json!({
+            "sessionId": "session", "providerId": "provider", "eventId": "event",
+            "sequence": 1, "timelineOrder": 1,
+            "timelineCreatedAt": "2026-11-02T00:00:00Z", "phase": "heartbeat"
+        })
+    );
     let quiet = serde_json::to_value(frame(Some(360))).expect("serializes");
     assert_eq!(quiet["quietSeconds"], 360);
 }
@@ -2417,6 +2537,7 @@ fn stale_resume_binding_is_cleared_and_retried_without_cursor() {
         model_id: Some("gpt-5.5".into()),
         model_label: Some("GPT-5.5".into()),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -2500,6 +2621,7 @@ fn model_handoff_skips_incompatible_provider_binding() {
         model_id: Some("grok-4.5".into()),
         model_label: Some("Grok 4.5".into()),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -2717,6 +2839,33 @@ fn streaming_state_separates_text_blocks_after_tool_activity() {
 }
 
 #[test]
+fn streamed_title_stays_hidden_at_every_chunk_boundary() {
+    use crate::providers::markers::take_visible_stream_text;
+
+    let input = "Début. GYRO_SESSION_TITLE: Vérifier le démarrage\nSuite ✅";
+    for split in input
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([input.len()])
+    {
+        let mut hold = String::new();
+        let first = take_visible_stream_text(&mut hold, &input[..split], false);
+        let second = take_visible_stream_text(&mut hold, &input[split..], true);
+        assert_eq!(
+            first.visible + &second.visible,
+            "Début. Suite ✅",
+            "split {split}"
+        );
+        assert_eq!(
+            first.title.or(second.title).as_deref(),
+            Some("Vérifier le démarrage"),
+            "split {split}"
+        );
+        assert!(hold.is_empty(), "split {split}");
+    }
+}
+
+#[test]
 fn derives_a_bounded_plain_text_summary_from_the_real_response() {
     let summary = derive_session_summary(
         "## Result\n\nInspected `src/main.rs` and fixed the startup path.\n\n- Tests pass.",
@@ -2915,6 +3064,7 @@ fn provider_status_event_stores_run_metadata_without_tokens() {
         model_id: Some("gpt-5.5".into()),
         model_label: Some("GPT-5.5".into()),
         reasoning_effort: Some("high".into()),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -3007,6 +3157,7 @@ fn native_provider_binding_owns_execution_authority() {
         model_id: Some("gpt-5.6-sol".into()),
         model_label: Some("forged model".into()),
         reasoning_effort: Some("high".into()),
+        fast_mode: None,
         require_command_approval: false,
         require_file_edit_approval: false,
         full_access: true,
@@ -3024,7 +3175,7 @@ fn native_provider_binding_owns_execution_authority() {
         internal_purpose: None,
     };
 
-    bind_provider_chat_request(&mut request, &session, &config, store.paths()).unwrap();
+    bind_provider_chat_request(&mut request, &session, &config, &store).unwrap();
 
     assert!(request.require_command_approval);
     assert!(request.require_file_edit_approval);
@@ -3041,7 +3192,7 @@ fn native_provider_binding_owns_execution_authority() {
     let mut projectless = session.clone();
     projectless.workspace_path = PathBuf::new();
     request.workspace_path = None;
-    bind_provider_chat_request(&mut request, &projectless, &config, store.paths()).unwrap();
+    bind_provider_chat_request(&mut request, &projectless, &config, &store).unwrap();
     let scratch = PathBuf::from(request.workspace_path.as_ref().unwrap());
     assert!(scratch.is_dir());
     assert_eq!(
@@ -3052,7 +3203,7 @@ fn native_provider_binding_owns_execution_authority() {
 
     request.provider_id = "anthropic".into();
     assert!(
-        bind_provider_chat_request(&mut request, &session, &config, store.paths())
+        bind_provider_chat_request(&mut request, &session, &config, &store)
             .unwrap_err()
             .contains("provider selection changed")
     );

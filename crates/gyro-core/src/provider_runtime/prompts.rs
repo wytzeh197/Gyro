@@ -174,18 +174,99 @@ pub fn session_title_instruction(suggest_title: bool) -> &'static str {
 /// Models can put an image they already hold into a final message by citing
 /// its local path on its own line. Only these roots resolve to a preview.
 pub const CHAT_IMAGE_REPLY_INSTRUCTION: &str = "To show the user an image you already have (a screenshot you captured, a workspace image, or an attachment), put it in your reply as a standalone line: ![short description](/absolute/path.png). Only PNG, JPEG, or WebP files inside the selected workspace, the session's attachments, or Gyro's browser-captures directory are rendered; any other path stays as plain text. Never invent a path, and do not claim an image is shown unless you wrote that line.\n";
+pub const CHAT_LINK_REPLY_INSTRUCTION: &str = "A reply may end with a link: [label](https://example.com) renders blue and clickable, and a bare https:// URL becomes a link too. A click opens it in Gyro's Browser panel and a ⌘/Ctrl-click opens the device's default browser, so offer the link instead of describing a URL in prose.";
 pub const SIDE_PANEL_GUIDE: &str = include_str!("../../../../docs/product-knowledge/side-panel.md");
 
-/// Browse, Canvas, a URL, or a UI preview. A bare "preview" does not qualify.
+/// The current user request can need Canvas, Browser, or text research
+/// instructions independently.
+pub struct SurfaceGuidance {
+    pub canvas: bool,
+    pub browser: bool,
+    pub web_research: bool,
+}
+
 pub fn needs_surface_guide(message: &str) -> bool {
+    let guidance = surface_guidance(message);
+    guidance.canvas || guidance.browser
+}
+
+pub fn surface_guidance(message: &str) -> SurfaceGuidance {
     let lower = message.to_ascii_lowercase();
-    lower.contains("canvas")
-        || lower.contains("gyro_artifacts")
-        || lower.contains("http://")
+    let requested_output = [
+        "document",
+        "spreadsheet",
+        "mockup",
+        "diagram",
+        "decision record",
+        "verification report",
+    ]
+    .iter()
+    .any(|kind| lower.contains(kind))
+        && [
+            "create", "make", "draft", "show", "draw", "generate", "build", "sketch",
+        ]
+        .iter()
+        .any(|verb| {
+            lower
+                .split(|ch: char| !ch.is_alphanumeric())
+                .any(|word| word == *verb)
+        });
+    let canvas = lower.contains("canvas") || lower.contains("artifact") || requested_output;
+    let web_research = web_research_cue(&lower);
+    let browser = [
+        "ui preview",
+        "component preview",
+        "app preview",
+        "dev server",
+        "open http://",
+        "open https://",
+    ]
+    .iter()
+    .any(|cue| lower.contains(cue))
+        || (canvas
+            && [
+                "browser",
+                "screenshot",
+                "website",
+                "webpage",
+                "web page",
+                "localhost",
+                "127.0.0.1",
+            ]
+            .iter()
+            .any(|cue| lower.contains(cue)))
+        || (web_research
+            && [
+                "click",
+                "scroll",
+                "type into",
+                "fill in",
+                "submit",
+                "sign in",
+                "log in",
+                "screenshot",
+                "visual",
+                "render",
+                "viewport",
+                "localhost",
+                "127.0.0.1",
+            ]
+            .iter()
+            .any(|cue| lower.contains(cue)));
+    SurfaceGuidance {
+        canvas,
+        browser,
+        web_research,
+    }
+}
+
+pub fn needs_web_research_guidance(message: &str) -> bool {
+    web_research_cue(&message.to_ascii_lowercase())
+}
+
+fn web_research_cue(lower: &str) -> bool {
+    lower.contains("http://")
         || lower.contains("https://")
-        || lower.contains("ui preview")
-        || lower.contains("component preview")
-        || lower.contains("dev server")
         || lower.contains("research")
         || lower.contains("web search")
         || lower.contains("browse the web")
@@ -218,6 +299,10 @@ pub fn provider_approval_instructions(request: &ProviderChatRequest) -> Vec<&'st
 /// Recognize an explicit request for Gyro's app-owned browser without treating
 /// ordinary implementation discussion about browser code as a live browse.
 pub fn user_requests_gyro_browser(message: &str) -> bool {
+    const WORKSPACE_FILE_SUFFIXES: &[&str] = &[
+        "cjs", "css", "cts", "csv", "html", "js", "json", "jsonc", "jsx", "md", "mdx", "mjs",
+        "mts", "py", "rs", "scss", "sql", "toml", "ts", "tsx", "txt", "vue", "xml", "yaml", "yml",
+    ];
     let lowercase = message.to_lowercase();
     let normalized = message
         .chars()
@@ -233,18 +318,33 @@ pub fn user_requests_gyro_browser(message: &str) -> bool {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // Preserve punctuation inside each word so filenames keep their identity.
+    let surface = format!(
+        " {} ",
+        lowercase
+            .split_whitespace()
+            .map(|word| {
+                let word = word.trim_matches(|character: char| !character.is_alphabetic());
+                word.strip_suffix("'s")
+                    .or_else(|| word.strip_suffix("’s"))
+                    .unwrap_or(word)
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let names_gyro_browser = [
-        "gyro browser",
-        "gyro s browser",
-        "in app browser",
-        "embedded browser",
-        "browser rail",
+        " gyro browser ",
+        " gyro s browser ",
+        " in app browser ",
+        " in-app browser ",
+        " embedded browser ",
+        " browser rail ",
     ]
     .iter()
-    .any(|phrase| normalized.contains(phrase));
-    let names_web_surface = ["website", "web page", "webpage", "site"]
+    .any(|phrase| surface.contains(phrase));
+    let names_web_surface = [" website ", " web page ", " webpage ", " site "]
         .iter()
-        .any(|phrase| normalized.contains(phrase));
+        .any(|phrase| surface.contains(phrase));
     let names_web_address = lowercase.contains("http://")
         || lowercase.contains("https://")
         || lowercase.split_whitespace().any(|token| {
@@ -267,11 +367,18 @@ pub fn user_requests_gyro_browser(message: &str) -> bool {
             let Some((_, suffix)) = host.rsplit_once('.') else {
                 return false;
             };
+            // Bare workspace filenames often look like dot-separated hosts.
             suffix.len() >= 2
                 && suffix
                     .chars()
                     .all(|character| character.is_ascii_alphabetic())
-                && !matches!(suffix, "rs" | "js" | "ts" | "tsx" | "jsx" | "json" | "md")
+                && host.split('.').all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                })
+                && (host.starts_with("www.") || !WORKSPACE_FILE_SUFFIXES.contains(&suffix))
         });
     if !names_gyro_browser && !names_web_surface && !names_web_address {
         return false;
@@ -330,3 +437,118 @@ pub fn sanitize_session_title_candidate(title: &str) -> Option<String> {
 }
 
 pub const GYRO_SESSION_TITLE_MARKER: &str = "GYRO_SESSION_TITLE:";
+pub const GYRO_PLAN_UPDATE_MARKER: &str = "GYRO_PLAN_UPDATE:";
+pub const GYRO_GOAL_UPDATE_MARKER: &str = "GYRO_GOAL_UPDATE:";
+pub const GYRO_AGENT_UPDATE_MARKER: &str = "GYRO_AGENT_UPDATE:";
+pub const GYRO_ARTIFACTS_MARKER: &str = "GYRO_ARTIFACTS:";
+pub const GYRO_QUESTIONS_MARKER: &str = "GYRO_QUESTIONS:";
+pub const GYRO_TASKS_MARKER: &str = "GYRO_TASKS:";
+pub const MAX_CONTROL_MARKER_JSON_BYTES: usize = 64 * 1024;
+
+/// A plan can end with complete metadata after the visible Markdown. Leave
+/// the original answer intact for marker handling and inspect only its prose
+/// when guessing whether an otherwise normal stop needs continuation.
+pub(crate) fn before_trailing_control_lines(text: &str) -> &str {
+    let markers = [
+        GYRO_PLAN_UPDATE_MARKER,
+        GYRO_GOAL_UPDATE_MARKER,
+        GYRO_AGENT_UPDATE_MARKER,
+        GYRO_ARTIFACTS_MARKER,
+        GYRO_QUESTIONS_MARKER,
+        GYRO_TASKS_MARKER,
+        crate::project_memory::MEMORY_CANDIDATE_MARKER,
+    ];
+    let mut text = text.trim_end();
+    loop {
+        let (body, last_line) = text.rsplit_once('\n').unwrap_or(("", text));
+        let last_line = last_line.trim_start();
+        let Some(payload) = markers
+            .iter()
+            .find_map(|marker| last_line.strip_prefix(marker))
+            .map(str::trim_start)
+        else {
+            return text;
+        };
+        if payload.len() > MAX_CONTROL_MARKER_JSON_BYTES
+            || !payload.starts_with(['{', '['])
+            || serde_json::from_str::<serde::de::IgnoredAny>(payload).is_err()
+        {
+            return text;
+        }
+        text = body.trim_end();
+    }
+}
+
+/// A normally stopped Plan reply can be waiting on a choice. Recognize only
+/// a complete control trailer with a question the client can render.
+pub(crate) fn has_complete_clarification(prose: &str, trailers: &str) -> bool {
+    fn nonempty_text(value: &serde_json::Value) -> bool {
+        value.as_str().is_some_and(|text| !text.trim().is_empty())
+    }
+    let Some(payload) = trailers
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(GYRO_QUESTIONS_MARKER))
+    else {
+        return false;
+    };
+    // The desktop uses the first question payload in the reply. An earlier
+    // marker could take precedence over the trailer being inspected here.
+    if prose.contains(GYRO_QUESTIONS_MARKER) {
+        return false;
+    }
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return false;
+    };
+    let renderable = payload["questions"].as_array().is_some_and(|questions| {
+        questions.iter().any(|entry| {
+            (nonempty_text(&entry["question"]) || nonempty_text(&entry["title"]))
+                && entry["options"].as_array().is_some_and(|options| {
+                    let choices = options
+                        .iter()
+                        .filter(|option| nonempty_text(option) || nonempty_text(&option["label"]))
+                        .count();
+                    (2..=8).contains(&choices)
+                })
+        })
+    });
+    renderable && !matches!(code_fence_at_end(prose), CodeFenceAtEnd::Open)
+}
+
+pub(crate) enum CodeFenceAtEnd {
+    Open,
+    ClosingLine,
+    Other,
+}
+
+pub(crate) fn code_fence_at_end(prose: &str) -> CodeFenceAtEnd {
+    let mut fence = None;
+    let mut last_line_closed_fence = false;
+    for line in prose.lines().map(str::trim_start) {
+        last_line_closed_fence = false;
+        let Some(marker @ (b'`' | b'~')) = line.bytes().next() else {
+            continue;
+        };
+        let width = line.bytes().take_while(|byte| *byte == marker).count();
+        if width < 3 {
+            continue;
+        }
+        let rest = &line[width..];
+        match fence {
+            Some((opening, minimum))
+                if marker == opening && width >= minimum && rest.trim().is_empty() =>
+            {
+                fence = None;
+                last_line_closed_fence = true;
+            }
+            None if marker == b'~' || !rest.contains('`') => fence = Some((marker, width)),
+            _ => {}
+        }
+    }
+    if fence.is_some() {
+        CodeFenceAtEnd::Open
+    } else if last_line_closed_fence {
+        CodeFenceAtEnd::ClosingLine
+    } else {
+        CodeFenceAtEnd::Other
+    }
+}

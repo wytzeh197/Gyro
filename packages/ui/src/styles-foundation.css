@@ -21,22 +21,23 @@
      free of cream casts. Accent hues belong to actions and semantic states. */
   --gyro-user-main: #ffffff;
   --gyro-user-secondary: #ffffff;
-  --gyro-app: #1e1e1d;
-  --gyro-sidebar: #212120;
-  --gyro-sidebar-soft: #333332;
+  --gyro-app: #121213;
+  --gyro-sidebar: #0c0c0d;
+  --gyro-sidebar-soft: #242427;
   --gyro-pane: var(--gyro-app);
-  --gyro-surface: #2a2a29;
-  --gyro-surface-raised: #2e2e2d;
-  --gyro-surface-soft: #2c2c2b;
+  --gyro-surface: #19191b;
+  --gyro-surface-raised: #222226;
+  --gyro-surface-soft: #1f1f22;
   /* Lines are translucent ink, not grey paint: one hairline reads the same
      on the canvas, a card, or the frosted sidebar, so tonal steps can stay
      small without seams turning into stripes. */
-  --gyro-border: color-mix(in srgb, white 9%, transparent);
-  --gyro-border-soft: color-mix(in srgb, white 5.5%, transparent);
-  --gyro-border-strong: color-mix(in srgb, white 30%, transparent);
-  --gyro-text: #f6f6f7;
-  --gyro-muted: #c6c6ca;
-  --gyro-faint: #aaaaaf;
+  --gyro-border: color-mix(in srgb, white 17%, transparent);
+  --gyro-border-soft: color-mix(in srgb, white 10%, transparent);
+  --gyro-border-strong: color-mix(in srgb, white 36%, transparent);
+  --gyro-control-edge: #a1a1aa;
+  --gyro-text: #f7f7f8;
+  --gyro-muted: #cacad0;
+  --gyro-faint: #ababb4;
   --gyro-accent: color-mix(in srgb, var(--gyro-user-main) 86%, white 14%);
   --gyro-accent-strong: color-mix(
     in srgb,
@@ -66,35 +67,46 @@
   --gyro-effort-max: #bc83ff;
   --gyro-danger: #ff8995;
   --gyro-success: #5ed8a4;
-  --gyro-sidebar-text: #e2e2e4;
-  --gyro-hover-text: #fafafa;
+  --gyro-sidebar-text: #ededf0;
+  --gyro-hover-text: #ffffff;
   --gyro-topbar: var(--gyro-app);
   --gyro-topbar-border: var(--gyro-border-soft);
   --gyro-brand-text: #111210;
-  --gyro-primary-bg: #fafafa;
-  --gyro-primary-text: #111113;
-  --gyro-primary-hover: #e4e4e7;
+  --gyro-primary-bg: #f7f7f8;
+  --gyro-primary-text: #0b0b0c;
+  --gyro-primary-hover: #e5e5ea;
   --gyro-user-bubble: var(--gyro-surface-soft);
   --gyro-user-bubble-text: var(--gyro-text);
-  --gyro-code-bg: #0f0f10;
-  --gyro-code-text: #e6e6e8;
+  --gyro-code-bg: #09090a;
+  --gyro-code-text: #ededf0;
   --gyro-segment-bg: var(--gyro-sidebar);
-  --gyro-segment-active: #2a2a2d;
+  --gyro-segment-active: var(--gyro-control-hover);
   --gyro-segment-active-text: var(--gyro-text);
-  /* An off switch keeps a quiet track and a muted thumb on graphite; light
-     mode restates both as a pale track with a white thumb. */
-  --gyro-switch-off-track: var(--gyro-premium-control);
-  --gyro-switch-off-thumb: var(--gyro-muted);
-  --gyro-switch-off-rim: var(--gyro-border-strong);
+  /* Switches use the neutral ink pair, not the accent. The accent is the one
+     primary action; a column of accent pills reads as a stack of buttons.
+     The thumb stays the contrasting ink so off and on both separate. */
+  --gyro-switch-w: calc(2.625rem * var(--gyro-ui-scale, 1));
+  --gyro-switch-h: calc(1.5rem * var(--gyro-ui-scale, 1));
+  --gyro-switch-inset: calc(
+    var(--gyro-space-compact) * 0.5 * var(--gyro-ui-scale, 1)
+  );
+  --gyro-switch-off-track: color-mix(
+    in srgb,
+    var(--gyro-text) 20%,
+    var(--gyro-surface-under)
+  );
+  --gyro-switch-off-thumb: var(--gyro-ink-bg);
+  --gyro-switch-on-track: var(--gyro-ink-bg);
+  --gyro-switch-on-thumb: var(--gyro-ink-text);
   /* The System preference thumbnail must show both palettes at once. */
-  --gyro-theme-preview-dark-canvas: #141414;
-  --gyro-theme-preview-dark-content: #383838;
-  --gyro-theme-preview-light-canvas: #f7f7f7;
-  --gyro-theme-preview-light-content: #e5e5e5;
+  --gyro-theme-preview-dark-canvas: #121213;
+  --gyro-theme-preview-dark-content: #26262a;
+  --gyro-theme-preview-light-canvas: #f9f8f7;
+  --gyro-theme-preview-light-content: #e6e5e3;
   --gyro-sidebar-mode-track: var(--gyro-sidebar);
   --gyro-sidebar-mode-active: var(--gyro-control-hover);
-  --gyro-shadow: rgba(0, 0, 0, 0.34);
-  --gyro-heavy-shadow: rgba(0, 0, 0, 0.5);
+  --gyro-shadow: rgba(0, 0, 0, 0.5);
+  --gyro-heavy-shadow: rgba(0, 0, 0, 0.7);
   --gyro-focus-ring: var(--gyro-accent);
   --gyro-accent-soft: color-mix(in srgb, var(--gyro-accent) 12%, transparent);
   --gyro-secondary-soft: color-mix(
@@ -102,6 +114,7 @@
     var(--gyro-secondary-accent) 12%,
     transparent
   );
+  --gyro-success-soft: color-mix(in srgb, var(--gyro-success) 12%, transparent);
   --gyro-warn-soft: color-mix(in srgb, var(--gyro-warn) 12%, transparent);
   --gyro-danger-soft: color-mix(in srgb, var(--gyro-danger) 12%, transparent);
   --gyro-blue: #60b0ff;
@@ -109,30 +122,70 @@
   --gyro-blue-soft: color-mix(in srgb, var(--gyro-blue) 12%, transparent);
   --gyro-canvas-subtle: var(--gyro-app);
   --gyro-window: var(--gyro-app);
-  --gyro-workbench-line: rgba(255, 255, 255, 0.06);
+  --gyro-workbench-line: rgba(255, 255, 255, 0.1);
   --gyro-control-bg: var(--gyro-surface-soft);
-  --gyro-control-hover: #2a2a2d;
-  --gyro-premium-app: var(--gyro-app);
+  --gyro-control-hover: #2c2c31;
+  /* Design-system token set (docs/design/system.md). Values equal what Gyro
+     rendered before Phase 1; the Phase 5 theme engine derives them from the
+     seed instead, without renaming any of them. */
+  --gyro-text-primary: var(--gyro-text);
+  --gyro-text-secondary: var(--gyro-muted);
+  --gyro-text-tertiary: var(--gyro-faint);
+  --gyro-text-quaternary: color-mix(in srgb, var(--gyro-faint) 74%, transparent);
+  --gyro-icon-primary: var(--gyro-text-primary);
+  --gyro-icon-secondary: var(--gyro-text-secondary);
+  --gyro-icon-tertiary: var(--gyro-text-tertiary);
+  --gyro-icon-quaternary: var(--gyro-text-quaternary);
+  --gyro-surface-under: var(--gyro-app);
+  --gyro-panel: var(--gyro-surface);
+  --gyro-elevated: var(--gyro-surface-raised);
+  --gyro-control: var(--gyro-surface-soft);
+  --gyro-control-active: color-mix(in srgb, white 12%, var(--gyro-control));
+  --gyro-user-message: var(--gyro-user-bubble);
+  --gyro-diff-added: var(--gyro-success);
+  --gyro-diff-removed: var(--gyro-danger);
+  --gyro-row-hover: color-mix(in srgb, var(--gyro-text-primary) 8%, transparent);
+  --gyro-row-selected: color-mix(in srgb, var(--gyro-text-primary) 15%, transparent);
+  --gyro-border-light: var(--gyro-border-soft);
+  --gyro-border-heavy: color-mix(in srgb, white 25%, transparent);
+  --gyro-border-focus: var(--gyro-focus-ring);
+  --gyro-hairline: 0.5px;
+  /* Shadow colours. Geometry lives in the four elevation tokens below; the
+     colours stay separate until Phase 4 retires per-rule geometry. */
+  --gyro-shadow-strong: rgba(0, 0, 0, 0.64);
+  --gyro-shadow-soft: rgba(0, 0, 0, 0.44);
+  --gyro-shadow-lift: rgba(0, 0, 0, 0.5);
+  --gyro-inset-highlight: rgba(255, 255, 255, 0.075);
+  /* Elevation: exactly four. Controls are flat and use none of them.
+     Popover spread is negative: WebKit paints a zero-spread shadow as a
+     sharp rectangle past a rounded corner. */
+  --gyro-shadow-composer: 0 4px 18px -6px var(--gyro-shadow-lift);
+  --gyro-shadow-popover: 0 12px 28px -8px var(--gyro-shadow-soft);
+  --gyro-shadow-toast: 0 8px 24px var(--gyro-shadow-soft);
+  --gyro-shadow-dialog: 0 16px 48px var(--gyro-shadow-strong);
+  /* Deprecated: --gyro-premium-* aliases remain only for stylesheets not yet
+     migrated. New rules use the tokens above. */
+  --gyro-premium-app: var(--gyro-surface-under);
   --gyro-premium-sidebar: var(--gyro-sidebar);
-  --gyro-premium-panel: var(--gyro-surface);
-  --gyro-premium-panel-strong: var(--gyro-surface-raised);
-  --gyro-premium-control: var(--gyro-surface-soft);
+  --gyro-premium-panel: var(--gyro-panel);
+  --gyro-premium-panel-strong: var(--gyro-elevated);
+  --gyro-premium-control: var(--gyro-control);
   --gyro-premium-control-hover: var(--gyro-control-hover);
   --gyro-premium-line: var(--gyro-border);
-  --gyro-premium-line-soft: var(--gyro-border-soft);
-  --gyro-premium-text: var(--gyro-text);
-  --gyro-premium-muted: var(--gyro-muted);
-  --gyro-premium-faint: var(--gyro-faint);
+  --gyro-premium-line-soft: var(--gyro-border-light);
+  --gyro-premium-text: var(--gyro-text-primary);
+  --gyro-premium-muted: var(--gyro-text-secondary);
+  --gyro-premium-faint: var(--gyro-text-tertiary);
   --gyro-premium-accent: var(--gyro-accent);
-  --gyro-premium-shadow: rgba(0, 0, 0, 0.4);
-  --gyro-premium-shadow-soft: rgba(0, 0, 0, 0.24);
-  --gyro-premium-shadow-lift: rgba(0, 0, 0, 0.3);
-  --gyro-premium-hairline: rgba(255, 255, 255, 0.09);
-  --gyro-premium-hairline-soft: rgba(255, 255, 255, 0.055);
-  --gyro-premium-hairline-strong: rgba(255, 255, 255, 0.15);
-  --gyro-premium-inset-highlight: rgba(255, 255, 255, 0.05);
-  --gyro-premium-focus: var(--gyro-focus-ring);
-  --gyro-scrim: rgba(6, 7, 9, 0.62);
+  --gyro-premium-shadow: var(--gyro-shadow-strong);
+  --gyro-premium-shadow-soft: var(--gyro-shadow-soft);
+  --gyro-premium-shadow-lift: var(--gyro-shadow-lift);
+  --gyro-premium-hairline: rgba(255, 255, 255, 0.14);
+  --gyro-premium-hairline-soft: rgba(255, 255, 255, 0.085);
+  --gyro-premium-hairline-strong: rgba(255, 255, 255, 0.22);
+  --gyro-premium-inset-highlight: var(--gyro-inset-highlight);
+  --gyro-premium-focus: var(--gyro-border-focus);
+  --gyro-scrim: rgba(2, 3, 5, 0.74);
   /* Supporting UI uses restrained corners: crisp controls, lightly rounded
      cards and menus. The composer and workspace seams keep their softer
      geometry so the main surfaces remain distinct from utility chrome. */
@@ -146,16 +199,19 @@
   --gyro-seam-radius: 16px;
   /* Motion ladder. Fast is a state flip, motion is a control settling, slow is
      a surface arriving. Everything shares one ease. */
-  --gyro-premium-motion-fast: calc(80ms * var(--gyro-motion-factor, 1));
-  --gyro-premium-motion: calc(130ms * var(--gyro-motion-factor, 1));
-  --gyro-premium-motion-slow: calc(180ms * var(--gyro-motion-factor, 1));
-  --gyro-premium-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --gyro-motion-fast: calc(80ms * var(--gyro-motion-factor, 1));
+  --gyro-motion: calc(130ms * var(--gyro-motion-factor, 1));
+  --gyro-motion-slow: calc(180ms * var(--gyro-motion-factor, 1));
+  --gyro-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --gyro-premium-motion-fast: var(--gyro-motion-fast);
+  --gyro-premium-motion: var(--gyro-motion);
+  --gyro-premium-motion-slow: var(--gyro-motion-slow);
+  --gyro-premium-ease: var(--gyro-ease);
   /* Geist and Geist Mono are the usegyro.io typefaces, bundled in
      assets/fonts so the app and the site read as one product. */
   --gyro-font-sans:
     "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --gyro-font-display:
-    "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --gyro-font-display: var(--gyro-font-sans);
   --gyro-font-mono:
     "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
   --gyro-mono: var(--gyro-font-mono);
@@ -172,6 +228,25 @@
   --gyro-font-lead: calc(16px * var(--gyro-ui-scale, 1));
   --gyro-font-heading: calc(22px * var(--gyro-ui-scale, 1));
   --gyro-font-display-size: calc(22px * var(--gyro-ui-scale, 1));
+  /* Type roles sit on the ladder above. UI text: ui 14, lg 15, sm 13, xs 12,
+     2xs 11, timestamp 10. Chat text keeps its own reading size from chat.css. */
+  --gyro-text-ui: var(--gyro-font-body);
+  --gyro-text-ui-lg: calc(15px * var(--gyro-ui-scale, 1));
+  --gyro-text-ui-sm: var(--gyro-font-support);
+  --gyro-text-ui-xs: var(--gyro-font-micro);
+  --gyro-text-ui-2xs: var(--gyro-font-caption);
+  --gyro-text-timestamp: var(--gyro-font-tiny);
+  --gyro-text-chat: var(--gyro-chat-text-size);
+  --gyro-text-chat-sm: var(--gyro-chat-small-size);
+  --gyro-text-chat-code: calc(var(--gyro-chat-text-size) * 0.95);
+  --gyro-text-chat-display: calc(var(--gyro-chat-text-size) * 1.6);
+  --gyro-weight-regular: 400;
+  --gyro-weight-medium: 500;
+  --gyro-weight-semibold: 600;
+  --gyro-weight-bold: 700;
+  --gyro-tracking-tight: -0.02em;
+  --gyro-tracking-normal: 0;
+  --gyro-tracking-caps: 0.04em;
   /* The composer and everything docked above it share one width. On the start
      screen that is the hero measure; inside a thread the dock narrows it to the
      transcript column so the composer sits on the same edges as the turns
@@ -185,14 +260,37 @@
   --gyro-provider-xai: #f6f2ea;
   --gyro-provider-gemini: #76aaff;
   --gyro-provider-cursor: #f2efe9;
-  --gyro-provider-opencode: #ffffff;
-  --gyro-provider-opencode-block: #4b4646;
-  --gyro-provider-deepseek: #5b95ff;
+  --gyro-provider-opencode: #eee;
+  --gyro-provider-opencode-block: #4b4b4b;
+  --gyro-provider-deepseek: #4d6bfe;
   --gyro-provider-mistral: #ff924c;
   /* OpenRouter's own assets carry a hue: the lime glyph is the one drawn for
      dark surfaces, so the token keeps the brand ink instead of a flipped
      monochrome. */
   --gyro-provider-openrouter: #c8ff00;
+  --gyro-provider-openai-tile: #213831;
+  --gyro-provider-anthropic-tile: #352722;
+  --gyro-provider-kimi-tile: #1e2d44;
+  --gyro-provider-xai-tile: #2d243b;
+  --gyro-provider-ollama-tile: #393025;
+  --gyro-provider-antigravity-tile: #1e1e21;
+  --gyro-provider-gemini-tile: #262c3b;
+  --gyro-provider-cursor-tile: #29313c;
+  --gyro-provider-opencode-tile: #242424;
+  --gyro-provider-deepseek-tile: #232d43;
+  --gyro-provider-mistral-tile: #362720;
+  --gyro-provider-openrouter-tile: #303724;
+  --gyro-provider-custom-tile: #29314a;
+  --gyro-brand-mark-ink: var(--gyro-text);
+  --gyro-provider-monogram-face: #344377;
+  --gyro-provider-monogram-ink: #f0f3ff;
+  --gyro-card-visa-tile: #26366c;
+  --gyro-card-visa-ink: #fff;
+  --gyro-card-amex-tile: #1e3654;
+  --gyro-card-amex-ink: #fff;
+  --gyro-card-mastercard-tile: #3d2c26;
+  --gyro-subagent-mark-tile: #263046;
+  --gyro-claude-mark-ink: #d97757;
   --gyro-hero-heading: var(--gyro-text);
   --gyro-hero-brand: var(--gyro-faint);
   --gyro-hero-composer: var(--gyro-surface);
@@ -201,12 +299,12 @@
   --gyro-hero-text: var(--gyro-text);
   --gyro-hero-muted: var(--gyro-muted);
   --gyro-hero-placeholder: var(--gyro-faint);
-  --gyro-hero-hover: rgba(255, 255, 255, 0.06);
+  --gyro-hero-hover: rgba(255, 255, 255, 0.08);
   --gyro-hero-hover-text: var(--gyro-hover-text);
   --gyro-hero-send: #606f7c;
   --gyro-hero-send-hover: #6b7a86;
   --gyro-hero-send-text: #ffffff;
-  --gyro-hero-focus-border: rgba(255, 255, 255, 0.2);
+  --gyro-hero-focus-border: rgba(255, 255, 255, 0.28);
   --gyro-hero-shadow:
     0 1px 2px rgba(4, 2, 10, 0.24), 0 24px 56px -28px rgba(4, 2, 10, 0.7);
   --gyro-hero-shadow-focus:
@@ -241,6 +339,14 @@
   --gyro-press-opacity: 0.94;
   /* Blocking decisions sit above menus and content-viewer overlays. */
   --gyro-layer-dialog: 11000;
+  /* Z-scale. Content stacks inside base; sticky chrome, then popovers, then
+     blocking dialogs, toasts and the first-run tour. Tooltips stay on top. */
+  --gyro-z-base: 1;
+  --gyro-z-sticky: 20;
+  --gyro-z-popover: 140;
+  --gyro-z-dialog: var(--gyro-layer-dialog);
+  --gyro-z-toast: 11500;
+  --gyro-z-tour: 12000;
   /* Tooltips retain their existing position above dialogs and the tour. */
   --gyro-layer-tooltip: 2147483000;
   /* Slash commands clear the composer picker (122), below the overlay (124). */
@@ -250,16 +356,18 @@
   --gyro-control-compact: 24px;
   --gyro-control-standard: 28px;
   --gyro-control-comfortable: 32px;
-  --gyro-icon-compact: 13px;
-  --gyro-icon-standard: 15px;
+  --gyro-icon-compact: 14px;
+  --gyro-icon-standard: 16px;
+  --gyro-icon-control: 18px;
+  --gyro-icon-navigation: 20px;
   --gyro-status-active: var(--gyro-accent);
   --gyro-status-running: var(--gyro-blue);
   --gyro-status-waiting: var(--gyro-attention);
   --gyro-status-success: var(--gyro-success);
   --gyro-status-warning: var(--gyro-warn);
   --gyro-status-failed: var(--gyro-danger);
-  --gyro-status-cancelled: #8b95a3;
-  --gyro-status-disabled: #646d79;
+  --gyro-status-cancelled: #9aa4b2;
+  --gyro-status-disabled: #7d8694;
   --gyro-status-experimental: var(--gyro-secondary-accent);
   /* Language tones, shared by the Explorer and Source Control so one file
      type reads the same colour everywhere it appears. */
@@ -560,9 +668,10 @@
   --gyro-surface: #ffffff;
   --gyro-surface-raised: #ffffff;
   --gyro-surface-soft: #eeedeb;
-  --gyro-border: rgb(19 19 22 / 11%);
-  --gyro-border-soft: rgb(19 19 22 / 7%);
+  --gyro-border: rgb(19 19 22 / 14%);
+  --gyro-border-soft: rgb(19 19 22 / 8%);
   --gyro-border-strong: rgb(19 19 22 / 40%);
+  --gyro-control-edge: #73737b;
   --gyro-text: #0e0e11;
   --gyro-muted: #3d3d44;
   /* Lighter than muted so meta text keeps a step of hierarchy, while staying
@@ -624,9 +733,6 @@
   --gyro-segment-bg: #e8e8ea;
   --gyro-segment-active: var(--gyro-surface);
   --gyro-segment-active-text: var(--gyro-text);
-  --gyro-switch-off-track: #e4e4e7;
-  --gyro-switch-off-thumb: #ffffff;
-  --gyro-switch-off-rim: #d4d4d8;
   --gyro-shadow: rgba(19, 19, 22, 0.08);
   --gyro-heavy-shadow: rgba(19, 19, 22, 0.18);
   --gyro-focus-ring: var(--gyro-accent);
@@ -636,6 +742,7 @@
     var(--gyro-secondary-accent) 12%,
     transparent
   );
+  --gyro-success-soft: color-mix(in srgb, var(--gyro-success) 12%, transparent);
   --gyro-warn-soft: color-mix(in srgb, var(--gyro-warn) 12%, transparent);
   --gyro-danger-soft: color-mix(in srgb, var(--gyro-danger) 12%, transparent);
   --gyro-blue: #0d5fc9;
@@ -678,26 +785,15 @@
   --gyro-workbench-line: rgba(32, 32, 32, 0.08);
   --gyro-control-bg: var(--gyro-surface-soft);
   --gyro-control-hover: #e7e7e7;
-  --gyro-premium-app: var(--gyro-app);
-  --gyro-premium-sidebar: var(--gyro-sidebar);
-  --gyro-premium-panel: var(--gyro-surface);
-  --gyro-premium-panel-strong: var(--gyro-surface-raised);
-  --gyro-premium-control: var(--gyro-surface-soft);
-  --gyro-premium-control-hover: var(--gyro-control-hover);
-  --gyro-premium-line: var(--gyro-border);
-  --gyro-premium-line-soft: var(--gyro-border-soft);
-  --gyro-premium-text: var(--gyro-text);
-  --gyro-premium-muted: var(--gyro-muted);
-  --gyro-premium-faint: var(--gyro-faint);
-  --gyro-premium-accent: var(--gyro-accent);
-  --gyro-premium-shadow: rgba(24, 24, 24, 0.12);
-  --gyro-premium-shadow-soft: rgba(24, 24, 24, 0.05);
-  --gyro-premium-shadow-lift: rgba(24, 24, 24, 0.08);
+  --gyro-control-active: color-mix(in srgb, black 8%, var(--gyro-control));
+  --gyro-border-heavy: rgb(19 19 22 / 21%);
+  --gyro-shadow-strong: rgba(24, 24, 24, 0.12);
+  --gyro-shadow-soft: rgba(24, 24, 24, 0.05);
+  --gyro-shadow-lift: rgba(24, 24, 24, 0.08);
+  --gyro-inset-highlight: rgba(255, 255, 255, 0.8);
   --gyro-premium-hairline: rgba(32, 32, 32, 0.1);
   --gyro-premium-hairline-soft: rgba(32, 32, 32, 0.06);
   --gyro-premium-hairline-strong: rgba(32, 32, 32, 0.15);
-  --gyro-premium-inset-highlight: rgba(255, 255, 255, 0.8);
-  --gyro-premium-focus: var(--gyro-focus-ring);
   --gyro-scrim: rgba(20, 20, 24, 0.3);
   --gyro-provider-openai: #087e60;
   --gyro-provider-openai-logo: #000;
@@ -708,15 +804,36 @@
   --gyro-provider-xai: #1c2027;
   --gyro-provider-gemini: #1e5ed8;
   --gyro-provider-cursor: #1c2027;
-  --gyro-theme-preview-dark-canvas: #141414;
-  --gyro-theme-preview-dark-content: #383838;
+  --gyro-theme-preview-dark-canvas: #121213;
+  --gyro-theme-preview-dark-content: #26262a;
   --gyro-theme-preview-light-canvas: #f7f7f7;
   --gyro-theme-preview-light-content: #e5e5e5;
-  --gyro-provider-opencode: #211e1e;
-  --gyro-provider-opencode-block: #cfcecd;
-  --gyro-provider-deepseek: #205fda;
+  --gyro-provider-opencode: #1f1f1f;
+  --gyro-provider-opencode-block: #d2d2d2;
   --gyro-provider-mistral: #c74a0a;
   --gyro-provider-openrouter: #7624f4;
+  --gyro-provider-openai-tile: #e5f4ed;
+  --gyro-provider-anthropic-tile: #fffaf7;
+  --gyro-provider-kimi-tile: #e8f1fe;
+  --gyro-provider-xai-tile: #f0eaf6;
+  --gyro-provider-ollama-tile: #f3eadc;
+  --gyro-provider-antigravity-tile: #fff;
+  --gyro-provider-gemini-tile: #fff;
+  --gyro-provider-cursor-tile: #e7edf4;
+  --gyro-provider-opencode-tile: #f3f3f3;
+  --gyro-provider-deepseek-tile: #f3f5ff;
+  --gyro-provider-mistral-tile: #fff3e3;
+  --gyro-provider-openrouter-tile: #f0eafb;
+  --gyro-provider-custom-tile: #edf1ff;
+  --gyro-brand-mark-ink: var(--gyro-text);
+  --gyro-provider-monogram-face: #dce4ff;
+  --gyro-provider-monogram-ink: #243567;
+  --gyro-card-visa-tile: #edf1ff;
+  --gyro-card-visa-ink: #1434cb;
+  --gyro-card-amex-tile: #e9f4ff;
+  --gyro-card-amex-ink: #006fcf;
+  --gyro-card-mastercard-tile: #fff4e9;
+  --gyro-subagent-mark-tile: #ecf0fc;
   --gyro-hero-heading: var(--gyro-text);
   --gyro-hero-brand: var(--gyro-faint);
   --gyro-hero-composer: var(--gyro-surface);
@@ -763,7 +880,7 @@ textarea {
   font: inherit;
 }
 
-button {
+:where(button) {
   color: inherit;
 }
 
@@ -843,4 +960,16 @@ button {
   height: 20px;
   object-fit: contain;
   width: 20px;
+}
+
+
+/* The SVG attributes also supply these sizes in standalone previews.
+   Component-specific slots can override this zero-specificity default. */
+:where(svg[data-gyro-icon-step="14"]) { --gyro-glyph-size: var(--gyro-icon-compact); }
+:where(svg[data-gyro-icon-step="16"]) { --gyro-glyph-size: var(--gyro-icon-standard); }
+:where(svg[data-gyro-icon-step="18"]) { --gyro-glyph-size: var(--gyro-icon-control); }
+:where(svg[data-gyro-icon-step="20"]) { --gyro-glyph-size: var(--gyro-icon-navigation); }
+:where(svg[data-gyro-icon-step]) {
+  width: calc(var(--gyro-glyph-size) * var(--gyro-ui-scale, 1));
+  height: calc(var(--gyro-glyph-size) * var(--gyro-ui-scale, 1));
 }

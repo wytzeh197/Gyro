@@ -149,7 +149,10 @@ fn claim_child_run_control(
     if flags.len() >= MAX_CONCURRENT_PROVIDER_RUNS {
         anyhow::bail!("Gyro can run at most {MAX_CONCURRENT_PROVIDER_RUNS} provider turns at once");
     }
-    let control = Arc::new(ProviderRunControl::default());
+    let control = Arc::new(ProviderRunControl {
+        parent_access: parent.live_full_access.get().cloned(),
+        ..ProviderRunControl::default()
+    });
     flags.insert(session_id.to_string(), Arc::clone(&control));
     Ok(control)
 }
@@ -176,7 +179,10 @@ fn renew_child_run_control(
         current.cancellation.cancel();
         anyhow::bail!("the chat or sub-agent was already stopped");
     }
-    let next = Arc::new(ProviderRunControl::default());
+    let next = Arc::new(ProviderRunControl {
+        parent_access: parent.live_full_access.get().cloned(),
+        ..ProviderRunControl::default()
+    });
     flags.insert(session_id.into(), Arc::clone(&next));
     Ok(next)
 }
@@ -422,10 +428,14 @@ fn research_prompt(question: &str) -> String {
 fn normalize_question(value: &str) -> anyhow::Result<String> {
     let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
-        anyhow::bail!("capability argument `question` is required");
+        anyhow::bail!(
+            "capability argument `question` is required. Nothing was started. Pass a non-empty question."
+        );
     }
     if collapsed.chars().count() > MAX_QUESTION_CHARS {
-        anyhow::bail!("a research question is limited to {MAX_QUESTION_CHARS} characters");
+        anyhow::bail!(
+            "a research question is limited to {MAX_QUESTION_CHARS} characters. Nothing was started. Shorten the question and retry."
+        );
     }
     Ok(collapsed)
 }
@@ -465,6 +475,14 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_research_question_starts_nothing() {
+        let error = normalize_question("   ").unwrap_err().to_string();
+        assert!(error.contains("Nothing was started"), "{error}");
+        assert!(error.contains("question"), "{error}");
+        assert!(normalize_question("where is the parser").is_ok());
+    }
 
     #[test]
     fn child_continuations_keep_the_original_runtime_deadline() {

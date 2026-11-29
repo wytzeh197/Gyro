@@ -16,7 +16,9 @@ use gyro_core::{
         pack_review_input, parse_review_result, read_snapshot, write_review_output, CodeReviewRun,
         ReviewStatus,
     },
-    provider_runtime::{advisory::supports_code_review, api_config::provider_adapter_with_kind},
+    provider_runtime::{
+        advisory::supports_code_review_provider, api_config::provider_adapter_with_kind,
+    },
     CreateSessionContext, GyroConfig, SessionEventKind, SessionOrigin, SessionStore,
 };
 use serde_json::json;
@@ -47,7 +49,7 @@ pub(crate) fn validate_reviewer(
         .ok_or_else(|| anyhow::anyhow!("Enable the selected reviewer in Providers"))?;
     let kind = provider_adapter_with_kind(provider_id, provider.kind.as_deref()).kind;
     ensure!(
-        supports_code_review(kind),
+        supports_code_review_provider(provider_id, kind),
         "No-tool review is unavailable for this adapter in this build; choose a supported reviewer"
     );
     ensure!(
@@ -86,6 +88,7 @@ pub(crate) fn ensure_session(
             provider_label: Some(run.provider_id.clone()),
             model_id: Some(run.model_id.clone()),
             model_label: Some(run.model_id.clone()),
+            reasoning_effort: run.reasoning_effort.clone(),
             branch: source.branch,
             ..Default::default()
         },
@@ -230,7 +233,7 @@ pub(crate) fn execute_reserved(
     let mut output_capture =
         super::output::OutputCapture::begin(store.paths(), id, session_id.to_string())?;
     let mut request: ProviderChatRequest = serde_json::from_value(
-        json!({"sessionId":session_id,"turnId":turn,"providerId":run.provider_id,"modelId":run.model_id,"message":input,"workspacePath":root,"mode":"council","requireCommandApproval":true,"requireFileEditApproval":true,"fullAccess":false}),
+        json!({"sessionId":session_id,"turnId":turn,"providerId":run.provider_id,"modelId":run.model_id,"reasoningEffort":run.reasoning_effort,"fastMode":run.fast_mode,"message":input,"workspacePath":root,"mode":"council","requireCommandApproval":true,"requireFileEditApproval":true,"fullAccess":false}),
     )?;
     request.internal_purpose = Some(InternalRequestPurpose::CodeReview);
     request.mode = ChatMode::Council;

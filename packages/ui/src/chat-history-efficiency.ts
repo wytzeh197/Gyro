@@ -55,6 +55,7 @@ function sameTurn<T extends HistoryTurn>(a: T, b: T) {
 export function createTranscriptTurnCache<T extends HistoryTurn>() {
   let previous = new Map<string, { source: T; prepared: T }>();
   return {
+    clear() { previous.clear(); },
     reconcile(turns: T[], prepare: (turn: T) => T) {
       const next = new Map<string, { source: T; prepared: T }>();
       const result = turns.map((source) => {

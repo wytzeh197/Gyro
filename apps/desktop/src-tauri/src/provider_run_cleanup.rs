@@ -28,7 +28,15 @@ pub(super) struct ProviderRunReservation {
 
 impl ProviderRunReservation {
     pub(super) fn reserve(app: &tauri::AppHandle, session_id: &str) -> Result<Self, String> {
-        let control = Arc::new(ProviderRunControl::default());
+        let mut control = ProviderRunControl::default();
+        // A parked CLI's capability helper still speaks the nonce it was
+        // started with. Reuse it so follow-up tool calls belong to this run.
+        if let Some(nonce) = gyro_core::warm_acp_capability_nonce(session_id)
+            .or_else(|| gyro_core::warm_codex_capability_nonce(session_id))
+        {
+            control.approval_nonce = nonce;
+        }
+        let control = Arc::new(control);
         let manager = app.state::<ProviderCancellationManager>();
         let mut flags = manager
             .flags
@@ -48,6 +56,18 @@ impl ProviderRunReservation {
             session_id: session_id.into(),
             control,
         })
+    }
+
+    pub(super) fn from_inserted(
+        app: tauri::AppHandle,
+        session_id: String,
+        control: Arc<ProviderRunControl>,
+    ) -> Self {
+        Self {
+            app,
+            session_id,
+            control,
+        }
     }
 }
 
@@ -187,9 +207,7 @@ impl Drop for ProviderTurnFinalizer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::{
-        events::provider_turn_has_unfinished_attempt, session_lifecycle::ProviderSessionLease,
-    };
+    use crate::providers::session_lifecycle::ProviderSessionLease;
     use gyro_core::{GyroPaths, SessionEventKind};
     use std::time::Duration;
 
@@ -279,7 +297,12 @@ mod tests {
         let (_temp, store, request, session, run) = setup();
         store.append_event_with_turn_id(session, SessionEventKind::SystemEvent, "Waiting for provider",
             serde_json::json!({"kind":"provider-status", "status":"waiting", "nativeRetry":true}), Some(run)).unwrap();
-        assert!(provider_turn_has_unfinished_attempt(&store, session, run).unwrap());
+        assert!(
+            store
+                .provider_turn_status_for_dispatch(session, run)
+                .unwrap()
+                .1
+        );
         {
             let _finalizer = ProviderTurnFinalizer::new(
                 &store,
@@ -347,7 +370,12 @@ mod tests {
                     .as_deref(),
                 Some("failed")
             );
-            assert!(!provider_turn_has_unfinished_attempt(&store, session, run).unwrap());
+            assert!(
+                !store
+                    .provider_turn_status_for_dispatch(session, run)
+                    .unwrap()
+                    .1
+            );
             drop(lease);
             let _next_run = ProviderSessionLease::for_run(&store, session).unwrap();
         }

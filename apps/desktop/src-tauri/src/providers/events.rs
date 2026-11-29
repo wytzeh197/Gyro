@@ -198,41 +198,6 @@ pub(crate) fn append_provider_status_event(
     )
 }
 
-pub(crate) fn provider_turn_has_unfinished_attempt(
-    store: &SessionStore,
-    session_id: Uuid,
-    turn_id: Uuid,
-) -> anyhow::Result<bool> {
-    // Prefer the durable turn-status index so a long session cannot hide a
-    // still-running attempt behind the recent-event read window.
-    if let Some(status) = store.latest_provider_status_for_turn(session_id, turn_id)? {
-        return Ok(matches!(status.as_str(), "running" | "waiting" | "queued"));
-    }
-    let last_status = store
-        .read_recent_events(session_id, MAX_DESKTOP_SESSION_EVENTS_READ)?
-        .into_iter()
-        .filter(|event| {
-            event.turn_id == Some(turn_id)
-                && event
-                    .payload
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("provider-status")
-        })
-        .filter_map(|event| {
-            event
-                .payload
-                .get("status")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-        })
-        .next_back();
-    Ok(matches!(
-        last_status.as_deref(),
-        Some("running" | "waiting" | "queued")
-    ))
-}
-
 pub(crate) fn provider_activity_event_entry(
     request: &ProviderChatRequest,
     turn_id: Uuid,
@@ -458,10 +423,10 @@ pub(crate) fn emit_provider_chat_frame(
         gyro_core::provider_observation::native_delta(text_delta.as_deref().unwrap_or_default());
     }
     let payload = ProviderChatStreamEvent {
-        session_id: request.session_id.clone(),
-        turn_id: request.turn_id.clone(),
-        provider_id: request.provider_id.clone(),
-        model_id: request.model_id.clone(),
+        session_id: &request.session_id,
+        turn_id: request.turn_id.as_deref(),
+        provider_id: &request.provider_id,
+        model_id: request.model_id.as_deref(),
         event_id: Uuid::new_v4().to_string(),
         sequence: next_provider_event_sequence(app, &request.session_id),
         timeline: timeline.unwrap_or_else(|| {
@@ -474,8 +439,8 @@ pub(crate) fn emit_provider_chat_frame(
         }),
         timeline_segments: None,
         activity_sequence: None,
-        phase: phase.into(),
-        status: status.map(|status| status.as_str().to_string()),
+        phase,
+        status: status.map(|status| status.as_str()),
         text_delta,
         activity_id: None,
         activity_kind: None,
@@ -487,7 +452,7 @@ pub(crate) fn emit_provider_chat_frame(
         activity_status: None,
         recovery_kind: error
             .as_deref()
-            .map(|error| provider_failure_recovery(error).0.to_string()),
+            .map(|error| provider_failure_recovery(error).0),
         message,
         error,
         quiet_seconds,
@@ -566,26 +531,26 @@ pub(crate) fn emit_provider_activity_event(
     let (timeline, timeline_segments) =
         provider_timeline::activity(app, &request.session_id, activity);
     let payload = ProviderChatStreamEvent {
-        session_id: request.session_id.clone(),
-        turn_id: request.turn_id.clone(),
-        provider_id: request.provider_id.clone(),
-        model_id: request.model_id.clone(),
+        session_id: &request.session_id,
+        turn_id: request.turn_id.as_deref(),
+        provider_id: &request.provider_id,
+        model_id: request.model_id.as_deref(),
         event_id: Uuid::new_v4().to_string(),
         sequence: next_provider_event_sequence(app, &request.session_id),
         timeline,
         timeline_segments,
         activity_sequence,
-        phase: "activity".into(),
-        status: Some(HarnessRunStatus::Running.as_str().to_string()),
+        phase: "activity",
+        status: Some(HarnessRunStatus::Running.as_str()),
         text_delta: None,
-        activity_id: Some(activity.id.clone()),
-        activity_kind: Some(activity.kind.clone()),
-        activity_label: Some(activity.label.clone()),
-        activity_detail: activity.detail.clone(),
-        activity_note: activity.note.clone(),
+        activity_id: Some(&activity.id),
+        activity_kind: Some(&activity.kind),
+        activity_label: Some(&activity.label),
+        activity_detail: activity.detail.as_deref(),
+        activity_note: activity.note.as_deref(),
         additions: activity.file_counts.map(|counts| counts.0),
         deletions: activity.file_counts.map(|counts| counts.1),
-        activity_status: Some(activity.status.clone()),
+        activity_status: Some(&activity.status),
         message: None,
         error: None,
         recovery_kind: None,

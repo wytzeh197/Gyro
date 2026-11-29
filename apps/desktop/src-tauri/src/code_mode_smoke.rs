@@ -72,6 +72,7 @@ fn run(app: &tauri::AppHandle, directory: &Path) -> anyhow::Result<Value> {
     )?;
     let session_id = session.id.to_string();
     let mut bound = BoundProviderCapabilityContext {
+        model_id: None,
         session_id: session_id.clone(),
         turn_id: Some(Uuid::new_v4().to_string()),
         provider_id: "openrouter".into(),
@@ -84,7 +85,8 @@ fn run(app: &tauri::AppHandle, directory: &Path) -> anyhow::Result<Value> {
             &store.get_project_capability_policy(&workspace.display().to_string())?,
             CapabilityRunMode::Normal,
         ),
-        workspace_context: WorkspaceContextSnapshot::empty(workspace.display().to_string()),
+        root_policies: Default::default(),
+        workspace_context: WorkspaceContextSnapshot::empty(workspace.display().to_string()).into(),
         workspace_check: gyro_core::check_workspace(&workspace),
     };
     let control = Arc::new(ProviderRunControl::default());

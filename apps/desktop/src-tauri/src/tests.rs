@@ -1,3 +1,6 @@
+#[path = "backend_performance_tests.rs"]
+mod backend_performance_tests;
+
 use crate::{
     app::{
         config::merge_renderer_config,
@@ -58,12 +61,10 @@ use crate::{
         },
     },
     capability_workspace_helpers::{
-        normalize_workspace_context_paths, workspace_context_metadata,
-        DEFAULT_WORKSPACE_RESULT_BYTES,
+        normalize_workspace_context_paths, DEFAULT_WORKSPACE_RESULT_BYTES,
     },
     context_compaction, delegated_agents,
     diagnostics::export::{terminal_command_path, user_home_directory},
-    efficiency,
     git::{
         branches::git_branch_catalog_impl,
         commands::{
@@ -96,11 +97,6 @@ use crate::{
         },
     },
     ipc::cli::{bind_cli_ipc_listener, provider_host_ipc_paths, write_bounded_json_line},
-    kimi_usage::{
-        fetch_kimi_provider_usage, kimi_sign_in_at, kimi_sign_in_renewal,
-        provider_usage_windows_from_kimi_usages, store_kimi_sign_in, KimiSignIn, KimiSignInRenewal,
-        KIMI_NO_PLAN_LIMITS,
-    },
     ollama_runner::{ollama_compatibility_catalog, validate_ollama_compatibility_call},
     provider_accounting,
     provider_activity::{
@@ -220,9 +216,8 @@ use crate::{
     },
     usage::{
         fetch::{
-            claude_oauth_access_token_at, fetch_anthropic_provider_usage,
-            get_provider_usage_blocking, provider_usage_windows_from_anthropic_usage,
-            provider_usage_windows_from_codex, provider_usage_windows_from_xai_billing,
+            get_provider_usage_blocking, provider_usage_windows_from_codex,
+            provider_usage_windows_from_xai_billing,
         },
         types::{CodexRateLimitSnapshot, CodexRateLimitWindow},
     },
@@ -280,6 +275,7 @@ fn bound_capability_context(request: &ProviderChatRequest) -> BoundProviderCapab
     let policy = ProjectCapabilityPolicy::defaults(workspace_key.clone());
     let workspace_context = WorkspaceContextSnapshot::empty(workspace_key.clone());
     BoundProviderCapabilityContext {
+        model_id: None,
         session_id: request.session_id.clone(),
         turn_id: request.turn_id.clone(),
         provider_id: request.provider_id.clone(),
@@ -288,7 +284,8 @@ fn bound_capability_context(request: &ProviderChatRequest) -> BoundProviderCapab
         workspace_identity_revision: 1,
         allow_delegation: delegated_agents::request_allows_delegation(request),
         policy: CapabilityPolicySnapshot::from_policy(&policy, CapabilityRunMode::Normal),
-        workspace_context,
+        root_policies: Default::default(),
+        workspace_context: workspace_context.into(),
         workspace_check: WorkspaceCheckReport::placeholder(workspace_key.clone()),
         workspace_key,
     }

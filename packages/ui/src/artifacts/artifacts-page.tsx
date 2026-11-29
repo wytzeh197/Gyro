@@ -1,0 +1,1166 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { askConfirmation } from "../confirm-dialog";
+import { askTextValue } from "../text-prompt";
+import {
+  Check,
+  CodeXml,
+  Copy,
+  Download,
+  Eye,
+  FileCode2,
+  FileText,
+  Globe2,
+  History,
+  Layers,
+  ListChecks,
+  MessageSquare,
+  Network,
+  Pencil,
+  Pin,
+  Plus,
+  RotateCcw,
+  Search,
+  Table2,
+  Terminal,
+  Trash2,
+  X,
+} from "../icons";
+import { ArtifactContentRenderer } from "./artifact-renderer";
+import type {
+  ArtifactCanvasFormat,
+  ArtifactRevision,
+  ArtifactsRuntime,
+  StoredArtifact,
+  StoredArtifactSummary,
+} from "./types";
+import "./artifacts.css";
+
+type ArtifactsFilterTab =
+  | "all"
+  | "html"
+  | "markdown"
+  | "code"
+  | "table"
+  | "diagram"
+  | "pinned"
+  | "trash";
+
+type SortMode = "updated" | "title";
+
+export type ArtifactsPageProps = {
+  runtime?: ArtifactsRuntime;
+  activeWorkspacePath?: string;
+  activeSessionId?: string;
+  sessions?: Array<{ id: string; title: string; workspacePath: string }>;
+  initialSelection?: { sessionId: string; artifactId: string };
+  onSelectionConsumed?: () => void;
+  onOpenSession?: (sessionId: string) => void;
+  onOpenExternalUrl?: (url: string) => void;
+};
+
+export function ArtifactsPage({
+  runtime,
+  activeWorkspacePath,
+  activeSessionId,
+  sessions = [],
+  initialSelection,
+  onSelectionConsumed,
+  onOpenSession,
+  onOpenExternalUrl,
+}: ArtifactsPageProps) {
+  const [scope, setScope] = useState<"workspace" | "all">(
+    activeWorkspacePath ? "workspace" : "all",
+  );
+  const [filterTab, setFilterTab] = useState<ArtifactsFilterTab>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortMode, setSortMode] = useState<SortMode>("updated");
+  const [items, setItems] = useState<StoredArtifactSummary[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [loading, setLoading] = useState(Boolean(runtime));
+  const [error, setError] = useState<string>();
+
+  const [selectedKey, setSelectedKey] = useState<{
+    sessionId: string;
+    artifactId: string;
+  }>();
+  const [detail, setDetail] = useState<StoredArtifact>();
+  const [revisions, setRevisions] = useState<ArtifactRevision[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  const [mode, setMode] = useState<"preview" | "code" | "edit">("preview");
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftContent, setDraftContent] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState<ArtifactRevision>();
+  const [statusNotice, setStatusNotice] = useState<string>();
+  const [undoDelete, setUndoDelete] = useState<{
+    sessionId: string;
+    artifactId: string;
+    title: string;
+  }>();
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createFormat, setCreateFormat] =
+    useState<ArtifactCanvasFormat>("markdown");
+  const [createLanguage, setCreateLanguage] = useState("");
+  const [createContent, setCreateContent] = useState("");
+  const [createSessionId, setCreateSessionId] = useState(
+    activeSessionId ?? sessions[0]?.id ?? "",
+  );
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (!createSessionId && (activeSessionId || sessions[0]?.id)) {
+      setCreateSessionId(activeSessionId ?? sessions[0]?.id ?? "");
+    }
+  }, [activeSessionId, createSessionId, sessions]);
+
+  useEffect(() => {
+    if (!initialSelection) return;
+    setSelectedKey(initialSelection);
+    setFilterTab("all");
+    onSelectionConsumed?.();
+  }, [initialSelection, onSelectionConsumed]);
+
+  const loadList = useCallback(async () => {
+    if (!runtime) {
+      setItems([]);
+      setTotalCount(0);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(undefined);
+    try {
+      const params: Parameters<ArtifactsRuntime["list"]>[0] = {
+        workspacePath:
+          scope === "workspace" && activeWorkspacePath
+            ? activeWorkspacePath
+            : undefined,
+        query: searchQuery.trim() || undefined,
+        pinnedOnly: filterTab === "pinned",
+        onlyDeleted: filterTab === "trash",
+        limit: 200,
+      };
+      if (filterTab === "html" || filterTab === "markdown" || filterTab === "code") {
+        params.kind = "canvas";
+        params.format = filterTab;
+      } else if (filterTab === "table" || filterTab === "diagram") {
+        params.kind = filterTab;
+      }
+      const page = await runtime.list(params);
+      setItems(page.items);
+      setTotalCount(page.total);
+    } catch (err) {
+      setError(
+        `Could not load artifacts. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [activeWorkspacePath, filterTab, runtime, scope, searchQuery]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadList();
+    }, searchQuery ? 140 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadList, searchQuery]);
+
+  const loadDetail = useCallback(
+    async (sessionId: string, artifactId: string) => {
+      if (!runtime) return;
+      setDetailLoading(true);
+      setPreviewRevision(undefined);
+      try {
+        const res = await runtime.get(sessionId, artifactId, true);
+        setDetail(res.artifact);
+        setRevisions(res.revisions);
+        setDraftTitle(res.artifact.title);
+        setDraftContent(res.artifact.content);
+        setMode(
+          res.artifact.kind === "canvas" && res.artifact.format === "text"
+            ? "edit"
+            : "preview",
+        );
+      } catch (err) {
+        setError(
+          `Could not load artifact. ${err instanceof Error ? err.message : String(err)}`,
+        );
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [runtime],
+  );
+
+  useEffect(() => {
+    if (!runtime) return;
+    return runtime.subscribe((event) => {
+      void loadList();
+      if (
+        selectedKey &&
+        event.sessionId === selectedKey.sessionId &&
+        event.artifactId === selectedKey.artifactId
+      ) {
+        if (event.action === "purged") {
+          setSelectedKey(undefined);
+          setDetail(undefined);
+          setRevisions([]);
+        } else {
+          void loadDetail(event.sessionId, event.artifactId);
+        }
+      }
+    });
+  }, [loadDetail, loadList, runtime, selectedKey]);
+
+  const sortedItems = useMemo(() => {
+    const list = [...items];
+    if (sortMode === "title") {
+      list.sort((a, b) => a.title.localeCompare(b.title));
+    }
+    return list;
+  }, [items, sortMode]);
+
+  useEffect(() => {
+    if (!sortedItems.length) {
+      if (!initialSelection) {
+        setSelectedKey(undefined);
+        setDetail(undefined);
+        setRevisions([]);
+      }
+      return;
+    }
+    const match = selectedKey
+      ? sortedItems.find(
+          (item) =>
+            item.sessionId === selectedKey.sessionId &&
+            item.artifactId === selectedKey.artifactId,
+        )
+      : undefined;
+    if (!match) {
+      const first = sortedItems[0];
+      if (first) {
+        setSelectedKey({
+          sessionId: first.sessionId,
+          artifactId: first.artifactId,
+        });
+      }
+    }
+  }, [initialSelection, selectedKey, sortedItems]);
+
+  useEffect(() => {
+    if (!selectedKey) return;
+    void loadDetail(selectedKey.sessionId, selectedKey.artifactId);
+  }, [loadDetail, selectedKey]);
+
+  const isDirty =
+    Boolean(detail) &&
+    !detail?.deletedAt &&
+    (draftTitle !== detail?.title || draftContent !== detail?.content);
+
+  const handleSaveEdits = async () => {
+    if (!runtime || !detail || !isDirty) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      const res = await runtime.update({
+        sessionId: detail.sessionId,
+        artifactId: detail.artifactId,
+        title: draftTitle.trim() || detail.title,
+        content: draftContent,
+        expectedRevision: detail.revision,
+        changeNote: "Edited on Artifacts page",
+      });
+      setDetail(res.artifact);
+      setRevisions(res.revisions);
+      setDraftTitle(res.artifact.title);
+      setDraftContent(res.artifact.content);
+      setStatusNotice(`Saved revision v${res.artifact.revision}.`);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not save changes. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTogglePin = async () => {
+    if (!runtime || !detail || detail.deletedAt) return;
+    try {
+      const res = await runtime.update({
+        sessionId: detail.sessionId,
+        artifactId: detail.artifactId,
+        pinned: !detail.pinned,
+      });
+      setDetail(res.artifact);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not update pin state. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleDelete = async (permanent: boolean) => {
+    if (!runtime || !detail) return;
+    if (permanent) {
+      const confirmed = await askConfirmation({
+        title: "Delete artifact permanently?",
+        message: `Remove "${detail.title}" and all ${revisions.length || detail.revision} saved revisions. This cannot be undone.`,
+        confirmLabel: "Delete permanently",
+        cancelLabel: "Keep artifact",
+        tone: "danger",
+      });
+      if (!confirmed) return;
+    }
+    try {
+      await runtime.delete(detail.sessionId, detail.artifactId, permanent);
+      if (!permanent) {
+        setUndoDelete({
+          sessionId: detail.sessionId,
+          artifactId: detail.artifactId,
+          title: detail.title,
+        });
+      } else {
+        setStatusNotice(`Permanently deleted "${detail.title}".`);
+      }
+      setSelectedKey(undefined);
+      setDetail(undefined);
+      setRevisions([]);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not delete artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleRestoreDeleted = async (sessionId: string, artifactId: string) => {
+    if (!runtime) return;
+    try {
+      const res = await runtime.restore(sessionId, artifactId);
+      setUndoDelete(undefined);
+      setFilterTab("all");
+      setSelectedKey({ sessionId, artifactId });
+      setDetail(res.artifact);
+      setRevisions(res.revisions);
+      setStatusNotice(`Restored "${res.artifact.title}".`);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not restore artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleRestoreRevision = async (rev: ArtifactRevision) => {
+    if (!runtime || !detail) return;
+    try {
+      const res = await runtime.restoreRevision(
+        detail.sessionId,
+        detail.artifactId,
+        rev.revision,
+      );
+      setDetail(res.artifact);
+      setRevisions(res.revisions);
+      setDraftTitle(res.artifact.title);
+      setDraftContent(res.artifact.content);
+      setPreviewRevision(undefined);
+      setHistoryOpen(false);
+      setStatusNotice(`Restored v${rev.revision} as v${res.artifact.revision}.`);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not restore revision. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleExportToWorkspace = async () => {
+    if (!runtime || !detail) return;
+    const ext = extensionForArtifact(detail);
+    const suggested = `artifacts/${detail.artifactId}.${ext}`;
+    const relativePath = await askTextValue({
+      title: "Save artifact to workspace",
+      label: "Workspace-relative file path",
+      initialValue: suggested,
+      confirmLabel: "Save file",
+    });
+    if (!relativePath?.trim()) return;
+    try {
+      const res = await runtime.exportToWorkspace({
+        sessionId: detail.sessionId,
+        artifactId: detail.artifactId,
+        relativePath: relativePath.trim(),
+        workspacePath: detail.workspacePath || activeWorkspacePath,
+      });
+      setStatusNotice(`Saved to ${res.relativePath}.`);
+    } catch (err) {
+      setError(
+        `Could not save to workspace. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleCreateSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!runtime || !createSessionId || !createTitle.trim() || !createContent.trim()) {
+      return;
+    }
+    setCreating(true);
+    setError(undefined);
+    try {
+      const targetSession = sessions.find((s) => s.id === createSessionId);
+      const res = await runtime.create({
+        sessionId: createSessionId,
+        workspacePath: targetSession?.workspacePath || activeWorkspacePath,
+        kind: "canvas",
+        format: createFormat,
+        language: createFormat === "code" ? createLanguage.trim() || undefined : undefined,
+        title: createTitle.trim(),
+        content: createContent,
+      });
+      setCreateOpen(false);
+      setCreateTitle("");
+      setCreateContent("");
+      setCreateLanguage("");
+      setFilterTab("all");
+      setSelectedKey({
+        sessionId: res.artifact.sessionId,
+        artifactId: res.artifact.artifactId,
+      });
+      setDetail(res.artifact);
+      setRevisions(res.revisions);
+      setStatusNotice(`Created "${res.artifact.title}".`);
+      void loadList();
+    } catch (err) {
+      setError(
+        `Could not create artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const activeContent = previewRevision
+    ? previewRevision.content
+    : detail?.content ?? "";
+  const activeTitle = previewRevision
+    ? previewRevision.title
+    : detail?.title ?? "";
+
+  return (
+    <div className="gyro-artifacts-page">
+      <header className="gyro-artifacts-header gyro-surface-page-header">
+        <div className="gyro-surface-page-title">
+          <span className="gyro-surface-page-icon" aria-hidden="true">
+            <Layers size={18} />
+          </span>
+          <div>
+            <h1>Artifacts</h1>
+            <p>
+              Prototypes, documents, code, tables, and diagrams created with AI
+              models across your chats.
+            </p>
+          </div>
+        </div>
+        <div className="gyro-artifacts-header-actions">
+          <span className="gyro-surface-page-badge">
+            {totalCount} {totalCount === 1 ? "item" : "items"}
+          </span>
+          {activeWorkspacePath ? (
+            <div className="gyro-artifacts-segment" role="group" aria-label="Artifact scope">
+              <button
+                aria-pressed={scope === "workspace"}
+                onClick={() => setScope("workspace")}
+                type="button"
+              >
+                This workspace
+              </button>
+              <button
+                aria-pressed={scope === "all"}
+                onClick={() => setScope("all")}
+                type="button"
+              >
+                All workspaces
+              </button>
+            </div>
+          ) : null}
+          <button
+            className="gyro-artifact-action is-primary"
+            disabled={!runtime || (!activeSessionId && sessions.length === 0)}
+            onClick={() => setCreateOpen(true)}
+            type="button"
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>New artifact</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="gyro-artifacts-filters">
+        <div className="gyro-artifacts-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            aria-label="Search artifacts"
+            placeholder="Search artifacts…"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {searchQuery ? (
+            <button
+              aria-label="Clear search"
+              className="gyro-artifact-icon-action"
+              onClick={() => setSearchQuery("")}
+              title="Clear search"
+              type="button"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
+        <div className="gyro-artifacts-tabs" role="tablist" aria-label="Filter artifacts">
+          {(
+            [
+              ["all", "All"],
+              ["html", "Prototypes"],
+              ["markdown", "Documents"],
+              ["code", "Code"],
+              ["table", "Tables"],
+              ["diagram", "Diagrams"],
+              ["pinned", "Pinned"],
+              ["trash", "Trash"],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              aria-selected={filterTab === id}
+              className={`gyro-artifacts-filter-pill${filterTab === id ? " is-active" : ""}`}
+              onClick={() => setFilterTab(id)}
+              role="tab"
+              type="button"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="Sort artifacts"
+          className="gyro-artifact-select"
+          value={sortMode}
+          onChange={(event) => setSortMode(event.target.value as SortMode)}
+        >
+          <option value="updated">Recently updated</option>
+          <option value="title">Title</option>
+        </select>
+      </div>
+
+      {error ? (
+        <div className="gyro-artifacts-banner is-error" role="alert">
+          <span>{error}</span>
+          <button
+            className="gyro-artifact-action"
+            onClick={() => setError(undefined)}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {undoDelete ? (
+        <div className="gyro-artifacts-banner" role="status">
+          <span>Moved &ldquo;{undoDelete.title}&rdquo; to Trash.</span>
+          <div className="gyro-artifacts-banner-actions">
+            <button
+              className="gyro-artifact-action is-primary"
+              onClick={() =>
+                void handleRestoreDeleted(
+                  undoDelete.sessionId,
+                  undoDelete.artifactId,
+                )
+              }
+              type="button"
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+            <button
+              aria-label="Dismiss notification"
+              className="gyro-artifact-icon-action"
+              onClick={() => setUndoDelete(undefined)}
+              title="Dismiss"
+              type="button"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      ) : statusNotice ? (
+        <div className="gyro-artifacts-banner" role="status">
+          <span>{statusNotice}</span>
+          <button
+            aria-label="Dismiss status"
+            className="gyro-artifact-icon-action"
+            onClick={() => setStatusNotice(undefined)}
+            title="Dismiss"
+            type="button"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ) : null}
+
+      <div className="gyro-artifacts-workspace">
+        <aside className="gyro-artifacts-list-pane" aria-label="Artifact list">
+          {loading && !sortedItems.length ? (
+            <div className="gyro-artifacts-placeholder">
+              <p>Loading artifacts…</p>
+            </div>
+          ) : !sortedItems.length ? (
+            <div className="gyro-artifacts-placeholder">
+              <Layers size={22} aria-hidden="true" />
+              <strong>
+                {filterTab === "trash"
+                  ? "Trash is empty"
+                  : searchQuery.trim()
+                    ? "No matching artifacts"
+                    : "No artifacts yet"}
+              </strong>
+              <p>
+                {filterTab === "trash"
+                  ? "Deleted artifacts stay here until you restore or remove them permanently."
+                  : searchQuery.trim()
+                    ? "Try a different search term or clear your filters."
+                    : "Ask any AI model to create a prototype, document, table, or diagram, or start one manually."}
+              </p>
+            </div>
+          ) : (
+            <ul className="gyro-artifacts-list">
+              {sortedItems.map((item) => {
+                const isSelected =
+                  selectedKey?.sessionId === item.sessionId &&
+                  selectedKey?.artifactId === item.artifactId;
+                return (
+                  <li key={`${item.sessionId}:${item.artifactId}`}>
+                    <button
+                      className={`gyro-artifact-list-row${isSelected ? " is-active" : ""}`}
+                      onClick={() =>
+                        setSelectedKey({
+                          sessionId: item.sessionId,
+                          artifactId: item.artifactId,
+                        })
+                      }
+                      type="button"
+                    >
+                      <span className="gyro-artifact-row-icon" aria-hidden="true">
+                        {renderArtifactKindIcon(item.kind, item.format)}
+                      </span>
+                      <span className="gyro-artifact-row-main">
+                        <span className="gyro-artifact-row-title">
+                          <strong>{item.title}</strong>
+                          {item.pinned ? (
+                            <Pin size={12} aria-label="Pinned" />
+                          ) : null}
+                        </span>
+                        <span className="gyro-artifact-row-meta">
+                          <span>{artifactTypeBadge(item.kind, item.format)}</span>
+                          <span>v{item.revision}</span>
+                          {item.sessionTitle ? (
+                            <span className="gyro-artifact-row-chat">
+                              {item.sessionTitle}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <span className="gyro-artifact-row-time">
+                        {formatRelativeTime(item.updatedAt)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </aside>
+
+        <section className="gyro-artifacts-detail-pane" aria-label="Artifact inspector">
+          {!detail ? (
+            <div className="gyro-artifacts-placeholder">
+              <FileText size={24} aria-hidden="true" />
+              <strong>
+                {detailLoading ? "Loading artifact…" : "Select an artifact"}
+              </strong>
+              <p>
+                Inspect previews, edit content directly, browse revision
+                history, or save an artifact to your workspace.
+              </p>
+            </div>
+          ) : (
+            <>
+              <header className="gyro-artifact-detail-toolbar">
+                <div className="gyro-artifact-detail-title-group">
+                  {mode === "edit" && !detail.deletedAt ? (
+                    <input
+                      aria-label="Artifact title"
+                      className="gyro-artifact-title-input"
+                      value={draftTitle}
+                      onChange={(event) => setDraftTitle(event.target.value)}
+                    />
+                  ) : (
+                    <h2>{activeTitle}</h2>
+                  )}
+                  <div className="gyro-artifact-detail-submeta">
+                    <span className="gyro-artifact-meta-pill">
+                      {artifactTypeBadge(detail.kind, detail.format)}
+                    </span>
+                    <span className="gyro-artifact-meta-pill">
+                      v{previewRevision ? previewRevision.revision : detail.revision}
+                    </span>
+                    <span className="gyro-artifact-meta-pill">
+                      {formatByteCount(activeContent.length)}
+                    </span>
+                    <span className="gyro-artifact-meta-pill">
+                      {detail.source === "model" ? "Created by AI" : "Edited by you"}
+                    </span>
+                    <code className="gyro-artifact-id-code">
+                      {detail.artifactId}
+                    </code>
+                  </div>
+                </div>
+
+                <div className="gyro-artifact-detail-actions">
+                  {detail.deletedAt ? (
+                    <>
+                      <button
+                        className="gyro-artifact-action is-primary"
+                        onClick={() =>
+                          void handleRestoreDeleted(
+                            detail.sessionId,
+                            detail.artifactId,
+                          )
+                        }
+                        type="button"
+                      >
+                        <RotateCcw size={14} aria-hidden="true" />
+                        <span>Restore</span>
+                      </button>
+                      <button
+                        className="gyro-artifact-action is-danger"
+                        onClick={() => void handleDelete(true)}
+                        type="button"
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>Delete permanently</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <div
+                        className="gyro-artifacts-segment"
+                        role="group"
+                        aria-label="Artifact view mode"
+                      >
+                        <button
+                          aria-pressed={mode === "preview"}
+                          onClick={() => setMode("preview")}
+                          type="button"
+                        >
+                          <Eye size={13} aria-hidden="true" />
+                          <span>Preview</span>
+                        </button>
+                        <button
+                          aria-pressed={mode === "code"}
+                          onClick={() => setMode("code")}
+                          type="button"
+                        >
+                          <CodeXml size={13} aria-hidden="true" />
+                          <span>Source</span>
+                        </button>
+                        <button
+                          aria-pressed={mode === "edit"}
+                          onClick={() => {
+                            setPreviewRevision(undefined);
+                            setMode("edit");
+                          }}
+                          type="button"
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                          <span>Edit</span>
+                        </button>
+                      </div>
+
+                      {isDirty ? (
+                        <button
+                          className="gyro-artifact-action is-primary"
+                          disabled={saving}
+                          onClick={() => void handleSaveEdits()}
+                          type="button"
+                        >
+                          {saving ? "Saving…" : "Save changes"}
+                        </button>
+                      ) : null}
+
+                      <button
+                        aria-label={detail.pinned ? "Unpin artifact" : "Pin artifact"}
+                        aria-pressed={detail.pinned}
+                        className={`gyro-artifact-icon-action${detail.pinned ? " is-active" : ""}`}
+                        onClick={() => void handleTogglePin()}
+                        title={detail.pinned ? "Unpin artifact" : "Pin artifact"}
+                        type="button"
+                      >
+                        <Pin size={14} />
+                      </button>
+
+                      <button
+                        aria-label="Revision history"
+                        aria-pressed={historyOpen}
+                        className={`gyro-artifact-icon-action${historyOpen ? " is-active" : ""}`}
+                        onClick={() => setHistoryOpen((open) => !open)}
+                        title="Revision history"
+                        type="button"
+                      >
+                        <History size={14} />
+                      </button>
+
+                      <button
+                        aria-label="Copy artifact content"
+                        className="gyro-artifact-icon-action"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(activeContent);
+                            setCopied(true);
+                            window.setTimeout(() => setCopied(false), 1600);
+                          } catch {
+                            setCopied(false);
+                          }
+                        }}
+                        title={copied ? "Copied" : "Copy content"}
+                        type="button"
+                      >
+                        {copied ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+
+                      <button
+                        aria-label="Save to workspace"
+                        className="gyro-artifact-icon-action"
+                        onClick={() => void handleExportToWorkspace()}
+                        title="Save to workspace"
+                        type="button"
+                      >
+                        <Download size={14} />
+                      </button>
+
+                      {onOpenSession ? (
+                        <button
+                          className="gyro-artifact-action"
+                          onClick={() => onOpenSession(detail.sessionId)}
+                          type="button"
+                        >
+                          <MessageSquare size={13} aria-hidden="true" />
+                          <span>Open chat</span>
+                        </button>
+                      ) : null}
+
+                      <button
+                        aria-label="Delete artifact"
+                        className="gyro-artifact-icon-action is-danger"
+                        onClick={() => void handleDelete(false)}
+                        title="Move to Trash"
+                        type="button"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </header>
+
+              {previewRevision ? (
+                <div className="gyro-artifacts-banner" role="status">
+                  <span>
+                    Viewing revision v{previewRevision.revision} (
+                    {formatRelativeTime(previewRevision.createdAt)})
+                    {previewRevision.changeNote
+                      ? ` · ${previewRevision.changeNote}`
+                      : ""}
+                  </span>
+                  <div className="gyro-artifacts-banner-actions">
+                    <button
+                      className="gyro-artifact-action is-primary"
+                      onClick={() => void handleRestoreRevision(previewRevision)}
+                      type="button"
+                    >
+                      Restore revision
+                    </button>
+                    <button
+                      className="gyro-artifact-action"
+                      onClick={() => setPreviewRevision(undefined)}
+                      type="button"
+                    >
+                      Back to latest
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="gyro-artifact-detail-body-wrap">
+                <div className="gyro-artifact-detail-body">
+                  {mode === "edit" && !detail.deletedAt ? (
+                    <textarea
+                      aria-label={`${detail.title} content editor`}
+                      className={`gyro-artifact-editor${detail.format === "html" || detail.format === "code" || detail.kind !== "canvas" ? " is-mono" : ""}`}
+                      spellCheck={
+                        detail.format === "text" || detail.format === "markdown"
+                      }
+                      value={draftContent}
+                      onChange={(event) => setDraftContent(event.target.value)}
+                    />
+                  ) : (
+                    <ArtifactContentRenderer
+                      content={activeContent}
+                      format={
+                        (previewRevision?.format ??
+                          detail.format) as ArtifactCanvasFormat | undefined
+                      }
+                      kind={detail.kind}
+                      language={previewRevision?.language ?? detail.language}
+                      onOpenExternalUrl={onOpenExternalUrl}
+                      title={activeTitle}
+                      viewMode={mode === "code" ? "code" : "preview"}
+                    />
+                  )}
+                </div>
+
+                {historyOpen ? (
+                  <aside
+                    className="gyro-artifact-history-drawer"
+                    aria-label="Revision history"
+                  >
+                    <header>
+                      <strong>Revisions ({revisions.length})</strong>
+                      <button
+                        aria-label="Close revision history"
+                        className="gyro-artifact-icon-action"
+                        onClick={() => setHistoryOpen(false)}
+                        title="Close"
+                        type="button"
+                      >
+                        <X size={13} />
+                      </button>
+                    </header>
+                    <ul>
+                      {revisions.map((rev) => {
+                        const isLatest = rev.revision === detail.revision;
+                        const isViewing =
+                          previewRevision?.revision === rev.revision ||
+                          (!previewRevision && isLatest);
+                        return (
+                          <li key={rev.revision}>
+                            <button
+                              className={`gyro-artifact-history-row${isViewing ? " is-active" : ""}`}
+                              onClick={() =>
+                                setPreviewRevision(isLatest ? undefined : rev)
+                              }
+                              type="button"
+                            >
+                              <div className="gyro-artifact-history-head">
+                                <strong>v{rev.revision}</strong>
+                                <span>
+                                  {rev.source === "model" ? "AI" : "You"} ·{" "}
+                                  {formatRelativeTime(rev.createdAt)}
+                                </span>
+                              </div>
+                              {rev.changeNote ? <p>{rev.changeNote}</p> : null}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </aside>
+                ) : null}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {createOpen ? (
+        <div
+          className="gyro-artifact-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="New artifact"
+        >
+          <form className="gyro-artifact-modal" onSubmit={(e) => void handleCreateSubmit(e)}>
+            <header>
+              <h2>New artifact</h2>
+              <button
+                aria-label="Close dialog"
+                className="gyro-artifact-icon-action"
+                onClick={() => setCreateOpen(false)}
+                title="Close"
+                type="button"
+              >
+                <X size={14} />
+              </button>
+            </header>
+            <div className="gyro-artifact-modal-fields">
+              <label>
+                Title
+                <input
+                  autoFocus
+                  className="gyro-artifact-input"
+                  placeholder="e.g. Pricing calculator"
+                  required
+                  value={createTitle}
+                  onChange={(event) => setCreateTitle(event.target.value)}
+                />
+              </label>
+              <div className="gyro-artifact-modal-row">
+                <label>
+                  Format
+                  <select
+                    className="gyro-artifact-select"
+                    value={createFormat}
+                    onChange={(event) =>
+                      setCreateFormat(event.target.value as ArtifactCanvasFormat)
+                    }
+                  >
+                    <option value="markdown">Markdown document</option>
+                    <option value="html">HTML prototype</option>
+                    <option value="code">Code snippet</option>
+                    <option value="text">Plain text</option>
+                  </select>
+                </label>
+                {createFormat === "code" ? (
+                  <label>
+                    Language
+                    <input
+                      className="gyro-artifact-input"
+                      placeholder="typescript, rust, sql…"
+                      value={createLanguage}
+                      onChange={(event) => setCreateLanguage(event.target.value)}
+                    />
+                  </label>
+                ) : null}
+                {sessions.length > 0 ? (
+                  <label>
+                    Attach to chat
+                    <select
+                      className="gyro-artifact-select"
+                      value={createSessionId}
+                      onChange={(event) => setCreateSessionId(event.target.value)}
+                    >
+                      {sessions.map((session) => (
+                        <option key={session.id} value={session.id}>
+                          {session.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+              <label>
+                Content
+                <textarea
+                  className="gyro-artifact-modal-textarea"
+                  placeholder="Write or paste content…"
+                  required
+                  rows={10}
+                  value={createContent}
+                  onChange={(event) => setCreateContent(event.target.value)}
+                />
+              </label>
+            </div>
+            <footer>
+              <button
+                className="gyro-artifact-action"
+                onClick={() => setCreateOpen(false)}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                className="gyro-artifact-action is-primary"
+                disabled={
+                  creating || !createTitle.trim() || !createContent.trim()
+                }
+                type="submit"
+              >
+                {creating ? "Creating…" : "Create artifact"}
+              </button>
+            </footer>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function renderArtifactKindIcon(kind: string, format?: string) {
+  if (kind === "canvas") {
+    if (format === "html") return <Globe2 size={15} />;
+    if (format === "code") return <FileCode2 size={15} />;
+    return <FileText size={15} />;
+  }
+  if (kind === "table") return <Table2 size={15} />;
+  if (kind === "diagram") return <Network size={15} />;
+  if (kind === "decision") return <ListChecks size={15} />;
+  if (kind === "command") return <Terminal size={15} />;
+  return <Layers size={15} />;
+}
+
+export function artifactTypeBadge(kind: string, format?: string) {
+  if (kind === "canvas") {
+    if (format === "html") return "HTML";
+    if (format === "markdown") return "Markdown";
+    if (format === "code") return "Code";
+    return "Text";
+  }
+  return `${kind.slice(0, 1).toUpperCase()}${kind.slice(1)}`;
+}
+
+function extensionForArtifact(artifact: StoredArtifact) {
+  if (artifact.kind === "canvas") {
+    if (artifact.format === "html") return "html";
+    if (artifact.format === "markdown") return "md";
+    if (artifact.format === "code") {
+      const lang = artifact.language?.toLowerCase() ?? "";
+      if (lang.includes("ts") || lang.includes("typescript")) return "ts";
+      if (lang.includes("js") || lang.includes("javascript")) return "js";
+      if (lang.includes("rust") || lang === "rs") return "rs";
+      if (lang.includes("py")) return "py";
+      if (lang.includes("css")) return "css";
+      if (lang.includes("sql")) return "sql";
+      if (lang.includes("json")) return "json";
+      return "txt";
+    }
+    return "txt";
+  }
+  return "json";
+}
+
+function formatByteCount(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function formatRelativeTime(iso: string) {
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return "";
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (seconds < 60) return "Just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return `${days}d`;
+}

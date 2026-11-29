@@ -21,6 +21,8 @@ pub(crate) struct TerminalProcessManager {
 pub(crate) struct TerminalPaneRequest {
     pub(crate) pane_id: String,
     pub(crate) title: String,
+    /// Set only by the user-facing workspace terminal launcher.
+    pub(crate) shared_session_id: Option<String>,
     pub(crate) profile_id: Option<String>,
     pub(crate) command: String,
     pub(crate) args: Vec<String>,

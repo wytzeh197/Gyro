@@ -121,7 +121,17 @@ function save(turnId: string, sample: Sample) {
 }
 export async function invokeTimedProviderChat<T>(
   command: string,
-  args: { request: { turnId?: string; [key: string]: unknown }; secondOpinion?: ComposerReviewer; retrySecondOpinion?: boolean },
+  args: {
+    request: { turnId?: string; [key: string]: unknown };
+    secondOpinion?: ComposerReviewer;
+    secondOpinions?: Array<{
+      providerId: string;
+      modelId: string;
+      reasoningEffort?: string;
+      fastMode?: boolean;
+    }>;
+    retrySecondOpinion?: boolean;
+  },
 ): Promise<T> {
   const turnId = args.request.turnId;
   const sample = turnId ? samples.get(turnId) : undefined;

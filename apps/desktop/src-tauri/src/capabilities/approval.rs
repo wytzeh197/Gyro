@@ -1,15 +1,9 @@
 use crate::{
-    app::{
-        config::load_config_blocking,
-        limits::{
-            MAX_MODEL_TERMINAL_PROCESSES, PROVIDER_APPROVAL_EVENT, PROVIDER_APPROVAL_TIMEOUT,
-            PROVIDER_CAPABILITY_EVENT,
-        },
+    app::limits::{
+        MAX_MODEL_TERMINAL_PROCESSES, PROVIDER_APPROVAL_EVENT, PROVIDER_APPROVAL_TIMEOUT,
+        PROVIDER_CAPABILITY_EVENT,
     },
-    capabilities::access::{
-        capability_access_for_call, capability_argument_string, capability_full_access_enabled,
-        capability_uses_language_server, narrower_capability_access,
-    },
+    capabilities::access::{capability_argument_string, capability_uses_language_server},
     capability_inspection, code_mode,
     command_execution::{model_command_boundary, model_terminal_request, ModelCommandContext},
     delegated_agents,
@@ -30,9 +24,10 @@ use crate::{
     workspace_capability_read,
 };
 use gyro_core::{
-    timing, CapabilityAccess, CapabilityApprovalDecision, CapabilityCallEvent, CapabilityClass,
-    CapabilityId, CapabilityResourceRef, CapabilityRunMode, CapabilityStatus,
-    ProjectCapabilityGrant, SessionEvent, SessionEventKind, CAPABILITY_SCHEMA_V1,
+    efficiency::checkpoint::VerificationEvidence, timing, CapabilityAccess,
+    CapabilityApprovalDecision, CapabilityCallEvent, CapabilityClass, CapabilityId,
+    CapabilityResourceRef, CapabilityStatus, ProjectCapabilityGrant, SessionEvent,
+    SessionEventKind, CAPABILITY_SCHEMA_V1,
 };
 use std::{
     path::Path,
@@ -53,7 +48,7 @@ pub(crate) fn capability_event(
     summary: &str,
     resource: Option<CapabilityResourceRef>,
 ) -> anyhow::Result<SessionEvent> {
-    capability_event_with_target(
+    capability_event_with_evidence(
         app,
         bound,
         call_id,
@@ -62,6 +57,7 @@ pub(crate) fn capability_event(
         summary,
         resource,
         None,
+        None,
     )
 }
 
@@ -69,7 +65,7 @@ pub(crate) fn capability_event(
 /// rail can say "Clicked Save" rather than an element ref. It is page content:
 /// untrusted, sanitized, and only ever displayed.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn capability_event_with_target(
+pub(crate) fn capability_event_with_evidence(
     app: &tauri::AppHandle,
     bound: &BoundProviderCapabilityContext,
     call_id: Uuid,
@@ -78,6 +74,7 @@ pub(crate) fn capability_event_with_target(
     summary: &str,
     resource: Option<CapabilityResourceRef>,
     target: Option<&str>,
+    verification: Option<VerificationEvidence>,
 ) -> anyhow::Result<SessionEvent> {
     provider_accounting::tool_timing(call_id, status);
     let event = CapabilityCallEvent {
@@ -109,6 +106,12 @@ pub(crate) fn capability_event_with_target(
     {
         payload["target"] = serde_json::json!(target);
     }
+    if let Some(verification) = verification {
+        payload["workspaceTaskOutcome"] = serde_json::json!({
+            "workspaceKey": bound.workspace_key,
+            "receipt": verification,
+        });
+    }
     let stored = if let Some(turn_id) = bound.turn_id.as_deref() {
         store.append_event_with_turn_id(
             session_id,
@@ -133,7 +136,8 @@ pub(crate) fn wait_for_capability_approval(
     class: CapabilityClass,
     scope_kind: &str,
     scope_value: &str,
-) -> anyhow::Result<CapabilityApprovalDecision> {
+    evaluate: impl Fn() -> CapabilityAccess,
+) -> anyhow::Result<Option<CapabilityApprovalDecision>> {
     let _timing = timing::ApprovalScope::start();
     let approval_id = Uuid::new_v4();
     let session_id = Uuid::parse_str(&bound.session_id)?;
@@ -247,7 +251,7 @@ pub(crate) fn wait_for_capability_approval(
             .evidence
             .lock()
             .ok()
-            .and_then(|contexts| contexts.get(&bound.workspace_key).cloned())
+            .and_then(|contexts| contexts.snapshot(&bound.workspace_key))
             .unwrap_or_else(|| bound.workspace_context.clone());
         let source = if selection_only {
             latest.selection.as_ref()
@@ -298,6 +302,7 @@ pub(crate) fn wait_for_capability_approval(
     let _ = app.emit(PROVIDER_APPROVAL_EVENT, visible_event);
     let _agent_wait = delegated_agents::ApprovalWait::start(app, session_id, turn_id);
     let started_at = Instant::now();
+    let mut allowed_by_mode = false;
     let decision = loop {
         if cancelled() {
             break Err("capability approval was cancelled".to_string());
@@ -313,47 +318,22 @@ pub(crate) fn wait_for_capability_approval(
         if cancelled() {
             break Err("capability approval was cancelled".to_string());
         }
-        // A permission-mode change also releases already waiting delegation.
-        // Recheck live project policy so auto approval cannot bypass a denial.
-        let automatic = load_config_blocking().is_ok_and(|config| {
-            let config = crate::chat_permissions::for_active_turn(app, &bound.session_id, config);
-            let full_access = !command_once
-                && capability_id != CapabilityId::WorkspaceReadEditor
-                && bound.policy.mode == CapabilityRunMode::Normal
-                && delegated_agents::full_access_ceiling(app, &bound.session_id)
-                && capability_full_access_enabled(&config);
-            full_access
-                || (delegated_agents::delegation_tool(capability_id)
-                    && store
-                        .get_project_capability_policy(&bound.workspace_key)
-                        .is_ok_and(|current| {
-                            let mut access = capability_access_for_call(
-                                bound,
-                                &current,
-                                class,
-                                scope_kind,
-                                scope_value,
-                            );
-                            if bound.policy.mode == CapabilityRunMode::Plan {
-                                access = narrower_capability_access(
-                                    bound
-                                        .policy
-                                        .classes
-                                        .get(&class)
-                                        .copied()
-                                        .unwrap_or(CapabilityAccess::Deny),
-                                    current.access_for(class),
-                                );
-                            }
-                            delegated_agents::permission_access(
-                                access,
-                                capability_id,
-                                bound.policy.mode,
-                                &config,
-                            ) == CapabilityAccess::Allow
-                        }))
-        });
-        if automatic {
+        // Use the same live gate as initial admission. Take ownership before
+        // settling automatically so a concurrent human decision wins its race.
+        let access = evaluate();
+        if access != CapabilityAccess::Ask
+            && app
+                .state::<ProviderCapabilityApprovalManager>()
+                .pending
+                .lock()
+                .map_err(|_| anyhow::anyhow!("approval state unavailable"))?
+                .remove(&approval_id.to_string())
+                .is_some()
+        {
+            if access == CapabilityAccess::Deny {
+                break Err("The current run policy denies this capability.".into());
+            }
+            allowed_by_mode = true;
             break Ok(CapabilityApprovalDecision::AllowOnce);
         }
         if started_at.elapsed() >= PROVIDER_APPROVAL_TIMEOUT {
@@ -390,12 +370,14 @@ pub(crate) fn wait_for_capability_approval(
     }
     decision
         .map(|decision| {
-            if capability_id == CapabilityId::WorkspaceReadEditor
+            if allowed_by_mode {
+                None
+            } else if capability_id == CapabilityId::WorkspaceReadEditor
                 && decision == CapabilityApprovalDecision::AllowProject
             {
-                CapabilityApprovalDecision::AllowOnce
+                Some(CapabilityApprovalDecision::AllowOnce)
             } else {
-                decision
+                Some(decision)
             }
         })
         .map_err(anyhow::Error::msg)
@@ -500,6 +482,7 @@ pub(crate) fn editor_approval_fingerprint(
 }
 
 pub(crate) fn persist_capability_grant(
+    control: &crate::state::provider_run::ProviderRunControl,
     bound: &BoundProviderCapabilityContext,
     class: CapabilityClass,
     scope_kind: String,
@@ -507,17 +490,37 @@ pub(crate) fn persist_capability_grant(
 ) -> anyhow::Result<()> {
     let store = open_store().map_err(anyhow::Error::msg)?;
     let mut policy = store.get_project_capability_policy(&bound.workspace_key)?;
-    if !policy.grants.iter().any(|grant| {
+    let grant = match policy.grants.iter().find(|grant| {
         grant.class == class && grant.scope_kind == scope_kind && grant.scope_value == scope_value
     }) {
-        policy.grants.push(ProjectCapabilityGrant {
-            id: Uuid::new_v4(),
-            class,
-            scope_kind,
-            scope_value,
-            created_at: chrono::Utc::now(),
-        });
-        store.save_project_capability_policy(policy.clone(), Some(policy.revision))?;
+        Some(existing) => existing.clone(),
+        None => {
+            let grant = ProjectCapabilityGrant {
+                id: Uuid::new_v4(),
+                class,
+                scope_kind,
+                scope_value,
+                created_at: chrono::Utc::now(),
+            };
+            policy.grants.push(grant.clone());
+            let revision = policy.revision;
+            store.save_project_capability_policy(policy, Some(revision))?;
+            grant
+        }
+    };
+    // Extend this turn only with the grant the user just chose. Policy
+    // evaluation still requires the matching grant to exist in the live store.
+    let mut context = control
+        .capability_context
+        .lock()
+        .map_err(|_| anyhow::anyhow!("run context unavailable"))?;
+    if let Some(active) = context
+        .as_mut()
+        .filter(|c| c.workspace_key == bound.workspace_key && c.turn_id == bound.turn_id)
+    {
+        if !active.policy.grants.contains(&grant) {
+            active.policy.grants.push(grant);
+        }
     }
     Ok(())
 }

@@ -65,7 +65,7 @@ export const TOUR_STEPS: readonly TourStep[] = Object.freeze([
     placement: "top",
     title: () => "Your project folder",
     body: () =>
-      "Gyro reads and edits files in this folder. Click it to switch to another project.",
+      "Gyro works in this folder. Select the folder name to switch projects.",
   },
   {
     id: "composer",
@@ -74,7 +74,7 @@ export const TOUR_STEPS: readonly TourStep[] = Object.freeze([
     placement: "top",
     title: () => "Describe a task",
     body: () =>
-      "Say what you want changed. Type @ to include files, or attach images. Your permission settings control when Gyro asks before running commands or editing files.",
+      "Type @ to include files, or attach an image. Your permissions control which edits and commands need approval.",
   },
   {
     id: "model",
@@ -86,9 +86,9 @@ export const TOUR_STEPS: readonly TourStep[] = Object.freeze([
     body: ({ providerConfigured, offersFirstTask }) =>
       providerConfigured
         ? offersFirstTask
-          ? "Pick the model for this chat here. Ready to try it? A first task prepares a prompt you can edit before sending."
-          : "Pick the model for this chat here. You can change it at any time."
-        : "Connect an existing account, add an API key, or use a local model. Then choose a model for your chat.",
+          ? "Choose which model answers this chat. Try a first task to open a draft you can edit before sending."
+          : "Choose which model answers this chat. You can switch models here at any time."
+        : "Connect an account, add an API key, or choose a local model to start your first chat.",
   },
 ]);
 

@@ -49,14 +49,7 @@
   --menu-text-sm: 12px;
 
   color-scheme: dark;
-  font-family:
-    Inter,
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+  font-family: var(--gyro-font-sans);
   font-feature-settings:
     "cv05" 1,
     "cv11" 1,
@@ -95,7 +88,7 @@
   /* Colour — themed; the light block below re-declares only these. */
   --menu-bg: #161617;
   --menu-border: rgba(255, 255, 255, 0.11);
-  --menu-rule: rgba(255, 255, 255, 0.075);
+  --menu-rule: var(--gyro-border);
   --menu-copy: #f4f4f5;
   --menu-muted: #b4b4b9;
   --menu-hover: rgba(255, 255, 255, 0.065);
@@ -107,8 +100,6 @@
   --menu-danger: #de7474;
   --menu-action-bg: #e4aa52;
   --menu-action-copy: #161617;
-  --menu-brand-anthropic: #d97757;
-  --menu-brand-gemini: #6d9bf5;
   --menu-brand-kimi: #3d7eff;
 
   background: var(--menu-bg);
@@ -128,7 +119,6 @@
 :root[data-surface="menu-bar"][data-theme="light"] .gyro-menu-bar-popover {
   --menu-bg: #fdfdfd;
   --menu-border: rgba(20, 27, 34, 0.13);
-  --menu-rule: rgba(20, 27, 34, 0.085);
   --menu-copy: #171b20;
   --menu-muted: #535b66;
   --menu-hover: rgba(24, 30, 37, 0.06);
@@ -138,7 +128,6 @@
   --menu-warn: #a8761f;
   --menu-ok: #2f9463;
   --menu-danger: #c5514e;
-  --menu-brand-gemini: #3267d6;
 
   box-shadow:
     0 6px 14px rgba(24, 30, 37, 0.16),
@@ -174,12 +163,7 @@
 
 .gyro-menu-bar-brand-mark {
   height: var(--menu-tile);
-  object-fit: contain;
   width: var(--menu-tile);
-}
-
-:root[data-theme="dark"] .gyro-menu-bar-brand-mark {
-  filter: brightness(0) invert(1);
 }
 
 .gyro-menu-bar-status {
@@ -288,25 +272,17 @@
 
 .gyro-menu-bar-popover .gyro-menu-bar-provider-mark .gyro-provider-logo,
 .gyro-menu-bar-provider-mark > svg {
-  color: var(--menu-copy);
   height: var(--menu-provider-mark);
   width: var(--menu-provider-mark);
 }
 
-.gyro-menu-bar-popover
-  .gyro-menu-bar-provider-mark
-  .gyro-provider-logo.is-anthropic {
-  color: var(--menu-brand-anthropic);
-}
-
-.gyro-menu-bar-popover
-  .gyro-menu-bar-provider-mark
-  .gyro-provider-logo.is-gemini {
-  color: var(--menu-brand-gemini);
+.gyro-menu-bar-provider-mark > svg {
+  color: var(--menu-copy);
 }
 
 .gyro-menu-bar-job-copy {
   display: grid;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -321,7 +297,7 @@
 
 .gyro-menu-bar-job-copy > small {
   color: var(--menu-muted);
-  font-size: var(--menu-text-md);
+  font-size: var(--menu-text-sm);
   line-height: 16px;
   overflow: hidden;
   text-overflow: ellipsis;

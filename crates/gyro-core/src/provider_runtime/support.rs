@@ -507,6 +507,17 @@ pub fn is_stale_resume_sentence(sentence: &str) -> bool {
     resume_identity && missing_identity
 }
 
+/// Local transcript is loaded only when this turn did not continue a vendor session.
+///
+/// The closure stays uncalled on a resume, so a continued Claude, Codex,
+/// Antigravity, or ACP thread does not pay for a history read it will not send.
+pub fn local_history_unless_vendor_resumed<T>(
+    vendor_resumed: bool,
+    load: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    crate::acp_session::local_history_unless_vendor_resumed(vendor_resumed, load)
+}
+
 pub fn capability_run_mode_for_chat(mode: super::types::ChatMode) -> crate::CapabilityRunMode {
     match mode {
         super::types::ChatMode::Plan => crate::CapabilityRunMode::Plan,

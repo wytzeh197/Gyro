@@ -7,7 +7,8 @@
 //! 2. A dropped run is widened backwards to include the assistant message that requested a tool, so
 //!    compaction never orphans a tool result — a shape several providers reject outright.
 use serde_json::{json, Value};
-use std::io::{self, Write};
+
+pub use crate::json_bytes::serialized_json_bytes;
 
 /// Keep at least this much recent context, even when the target asks for more.
 pub const MIN_TAIL_BYTES: usize = 8_000;
@@ -81,26 +82,8 @@ pub fn role(message: &Value) -> &str {
 /// the value to a `String` just to read `.len()` copied that result and dropped
 /// it. The writer counts the same bytes and keeps none of them.
 pub fn message_bytes(message: &Value) -> usize {
-    let mut counter = ByteCounter(0);
-    match serde_json::to_writer(&mut counter, message) {
-        Ok(()) => counter.0,
-        // `Value` serialization does not fail for a writer that accepts every
-        // buffer. If it ever does, keep the previous measurement.
-        Err(_) => message.to_string().len(),
-    }
-}
-
-struct ByteCounter(usize);
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+    // Keep the original fallback for Value serialization.
+    serialized_json_bytes(message).unwrap_or_else(|_| message.to_string().len())
 }
 
 pub fn total_bytes(messages: &[Value]) -> usize {

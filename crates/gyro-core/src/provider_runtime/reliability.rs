@@ -24,6 +24,7 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         || error.contains(RETRY_EXHAUSTED)
         || error.contains(CONTINUATION_UNAVAILABLE)
         || is_stale_resume_error(error)
+        || kimi_subscription_denied(&normalized)
         || crate::is_workspace_unavailable_error(error)
         || is_hopeless_provider_timeout(error)
         || [
@@ -65,6 +66,17 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         ]
         .iter()
         .any(|status| normalized.contains(status))
+}
+
+fn kimi_subscription_denied(normalized: &str) -> bool {
+    normalized.contains("subscription does not have access to kimi code")
+}
+
+#[test]
+fn kimi_subscription_denial_does_not_prompt_reauthentication() {
+    let error = "Authentication required: 403 Your current subscription does not have access to Kimi Code right now.";
+    assert_eq!(provider_failure_recovery(error).0, "provider-config");
+    assert!(!is_transient_provider_error(error));
 }
 
 pub fn is_rate_limit_error(error: &str) -> bool {
@@ -110,7 +122,11 @@ pub fn configured_tool_rounds() -> Option<usize> {
     let config = GyroPaths::for_current_user()
         .ok()
         .and_then(|paths| GyroConfig::load(&paths).ok())?;
-    (config.usage_guard.max_tool_rounds > 0).then_some(config.usage_guard.max_tool_rounds)
+    tool_round_limit(&config.usage_guard)
+}
+
+pub(crate) fn tool_round_limit(guard: &crate::UsageGuardConfig) -> Option<usize> {
+    (guard.max_tool_rounds > 0).then_some(guard.max_tool_rounds)
 }
 
 /// Reserve one final response after the work budget so users retain a useful
@@ -129,8 +145,20 @@ pub fn tools_for_round(
     round: usize,
     limit: Option<usize>,
 ) -> Vec<serde_json::Value> {
+    if tool_round_available(messages, round, limit) {
+        tools.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+pub(crate) fn tool_round_available(
+    messages: &mut Vec<serde_json::Value>,
+    round: usize,
+    limit: Option<usize>,
+) -> bool {
     if limit.is_none_or(|limit| round < limit) {
-        return tools.to_vec();
+        return true;
     }
     // A length-limited checkpoint may continue at the same round. Keep one
     // instruction in history instead of charging for another copy each time.
@@ -142,7 +170,7 @@ pub fn tools_for_round(
             "role": "user", "content": TOOL_BUDGET_CHECKPOINT
         }));
     }
-    Vec::new()
+    false
 }
 
 /// The cache-assembly experiment can keep definitions at a prose-only checkpoint.
@@ -154,14 +182,31 @@ pub fn openai_tools_for_round(
     limit: Option<usize>,
     retain_checkpoint_catalog: bool,
 ) -> (Vec<serde_json::Value>, bool) {
-    let offered = tools_for_round(messages, tools, round, limit);
-    let allow_calls = !offered.is_empty();
-    let definitions = if !allow_calls && retain_checkpoint_catalog {
+    let (send_catalog, allow_calls) = openai_tool_round(
+        messages,
+        round,
+        limit,
+        !tools.is_empty(),
+        retain_checkpoint_catalog,
+    );
+    let definitions = if send_catalog {
         tools.to_vec()
     } else {
-        offered
+        Vec::new()
     };
     (definitions, allow_calls)
+}
+
+pub(crate) fn openai_tool_round(
+    messages: &mut Vec<serde_json::Value>,
+    round: usize,
+    limit: Option<usize>,
+    has_tools: bool,
+    retain_checkpoint_catalog: bool,
+) -> (bool, bool) {
+    let allow_calls = tool_round_available(messages, round, limit) && has_tools;
+    let send_catalog = has_tools && (allow_calls || retain_checkpoint_catalog);
+    (send_catalog, allow_calls)
 }
 
 /// Whether this text is the round-budget notice rather than a provider fault.
@@ -344,6 +389,12 @@ pub fn provider_failure_recovery(error: &str) -> (&'static str, &'static str) {
             "Ask your organization administrator to enable Claude Code subscription access, or explicitly configure API-key access in Settings > Providers.",
         );
     }
+    if kimi_subscription_denied(&normalized) {
+        return (
+            "provider-config",
+            "Enable Kimi Code access for the signed-in account or choose another provider.",
+        );
+    }
     if normalized.contains("macos keychain") {
         // Skip a second copy when the reader already told the person to
         // unlock and send again. A bare Keychain refusal still needs it.
@@ -444,7 +495,7 @@ pub fn validate_tool_call(
     if !arguments.is_object() {
         return Err("Tool arguments must be a JSON object. Correct the arguments and try again. No action was executed.".into());
     }
-    let schema = catalog.schema(id);
+    let schema = catalog.schema_ref(id);
     let mut normalized = std::borrow::Cow::Borrowed(arguments);
     // Validate the same effective observation budget the broker will use.
     // Only advertised size hints are repaired; paths, ranges, and mutation
@@ -457,16 +508,30 @@ pub fn validate_tool_call(
     }
     validate_compatibility_schema_value(&normalized, &schema, "arguments")
         .map_err(|error| {
-            let catalog = if provider_tool_batch::inline_tool_schema(id) {
-                String::new()
-            } else {
-                format!(
-                    " Call gyro_tool_catalog with prefix {} for the full schema.",
+            let correction = match id {
+                CapabilityId::WorkspaceEdit if !arguments["path"].is_string() => {
+                    "Send path in the edit call itself, even after reading the file. Use the workspace-relative path of the intended file, oldString copied exactly from the read, and newString set to the replacement.".into()
+                }
+                CapabilityId::WorkspaceEdit
+                    if arguments.get("content").is_some()
+                        || !arguments["oldString"].is_string()
+                        || !arguments["newString"].is_string() =>
+                {
+                    "Retry with path, oldString copied exactly from the latest file read, and newString set to the new text. Use the existing read result if available.".into()
+                }
+                CapabilityId::WorkspaceRunCommand | CapabilityId::TerminalOpen
+                    if !arguments["program"].is_string() =>
+                {
+                    "Set program to the executable name or path. Put each option and filename in a separate args entry. Omit cwd to run from the workspace root.".into()
+                }
+                _ if !provider_tool_batch::inline_tool_schema(id) => format!(
+                    "Call gyro_tool_catalog with prefix {} for the full schema. Correct the arguments and try again.",
                     provider_tool_batch::catalog_prefix(id)
-                )
+                ),
+                _ => "Correct the arguments and try again.".into(),
             };
             format!(
-                "Invalid Gyro tool arguments: {error}.{catalog} Correct the arguments and try again. No action was executed."
+                "Invalid Gyro tool arguments: {error}. {correction} No action was executed."
             )
         })?;
     Ok(id)

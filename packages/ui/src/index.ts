@@ -27,7 +27,13 @@ export {
   SettingsStatus,
   UsageCard,
 } from "./settings-presentation";
-export { SettingsEmptyState, SettingsGroup, SettingsMore, SettingsRow } from "./settings-controls";
+export {
+  SettingsChoice,
+  SettingsEmptyState,
+  SettingsGroup,
+  SettingsMore,
+  SettingsRow,
+} from "./settings-controls";
 export {
   Check as CheckIcon,
   ArrowRight as ArrowRightIcon,
@@ -48,7 +54,7 @@ export {
   Trash2 as TrashIcon,
   UserRound as UserRoundIcon,
   X as CloseIcon,
-} from "lucide-react";
+} from "./icons";
 export { useDialogDismiss } from "./use-dialog-dismiss";
 export {
   browserConfirm,
@@ -564,7 +570,25 @@ export {
   readyCouncilProviders,
   resolveCouncilSeatRequests,
 } from "./council";
+export { ModelRolesSettings } from "./model-roles-settings";
+export { RoleTargetPicker } from "./role-target-picker";
 export type { CouncilSeatRequest, CouncilSeatResolution } from "./council";
+export {
+  DEFAULT_MAX_ADVISOR_CALLS_PER_TURN,
+  MAX_ADVISOR_CALLS_PER_TURN,
+  MAX_REVIEWER_ROLES,
+  MIN_ADVISOR_CALLS_PER_TURN,
+  configuredModelRoleCount,
+  configuredRoleSummary,
+  defaultModelRolesConfig,
+  formatModelRoleTarget,
+  formatReviewerTargets,
+  isRoleTargetProviderReady,
+  modelRoleTargetKey,
+  normalizeModelRoleTarget,
+  normalizedModelRolesConfig,
+  roleTargetSupportsFastMode,
+} from "./model-roles";
 export {
   DAILY_PACE_NOTICE_PERCENT,
   dailyPaceNotice,
@@ -651,6 +675,8 @@ export {
 } from "./workspace-mode";
 export {
   MAX_WORKSPACE_FOLDERS,
+  artifactsTabPath,
+  artifactsTabWorkspace,
   absoluteWorkspaceFilePath,
   mergeWorkspaceRootFiles,
   normalizedWorkspaceFolderPath,
@@ -724,6 +750,19 @@ export {
   updateSizeLabel,
   updateVersionTag,
 } from "./update-state";
+export { ArtifactsPage } from "./artifacts/artifacts-page";
+export type { ArtifactsPageProps } from "./artifacts/artifacts-page";
+export type {
+  ArtifactCanvasFormat,
+  ArtifactDetailResponse,
+  ArtifactListPage,
+  ArtifactListParams,
+  ArtifactRevision,
+  ArtifactsRuntime,
+  ArtifactUpdatedEvent,
+  StoredArtifact,
+  StoredArtifactSummary,
+} from "./artifacts/types";
 export {
   AppChrome,
   AutomationsSurface,
@@ -932,3 +971,8 @@ export type {WorkflowRuntime,WorkflowDefinition,WorkflowBinding,WorkflowRun,Work
 export type { ComposerReviewer } from "./composer-inline-draft";
 
 export { parseCouncilSynthesizerAction } from "./council-composer";
+
+export type { BrowserTraceRuntime } from "./browser-trace";
+
+export * from "./primitives";
+export { WorkbenchScene } from "./workbench-scenes";

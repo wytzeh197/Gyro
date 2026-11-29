@@ -1,9 +1,11 @@
 pub mod account;
+pub mod acp_session;
 pub mod acp_usage;
 pub mod agent_relay;
 pub mod agent_sessions;
 pub mod antigravity_cli;
 mod api_compatibility;
+pub mod artifacts;
 pub mod automations;
 pub mod capabilities;
 mod chat_http;
@@ -26,10 +28,12 @@ pub mod github;
 pub mod grok;
 pub mod harness;
 pub mod ipc;
+mod json_bytes;
 pub mod keychain;
 pub mod kimi_acp;
 pub mod local_check;
 pub mod model_retirements;
+pub mod model_roles;
 pub mod mutations;
 pub mod ollama;
 pub mod openai_compatible;
@@ -55,6 +59,8 @@ pub mod text_stream;
 pub mod timing;
 pub mod usage;
 pub mod usage_receipts;
+#[cfg(test)]
+mod warm_process;
 pub mod web_fetch;
 pub mod workflows;
 pub mod workspace_check;
@@ -152,16 +158,21 @@ pub use ipc::{
     DESKTOP_PROVIDER_APPROVAL_IPC_SCHEMA_V1,
 };
 pub use kimi_acp::{
-    check_acp_health, check_kimi_acp_health, discover_acp_models, plan_mode_denies_approval,
-    run_kimi_acp, AcpModel, AcpModelDiscovery, KimiAcpActivity, KimiAcpApprovalDecision,
-    KimiAcpApprovalKind, KimiAcpApprovalRequest, KimiAcpHealth, KimiAcpHealthStatus, KimiAcpMode,
-    KimiAcpOutput, KimiAcpRequest,
+    check_acp_health, check_kimi_acp_health, discard_warm_acp, discover_acp_models,
+    plan_mode_denies_approval, run_kimi_acp, warm_acp_capability_nonce, AcpModel,
+    AcpModelDiscovery, KimiAcpActivity, KimiAcpApprovalDecision, KimiAcpApprovalKind,
+    KimiAcpApprovalRequest, KimiAcpHealth, KimiAcpHealthStatus, KimiAcpMode, KimiAcpOutput,
+    KimiAcpRequest,
+};
+pub use model_roles::{
+    ModelRoleTarget, ModelRolesConfig, DEFAULT_MAX_ADVISOR_CALLS_PER_TURN,
+    MAX_ADVISOR_CALLS_PER_TURN, MAX_REVIEWER_ROLES, MIN_ADVISOR_CALLS_PER_TURN,
 };
 pub use mutations::{
     apply_provider_mutation_transaction, apply_provider_mutation_transaction_with_cancellation,
     begin_provider_mutation_transaction, begin_provider_mutation_transaction_with_cancellation,
     decide_mutation_proposal, decide_mutation_proposal_with_cancellation,
-    mutation_approval_payload, mutation_decision_was_cancelled,
+    measure_proposal_line_counts, mutation_approval_payload, mutation_decision_was_cancelled,
     prepare_claude_provider_mutation_transaction, prepare_provider_mutation_transaction,
     prepare_provider_text_replacement_transaction, recover_provider_mutation_transactions,
     review_mutation_proposal, MutationDecision, MutationDecisionResult, MutationReview,
@@ -201,7 +212,7 @@ pub use provider_install::{
 };
 pub use provider_permissions::{
     acp_permission_args, approval_posture, approve_for_me_keeps_escalations,
-    claude_permission_mode, codex_execution_policy, ApprovalPosture,
+    claude_permission_mode, codex_execution_policy, grok_session_meta, ApprovalPosture,
 };
 pub use provider_registry::{
     execution_kind_for, health_kind_for, is_custom_provider_id, is_openai_compatible_provider,
@@ -209,6 +220,7 @@ pub use provider_registry::{
     provider_is_executable_for, provider_registry, ProviderDescriptor, ProviderExecutionKind,
     ProviderHealthKind, ProviderSupportTier, CUSTOM_PROVIDER_PREFIX, OPENAI_COMPATIBLE_KIND,
 };
+pub use provider_runtime::{discard_warm_codex, warm_codex_capability_nonce};
 pub use provider_stream::{
     extract_codex_agent_message_text, extract_provider_session_id, extract_provider_text_chunk,
     extract_provider_text_value, ProviderTextChunk,

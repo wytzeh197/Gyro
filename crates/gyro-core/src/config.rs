@@ -1,4 +1,5 @@
 use crate::council::CouncilConfig;
+use crate::model_roles::ModelRolesConfig;
 use crate::paths::GyroPaths;
 use crate::usage::UsageGuardConfig;
 use anyhow::{anyhow, Context, Result};
@@ -229,6 +230,8 @@ pub struct GyroConfig {
     #[serde(default)]
     pub council: CouncilConfig,
     #[serde(default)]
+    pub model_roles: ModelRolesConfig,
+    #[serde(default)]
     pub usage_guard: UsageGuardConfig,
     #[serde(default)]
     pub efficiency: crate::efficiency::Config,
@@ -250,6 +253,7 @@ impl Default for GyroConfig {
             fast_mode_models: HashMap::new(),
             removed_provider_ids: Vec::new(),
             council: CouncilConfig::default(),
+            model_roles: ModelRolesConfig::default(),
             usage_guard: UsageGuardConfig::default(),
             efficiency: crate::efficiency::Config::default(),
             model_providers: vec![
@@ -514,6 +518,7 @@ impl GyroConfig {
             .with_context(|| format!("parse {}", paths.config_path.display()))?;
         config.normalize_legacy_state();
         config.council = std::mem::take(&mut config.council).normalized();
+        config.model_roles = std::mem::take(&mut config.model_roles).normalized();
         // Atomic saves keep an open reader on its old inode; that version is
         // safe to cache and will miss against the replacement. In-place edits
         // during the read are returned uncached.

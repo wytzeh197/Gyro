@@ -1,12 +1,16 @@
 import { useMemo, useState } from "react";
+import { SegmentedControl } from "./primitives/controls";
+import { RotateCcw } from "./icons";
 import { canvasPreviewDocument } from "./canvas-preview";
 
 export function CanvasPreview({
   content,
   title,
+  artifact = false,
 }: {
   content: string;
   title: string;
+  artifact?: boolean;
 }) {
   const [size, setSize] = useState("responsive");
   const [restart, setRestart] = useState(0);
@@ -16,21 +20,45 @@ export function CanvasPreview({
   const packaged = window.location.protocol === "tauri:";
   const src = packaged ? "gyro-canvas://localhost/" : "/canvas-runtime.html";
   return (
-    <div className="gyro-canvas-preview">
+    <div
+      className="gyro-canvas-preview"
+      data-artifact-canvas={artifact || undefined}
+    >
       <div className="gyro-canvas-preview-tools">
-        <span>Interactive preview</span>
-        <select
-          aria-label="Preview width"
-          value={size}
-          onChange={(event) => setSize(event.target.value)}
+        {artifact ? (
+          <SegmentedControl
+            aria-label="Preview width"
+            size="sm"
+            value={size}
+            onValueChange={setSize}
+            options={[
+              { value: "responsive", label: "Fit", ariaLabel: "Fit panel" },
+              { value: "375", label: "375", ariaLabel: "375 pixels" },
+              { value: "768", label: "768", ariaLabel: "768 pixels" },
+              { value: "1280", label: "1280", ariaLabel: "1280 pixels" },
+            ]}
+          />
+        ) : (
+          <>
+            <span>Interactive preview</span>
+            <select
+              aria-label="Preview width"
+              value={size}
+              onChange={(event) => setSize(event.target.value)}
+            >
+              <option value="responsive">Fit panel</option>
+              <option value="375">Mobile · 375px</option>
+              <option value="768">Tablet · 768px</option>
+              <option value="1280">Desktop · 1280px</option>
+            </select>
+          </>
+        )}
+        <button
+          className={artifact ? "gyro-artifact-toolbar-action" : undefined}
+          type="button"
+          onClick={() => setRestart((value) => value + 1)}
         >
-          <option value="responsive">Fit panel</option>
-          <option value="375">Mobile · 375px</option>
-          <option value="768">Tablet · 768px</option>
-          <option value="1280">Desktop · 1280px</option>
-        </select>
-        <button type="button" onClick={() => setRestart((value) => value + 1)}>
-          Restart
+          {artifact && <RotateCcw size={13} />} Restart
         </button>
       </div>
       <div className="gyro-canvas-preview-stage">

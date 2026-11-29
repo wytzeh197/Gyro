@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { readBoundedLocalStorage, readStoredAppearance } from "../ui-storage";
 import type { AccessStatus, Peer } from "./types";
 import type { NativePorts } from "./client";
-import type { RemoteSelection } from "./catalog";
+import type { RemoteCatalog, RemoteSelection } from "./catalog";
 export type RemoteAccessContextValue = {
   ports: NativePorts;
   status?: AccessStatus;
@@ -13,6 +13,7 @@ export type RemoteAccessContextValue = {
   action: <T = unknown>(request: Record<string, unknown>) => Promise<T>;
   openSettings: () => void;
   selectRemote: (selection: RemoteSelection) => void;
+  getCatalog: (hostId: string) => RemoteCatalog | undefined;
   refreshCatalog: (hostId?: string) => Promise<void>;
   connectedHostIds: string[];
 };

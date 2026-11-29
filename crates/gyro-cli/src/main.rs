@@ -821,8 +821,20 @@ fn main() {
 
 fn run_cli(cli: Cli) -> Result<()> {
     let _process_scope = gyro_core::process_guard::ProcessLeaseScope::unleased();
-    // Recovery must remain available when the live database cannot open.
-    if !matches!(&cli.command, Some(Commands::Database(_))) {
+    // Recovery must remain available when the live database cannot open, and
+    // read-only/diagnostic/offline commands should not fail on live DB recovery.
+    if matches!(
+        &cli.command,
+        None | Some(
+            Commands::Chat(_)
+                | Commands::Run(_)
+                | Commands::Resume(_)
+                | Commands::Sessions(_)
+                | Commands::Approvals(_)
+                | Commands::App(_)
+                | Commands::ProviderPermissionServer
+        )
+    ) {
         recover_provider_mutations_on_startup()?;
     }
     match cli.command {
@@ -2539,26 +2551,7 @@ fn codex_approval_risk(kind: CodexApprovalKind) -> &'static str {
     }
 }
 
-fn sanitize_provider_approval_details(value: serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::String(value) => {
-            serde_json::Value::String(gyro_core::security::redact_secrets(&value))
-        }
-        serde_json::Value::Array(values) => serde_json::Value::Array(
-            values
-                .into_iter()
-                .map(sanitize_provider_approval_details)
-                .collect(),
-        ),
-        serde_json::Value::Object(values) => serde_json::Value::Object(
-            values
-                .into_iter()
-                .map(|(key, value)| (key, sanitize_provider_approval_details(value)))
-                .collect(),
-        ),
-        value => value,
-    }
-}
+use gyro_core::provider_runtime::support::sanitize_provider_approval_details;
 
 fn print_codex_approval_prompt(kind: CodexApprovalKind, details: &serde_json::Value) -> Result<()> {
     eprintln!();
@@ -4379,7 +4372,11 @@ fn summarize_title(task: &str) -> String {
         title = "CLI task".into();
     }
     if title.len() > 80 {
-        title.truncate(80);
+        let mut end = 80;
+        while !title.is_char_boundary(end) {
+            end -= 1;
+        }
+        title.truncate(end);
     }
     title
 }

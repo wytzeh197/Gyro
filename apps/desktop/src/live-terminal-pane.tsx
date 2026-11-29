@@ -1,7 +1,8 @@
+import { adaptiveRender, outputPacer } from "./mac-resources";
 import { useAppearance, userIsTypingElsewhere } from "@gyro-dev/ui";
 import type { FitAddon as FitAddonInstance } from "@xterm/addon-fit";
 import type { Terminal as XTermInstance } from "@xterm/xterm";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResolvedTheme, TerminalPane } from "@gyro-dev/ui";
 import { terminalOutputUpdate } from "./terminal-output";
 import { isTauriRuntime } from "./tauri-runtime";
@@ -44,7 +45,7 @@ export function LiveTerminalPaneBody({
   pane: TerminalPane;
   theme: ResolvedTheme;
 }) {
-  const { scale, reduceMotion } = useAppearance();
+  const { scale, reduceMotion, codeFont } = useAppearance();
   const appearanceRef = useRef({ scale, reduceMotion });
   appearanceRef.current = { scale, reduceMotion };
   /** Whether this pane held the keyboard on the previous render. */
@@ -55,6 +56,16 @@ export function LiveTerminalPaneBody({
   const terminalRef = useRef<XTermInstance | null>(null);
   const fitAddonRef = useRef<FitAddonInstance | null>(null);
   const paneOutputRef = useRef(pane.output ?? "");
+  const pendingWrites = useRef<string[]>([]);
+  const paintTimer = useRef<number>();
+  const flushOutput = useCallback(() => {
+    window.clearTimeout(paintTimer.current);
+    paintTimer.current = undefined;
+    if (pendingWrites.current.length) {
+      terminalRef.current?.write(pendingWrites.current.join(""));
+      pendingWrites.current = [];
+    }
+  }, []);
   const renderedOutputRef = useRef("");
   const renderedCursorRef = useRef(pane.outputCursor);
   const cursorRef = useRef(pane.outputCursor);
@@ -249,6 +260,9 @@ export function LiveTerminalPaneBody({
     return () => {
       disposed = true;
       disposeTerminal?.();
+      window.clearTimeout(paintTimer.current);
+      paintTimer.current = undefined;
+      pendingWrites.current = [];
       terminalRef.current = null;
       fitAddonRef.current = null;
       renderedOutputRef.current = "";
@@ -263,6 +277,7 @@ export function LiveTerminalPaneBody({
     if (!terminal) {
       return;
     }
+    const running = pane.status === "running" || pane.status === "waiting";
     const nextOutput = pane.output ?? "";
     const previousOutput = renderedOutputRef.current;
     if (
@@ -270,6 +285,7 @@ export function LiveTerminalPaneBody({
       pane.outputCursor?.generation === renderedCursorRef.current?.generation &&
       pane.outputCursor?.end === renderedCursorRef.current?.end
     ) {
+      if (!running) flushOutput();
       return;
     }
     const update = terminalOutputUpdate(
@@ -278,11 +294,25 @@ export function LiveTerminalPaneBody({
       renderedCursorRef.current,
       pane.outputCursor,
     );
-    if (update.reset) terminal.reset();
-    terminal.write(update.data);
+    const adaptive = adaptiveRender();
+    if (adaptive) outputPacer.sample();
+    if (update.reset) {
+      // The replacement contains the entire retained generation.
+      pendingWrites.current = [];
+      window.clearTimeout(paintTimer.current);
+      paintTimer.current = undefined;
+      terminal.reset();
+    }
+    if (running && previousOutput && !update.reset && adaptive && outputPacer.delayed()) {
+      pendingWrites.current.push(update.data);
+      paintTimer.current ??= window.setTimeout(flushOutput, 80);
+    } else {
+      flushOutput();
+      terminal.write(update.data);
+    }
     renderedOutputRef.current = nextOutput;
     renderedCursorRef.current = pane.outputCursor;
-  }, [pane.output, pane.outputCursor]);
+  }, [pane.output, pane.outputCursor, pane.status, flushOutput]);
 
   useEffect(() => {
     if (terminalRef.current && hostRef.current) {
@@ -310,6 +340,7 @@ export function LiveTerminalPaneBody({
     pane.outputCursor?.generation,
     scale,
     reduceMotion,
+    codeFont,
   ]);
 
   useEffect(() => {
@@ -407,32 +438,34 @@ function terminalThemeFor(theme: ResolvedTheme) {
       magenta: "#8724ac",
       red: "#b5273d",
       selectionBackground: "#bcd9ff",
+      selectionForeground: "#2c2c2c",
       white: "#535b66",
       yellow: "#835800",
     };
   }
 
   return {
-    background: "#141414",
-    black: "#080808",
-    blue: "#54a8ff",
-    brightBlack: "#959da9",
-    brightBlue: "#83bdff",
-    brightCyan: "#72e9ef",
-    brightGreen: "#80e7b5",
+    background: "#0f0f10",
+    black: "#080809",
+    blue: "#5eaeff",
+    brightBlack: "#9ba3b0",
+    brightBlue: "#8ac2ff",
+    brightCyan: "#7aeef4",
+    brightGreen: "#86ebb9",
     brightMagenta: "#d19aff",
-    brightRed: "#ff9baa",
-    brightWhite: "#f7f7f7",
+    brightRed: "#ffa1b0",
+    brightWhite: "#f7f7f8",
     brightYellow: "#ffd166",
-    cursor: "#ededed",
-    cursorAccent: "#141414",
-    cyan: "#44dbe0",
-    foreground: "#dedede",
-    green: "#53d69b",
+    cursor: "#f2f4f8",
+    cursorAccent: "#0f0f10",
+    cyan: "#4be0e6",
+    foreground: "#e8eaee",
+    green: "#5adb9f",
     magenta: "#be83ff",
-    red: "#ff7789",
-    selectionBackground: "#245489",
-    white: "#dddddd",
-    yellow: "#f6c968",
+    red: "#ff7e90",
+    selectionBackground: "#275b96",
+    selectionForeground: "#f7f7f8",
+    white: "#e2e4e8",
+    yellow: "#f6cc6d",
   };
 }

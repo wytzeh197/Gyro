@@ -3,10 +3,9 @@ use crate::execution::{
 };
 use crate::provider_install::{install_guide, ProviderInstallGuide};
 use crate::{
-    check_acp_health, check_kimi_acp_health, discover_ollama_models, health_kind_for,
-    openai_compat_endpoint, openai_compat_host_is_loopback, openai_compat_list_models,
-    provider_api_key_env_name, provider_has_api_key, try_stored_provider_api_key_env,
-    KimiAcpHealthStatus, ProviderHealthKind,
+    check_acp_health, check_kimi_acp_health, health_kind_for, openai_compat_endpoint,
+    openai_compat_host_is_loopback, openai_compat_list_models, provider_api_key_env_name,
+    provider_has_api_key, try_stored_provider_api_key_env, KimiAcpHealthStatus, ProviderHealthKind,
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -264,17 +263,21 @@ impl ProviderHealthService {
             // `agy models` is the CLI's own readiness surface: it lists the
             // plan's models when signed in and prints a sign-in error when not,
             // so one probe answers "installed?" and "signed in?" together.
-            ProviderHealthKind::AntigravityCli => self.cli_check(
-                &CliProbe {
-                    provider_id: "antigravity",
-                    auth_owner: "google-antigravity",
-                    command: crate::antigravity_cli::PROGRAM,
-                    args: &["models"],
-                    login_command: Some(crate::antigravity_cli::PROGRAM),
-                    secret_storage: "Google account, held by the Antigravity CLI",
-                },
-                data_home,
-            ),
+            ProviderHealthKind::AntigravityCli => {
+                let mut check = self.cli_check(
+                    &CliProbe {
+                        provider_id: "antigravity",
+                        auth_owner: "google-antigravity",
+                        command: crate::antigravity_cli::PROGRAM,
+                        args: &["models"],
+                        login_command: Some(crate::antigravity_cli::PROGRAM),
+                        secret_storage: "Google account, held by the Antigravity CLI",
+                    },
+                    data_home,
+                )?;
+                check.runtime_status = antigravity_runtime_status_from_output(&check.output).into();
+                Ok(check)
+            }
             ProviderHealthKind::CursorCli => Ok(acp_provider_health(&request.provider_id)),
             ProviderHealthKind::Environment if request.provider_id == "xai" => Ok(
                 env_provider_health("xai", request.api_key_ref.as_deref(), &["XAI_API_KEY"]),
@@ -379,17 +382,17 @@ impl ProviderHealthService {
 }
 
 fn ollama_provider_health(base_url: Option<&str>) -> ProviderHealthCheck {
-    match discover_ollama_models(base_url) {
-        Ok(discovery) => {
-            let model_summary = if discovery.models.is_empty() {
+    match crate::ollama::probe_ollama_models_summary(base_url) {
+        Ok((resolved_base_url, model_count)) => {
+            let model_summary = if model_count == 0 {
                 "Ollama is running, but no models are installed. Run `ollama pull <model>` and refresh Gyro."
                     .to_string()
             } else {
                 format!(
                     "Ollama is running at {}; {} local model{} discovered.",
-                    discovery.base_url,
-                    discovery.models.len(),
-                    if discovery.models.len() == 1 { "" } else { "s" }
+                    resolved_base_url,
+                    model_count,
+                    if model_count == 1 { "" } else { "s" }
                 )
             };
             ProviderHealthCheck {
@@ -398,7 +401,7 @@ fn ollama_provider_health(base_url: Option<&str>) -> ProviderHealthCheck {
                 // A reachable service without an installed model cannot run a
                 // chat. Keep the runtime distinct from a missing Ollama
                 // install so the UI can tell the user exactly what to do.
-                runtime_status: if discovery.models.is_empty() {
+                runtime_status: if model_count == 0 {
                     "no-models".into()
                 } else {
                     "ready".into()
@@ -437,10 +440,9 @@ fn ollama_provider_health(base_url: Option<&str>) -> ProviderHealthCheck {
 
 /// Readiness for a provider Gyro reaches over HTTPS with an API key.
 ///
-/// Asking for the model list is what proves the key works; a TCP connect would
-/// only prove the host exists. A stored key whose endpoint cannot be reached is
-/// deliberately a warning rather than a failure: an offline laptop must not
-/// make a valid key look rejected, so the message says which half failed.
+/// Model listing checks the endpoint and its authentication. A network failure
+/// is distinct from a rejected key, and some gateways restrict model listing
+/// even when the key can generate with a configured model.
 fn openai_compatible_provider_health(
     provider_id: &str,
     base_url: Option<&str>,
@@ -509,14 +511,40 @@ fn openai_compatible_provider_health(
             ),
             "ready",
         ),
-        Err(error) if api_key.is_some() => check(
-            format!("A key is stored, but the endpoint could not be reached: {error}"),
+        Err(error) => {
+            let (output, status) = openai_compatible_discovery_failure(&error, api_key.is_some());
+            check(output, status)
+        }
+    }
+}
+
+fn openai_compatible_discovery_failure(
+    error: &anyhow::Error,
+    has_key: bool,
+) -> (String, &'static str) {
+    if let Some(error) = error.downcast_ref::<crate::openai_compatible::OpenAiCompatHttpStatus>() {
+        return match error.status {
+            401 => (
+                "The endpoint requires a valid API key (HTTP 401). Check the key in Settings > Providers.".into(),
+                "not-logged-in",
+            ),
+            status => (
+                format!("The endpoint answered, but model listing returned HTTP {status}. Verify the base URL and the key's model-list access."),
+                "warning",
+            ),
+        };
+    }
+    let detail = crate::security::redact_secrets(&error.to_string());
+    if has_key {
+        (
+            format!("Could not verify the endpoint or API key: {detail}"),
             "warning",
-        ),
-        Err(error) => check(
-            format!("{endpoint} is unavailable: {error}"),
+        )
+    } else {
+        (
+            format!("Could not discover models from the local endpoint: {detail}"),
             "not-installed",
-        ),
+        )
     }
 }
 
@@ -747,6 +775,26 @@ fn env_name_from_ref(api_key_ref: Option<&str>) -> Option<String> {
         None
     } else {
         Some(candidate.to_string())
+    }
+}
+
+pub fn antigravity_runtime_status_from_output(output: &str) -> &'static str {
+    let status = provider_runtime_status_from_output(output);
+    if status != "unknown" {
+        return status;
+    }
+    let has_model_row = output.lines().any(|raw| {
+        let line = raw.trim().trim_start_matches(['*', '-', '•']).trim();
+        let Some(first) = line.split_whitespace().next() else {
+            return false;
+        };
+        let lower = first.to_ascii_lowercase();
+        lower.starts_with("gemini-") || lower.starts_with("claude-") || lower.starts_with("gpt-")
+    });
+    if has_model_row {
+        "ready"
+    } else {
+        "unknown"
     }
 }
 
@@ -1093,6 +1141,34 @@ mod tests {
     }
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn model_discovery_distinguishes_key_rejection_from_restricted_listing() {
+        for (status, expected) in [
+            ("401 Unauthorized", "not-logged-in"),
+            ("403 Forbidden", "warning"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut stream).read_line(&mut request).unwrap();
+                assert!(request.starts_with("GET /v1/models"));
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            });
+            let error =
+                openai_compat_list_models(&format!("http://{address}/v1"), "fixture").unwrap_err();
+            let (message, runtime_status) = openai_compatible_discovery_failure(&error, true);
+            server.join().unwrap();
+            assert_eq!(runtime_status, expected);
+            assert!(message.contains(&status[..3]));
+        }
+    }
 
     #[test]
     fn parses_redacted_cli_health_and_external_auth_ownership() {

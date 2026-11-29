@@ -8,6 +8,9 @@ pub(crate) struct UsagePoll<T> {
     failures: u32,
     /// How long a good reading answers every caller before the next request.
     hold: Duration,
+    /// A shorter hold for a good reading that still left something unmeasured,
+    /// and the test that recognises one.
+    partial: Option<(Duration, fn(&T) -> bool)>,
 }
 
 impl<T: Clone> UsagePoll<T> {
@@ -23,7 +26,22 @@ impl<T: Clone> UsagePoll<T> {
             cached: None,
             failures: 0,
             hold,
+            partial: None,
         }
+    }
+
+    /// Hold a reading `is_partial` flags for only `partial_hold`.
+    ///
+    /// A plan window that just opened is reported before the account has a
+    /// level for it. Holding that reading for the full `hold` left the row on
+    /// "Not reported" for minutes after the level existed.
+    pub(crate) fn holding_partial_for(
+        mut self,
+        partial_hold: Duration,
+        is_partial: fn(&T) -> bool,
+    ) -> Self {
+        self.partial = Some((partial_hold.min(self.hold), is_partial));
+        self
     }
 
     #[cfg(test)]
@@ -46,6 +64,18 @@ impl<T: Clone> UsagePoll<T> {
         fetch: impl FnOnce(&mut Duration) -> Result<T, String>,
     ) -> Result<T, String> {
         if let Some((fetched_at, until, result)) = &self.cached {
+            // A held reading can turn partial while cached, such as a window
+            // whose reset has since passed, so it is tested again on read.
+            let partial_age = match (result, self.partial) {
+                (Ok(value), Some((partial_hold, is_partial))) if is_partial(value) => {
+                    Some(partial_hold)
+                }
+                _ => None,
+            };
+            let max_age = match (max_age, partial_age) {
+                (Some(left), Some(right)) => Some(left.min(right)),
+                (left, right) => left.or(right),
+            };
             let young_enough = match (result, max_age) {
                 (Ok(_), Some(max_age)) => now < *fetched_at + max_age,
                 _ => true,
@@ -56,9 +86,12 @@ impl<T: Clone> UsagePoll<T> {
         }
         let mut cooldown = Duration::from_secs(45 * (1 << self.failures.min(4)));
         let result = fetch(&mut cooldown);
-        if result.is_ok() {
+        if let Ok(value) = &result {
             self.failures = 0;
-            cooldown = self.hold;
+            cooldown = match self.partial {
+                Some((partial_hold, is_partial)) if is_partial(value) => partial_hold,
+                _ => self.hold,
+            };
         } else {
             self.failures = self.failures.saturating_add(1);
         }
@@ -86,8 +119,8 @@ mod tests {
     use crate::{
         providers::stdout::claude_rate_limit_used_percent,
         usage::{
-            fetch::{provider_usage_windows_from_anthropic_usage, usage_refresh_fallback},
-            types::ProviderUsageSnapshot,
+            fetch::usage_refresh_fallback,
+            types::{ProviderRateLimitWindow, ProviderUsageSnapshot},
         },
     };
 
@@ -183,6 +216,29 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_reading_is_held_only_for_the_partial_hold() {
+        let mut poll = UsagePoll::holding(Duration::from_secs(300))
+            .holding_partial_for(Duration::from_secs(60), |value: &Option<i32>| {
+                value.is_none()
+            });
+        let now = Instant::now();
+        assert_eq!(poll.read(now, |_| Ok(None)), Ok(None));
+        assert_eq!(
+            poll.read(now + Duration::from_secs(59), |_| panic!("early poll")),
+            Ok(None)
+        );
+        assert_eq!(
+            poll.read(now + Duration::from_secs(60), |_| Ok(Some(4))),
+            Ok(Some(4))
+        );
+        // A complete reading keeps the full hold.
+        assert_eq!(
+            poll.read(now + Duration::from_secs(359), |_| panic!("early poll")),
+            Ok(Some(4))
+        );
+    }
+
+    #[test]
     fn retry_after_accepts_seconds_and_http_dates() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-09-12T13:00:00Z")
             .unwrap()
@@ -225,9 +281,13 @@ mod tests {
     fn failed_usage_refresh_keeps_cache_age_and_exposes_the_error() {
         let cached = ProviderUsageSnapshot {
             provider_id: "anthropic".into(),
-            windows: provider_usage_windows_from_anthropic_usage(&serde_json::json!({
-                "five_hour": {"utilization": 93}
-            })),
+            windows: vec![ProviderRateLimitWindow {
+                id: "five-hour".into(),
+                label: "5-hour limit".into(),
+                status: "warning".into(),
+                used_percent: Some(93),
+                resets_at: None,
+            }],
             fetched_at: "2026-09-12T13:00:00Z".into(),
             stale: false,
             error: None,
@@ -244,58 +304,6 @@ mod tests {
         assert_eq!(
             usage_refresh_fallback(empty, "Offline".into()).unwrap_err(),
             "Offline"
-        );
-    }
-
-    #[test]
-    fn mixed_anthropic_formats_fill_each_missing_window_without_overwriting_measured_keys() {
-        let windows = provider_usage_windows_from_anthropic_usage(&serde_json::json!({
-            "five_hour": null,
-            "seven_day": {"utilization": 52},
-            "limits": [
-                {"kind": "session", "percent": 8, "resets_at": "2026-11-01T15:00:00Z"},
-                {"kind": "weekly_all", "percent": 91},
-                {"kind": "weekly_opus", "percent": 12}
-            ]
-        }));
-        assert_eq!(windows.len(), 3);
-        assert_eq!(windows[0].id, "five-hour");
-        assert_eq!(windows[0].used_percent, Some(8));
-        assert_eq!(
-            windows[0].resets_at.as_deref(),
-            Some("2026-11-01T15:00:00Z")
-        );
-        assert_eq!(windows[1].used_percent, Some(52));
-        assert_eq!(windows[2].id, "weekly-opus");
-    }
-
-    #[test]
-    fn the_limits_list_answers_when_the_keyed_windows_are_gone() {
-        let windows = provider_usage_windows_from_anthropic_usage(&serde_json::json!({
-            "five_hour": null,
-            "seven_day": null,
-            "limits": [
-                {"kind": "session", "percent": 8, "resets_at": "2026-09-23T13:59:59Z"},
-                {"kind": "weekly_all", "percent": 84, "resets_at": "2026-09-27T16:59:59Z"},
-                {"kind": "something_new", "percent": 3}
-            ]
-        }));
-        let summary: Vec<_> = windows
-            .iter()
-            .map(|window| {
-                (
-                    window.id.as_str(),
-                    window.used_percent,
-                    window.status.as_str(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                ("five-hour", Some(8), "ok"),
-                ("weekly", Some(84), "warning")
-            ]
         );
     }
 }

@@ -1,3 +1,4 @@
+import { routineRefresh } from "../mac-resources";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { editorFilePolicy, isWorkspaceTrusted, resolveLanguage, workspaceRootForPath, type EditorBuffer, type LanguageServerState } from "@gyro-dev/ui";
@@ -74,10 +75,10 @@ export function useLanguageSessions(options: {
     const poll = () => {
       if (document.visibilityState !== "hidden") void getManager().poll();
     };
-    const interval = window.setInterval(poll, 1000);
+    const stop = routineRefresh(poll, 1000, true);
     document.addEventListener("visibilitychange", poll);
     return () => {
-      window.clearInterval(interval);
+      stop();
       document.removeEventListener("visibilitychange", poll);
     };
   }, [getManager, hasLanguageDocuments]);

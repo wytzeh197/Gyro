@@ -65,7 +65,26 @@ pub enum RetirementCoverage {
 }
 pub fn totals(conn: &Connection, task: Uuid) -> anyhow::Result<TaskTotals> {
     // UNION deduplicates reused child turns and multiple paths through the delegation graph.
-    let mut statement=conn.prepare("with recursive owned(session_id,turn_id) as (select session_id,turn_id from efficiency_task_turns where task_id=?1 union select child_session_id,child_turn_id from usage_turn_links l join owned o on l.parent_session_id=o.session_id and l.parent_turn_id=o.turn_id) select l.outcome,l.retry_count,l.wall_ms,(select tokens_json from usage_receipt_revisions r where r.usage_id=l.id order by id desc limit 1),m.price_json,m.attribution_json from usage_ledger l left join efficiency_call_metadata m on m.usage_id=l.id where exists(select 1 from owned o where o.session_id=l.session_id and o.turn_id=l.turn_id)")?;
+    // Look up the matching row IDs by session and turn, then read their receipts
+    // in ledger order. This preserves cost order and the first accounting reason.
+    let mut statement = conn.prepare(
+        "with recursive owned(session_id, turn_id) as (
+             select session_id, turn_id from efficiency_task_turns where task_id = ?1
+             union
+             select links.child_session_id, links.child_turn_id from usage_turn_links links
+             join owned on links.parent_session_id = owned.session_id and links.parent_turn_id = owned.turn_id
+         )
+         select l.outcome, l.retry_count, l.wall_ms,
+                (select tokens_json from usage_receipt_revisions r where r.usage_id = l.id order by r.id desc limit 1),
+                m.price_json, m.attribution_json
+         from usage_ledger l
+         left join efficiency_call_metadata m on m.usage_id = l.id
+         where l.rowid in (
+             select calls.rowid from owned
+             cross join usage_ledger calls on calls.session_id = owned.session_id and calls.turn_id = owned.turn_id
+         )
+         order by l.rowid",
+    )?;
     let rows = statement.query_map([task.to_string()], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -198,6 +217,74 @@ mod tests {
         assert_eq!(total.tokens.unwrap().total_tokens, 36);
         assert!(!total.verified);
     }
+
+    #[test]
+    fn task_prices_use_latest_linked_receipts_in_ledger_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::usage::ensure_usage_schema(&conn).unwrap();
+        let task = Uuid::new_v4();
+        let parent = Uuid::from_u128(2);
+        let child = Uuid::from_u128(1);
+        let parent_turn = Uuid::new_v4();
+        let child_turn = Uuid::new_v4();
+        let tokens = |input| UsageTokens::measured(Some(input), None, Some(3), None, None);
+        let record = |session_id, turn_id, input, outcome, retry_count| {
+            crate::usage::insert_usage_entry(
+                &conn,
+                &UsageEntry {
+                    session_id,
+                    turn_id: Some(turn_id),
+                    seat_id: None,
+                    provider_id: "fixture".into(),
+                    model_id: Some("fixture-model".into()),
+                    reasoning_effort: None,
+                    origin: UsageOrigin::Chat,
+                    outcome,
+                    tokens: tokens(input),
+                    wall_ms: 25,
+                    retry_count,
+                },
+            )
+            .unwrap()
+        };
+        let failed = record(parent, parent_turn, 10, UsageOutcome::Failed, 2);
+        record(parent, child_turn, 150, UsageOutcome::Done, 0);
+        record(child, parent_turn, 200, UsageOutcome::Done, 0);
+        let done = record(child, child_turn, 20, UsageOutcome::Done, 0);
+        link(&conn, task, parent, parent_turn).unwrap();
+        crate::usage_receipts::link_turn(&conn, child, child_turn, parent, parent_turn).unwrap();
+        link(&conn, task, child, child_turn).unwrap();
+
+        let price = PriceSnapshot {
+            id: "fixture-price".into(),
+            provider: "fixture".into(),
+            model: "fixture-model".into(),
+            effective_date: "2000-01-01".into(),
+            currency: "USD".into(),
+            input_micros_per_million: 1_000_000,
+            cached_micros_per_million: None,
+            cache_write_micros_per_million: None,
+            output_micros_per_million: 2_000_000,
+        };
+        for usage in [failed, done] {
+            metadata(&conn, usage, Some(&price), &Default::default()).unwrap();
+        }
+        crate::usage_receipts::append_revision(&conn, failed, tokens(30)).unwrap();
+
+        let total = totals(&conn, task).unwrap();
+        assert_eq!((total.calls, total.failed_calls, total.retries), (2, 1, 2));
+        assert_eq!(total.tokens.unwrap().total_tokens, 56);
+        assert_eq!(
+            total
+                .costs
+                .iter()
+                .map(|cost| cost.micros)
+                .collect::<Vec<_>>(),
+            [36, 26]
+        );
+        assert_eq!(total.unpriced_calls, 0);
+    }
+
     #[test]
     fn retired_bytes_survive_the_call_metadata_round_trip() {
         let attribution = crate::efficiency::context::Attribution {

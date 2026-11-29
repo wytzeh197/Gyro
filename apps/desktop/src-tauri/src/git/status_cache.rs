@@ -25,11 +25,43 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Instant, SystemTime},
 };
-pub(crate) fn git_status_cache() -> &'static Mutex<HashMap<PathBuf, (String, SourceControlStatus)>>
-{
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, SourceControlStatus)>>> =
-        OnceLock::new();
+type StatusCache = HashMap<PathBuf, (String, SourceControlStatus, Instant)>;
+
+fn git_status_cache() -> &'static Mutex<StatusCache> {
+    static CACHE: OnceLock<Mutex<StatusCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn trim_cache(
+    cache: &mut StatusCache,
+    protected: &std::collections::HashSet<PathBuf>,
+    critical: bool,
+) -> usize {
+    let mut inactive: Vec<_> = cache
+        .iter()
+        .filter(|(root, _)| !protected.contains(*root))
+        .map(|(root, entry)| (entry.2, root.clone()))
+        .collect();
+    inactive.sort_unstable();
+    let count = if critical {
+        inactive.len()
+    } else {
+        inactive.len().div_ceil(2)
+    };
+    for (_, root) in inactive.into_iter().take(count) {
+        cache.remove(&root);
+    }
+    count
+}
+
+pub(crate) fn trim_inactive(
+    protected: &std::collections::HashSet<PathBuf>,
+    critical: bool,
+) -> usize {
+    git_status_cache()
+        .lock()
+        .map(|mut cache| trim_cache(&mut cache, protected, critical))
+        .unwrap_or(0)
 }
 
 /// `files` are relative to `workspace`, which is the cache key; `repo_root`
@@ -114,8 +146,8 @@ pub(crate) fn git_status_stamp(
 }
 
 pub(crate) fn cached_git_status(repo_root: &Path, stamp: &str) -> Option<SourceControlStatus> {
-    let cache = git_status_cache().lock().ok()?;
-    let (cached_stamp, status) = cache.get(repo_root)?;
+    let mut cache = git_status_cache().lock().ok()?;
+    let (cached_stamp, status, used) = cache.get_mut(repo_root)?;
     if cached_stamp != stamp
         || status.stats_partial
         || status.history_error.is_some()
@@ -128,6 +160,7 @@ pub(crate) fn cached_git_status(repo_root: &Path, stamp: &str) -> Option<SourceC
         // detail reads even when the working tree has not changed.
         return None;
     }
+    *used = Instant::now();
     let mut status = status.clone();
     status.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
     Some(status)
@@ -140,13 +173,14 @@ pub(crate) fn store_git_status(repo_root: PathBuf, stamp: String, status: Source
     // A preparation snapshot carries no line stats, so it only ever fills a gap:
     // it must not displace the detailed snapshot whose stamp gates the reuse.
     if !stamp.is_empty() || !cache.contains_key(&repo_root) {
-        cache.insert(repo_root.clone(), (stamp, status));
+        cache.insert(repo_root.clone(), (stamp, status, Instant::now()));
     }
     while cache.len() > MAX_GIT_STATUS_CACHES {
         let oldest = cache
-            .keys()
-            .find(|path| *path != &repo_root)
-            .cloned()
+            .iter()
+            .filter(|(path, _)| *path != &repo_root)
+            .min_by_key(|(_, (_, _, used))| *used)
+            .map(|(path, _)| path.clone())
             .or_else(|| cache.keys().next().cloned());
         let Some(path) = oldest else {
             break;
@@ -157,8 +191,11 @@ pub(crate) fn store_git_status(repo_root: PathBuf, stamp: String, status: Source
 
 /// The last snapshot any read stored for this repository.
 pub(crate) fn last_git_status(repo_root: &Path) -> Option<SourceControlStatus> {
-    let cache = git_status_cache().lock().ok()?;
-    cache.get(repo_root).map(|(_, status)| status.clone())
+    let mut cache = git_status_cache().lock().ok()?;
+    cache.get_mut(repo_root).map(|(_, status, used)| {
+        *used = Instant::now();
+        status.clone()
+    })
 }
 
 /// A read that failed says nothing about what changed, so it must never be
@@ -809,6 +846,28 @@ mod tests {
     use super::*;
     use crate::git::{commands::git_stage_blocking, types::GitStageRequest};
     use std::{process::Command, time::Duration};
+
+    #[test]
+    fn pressure_trims_oldest_inactive_status_snapshots() {
+        let mut cache = StatusCache::new();
+        let start = Instant::now();
+        for i in 0..5 {
+            cache.insert(
+                PathBuf::from(i.to_string()),
+                (
+                    String::new(),
+                    git_status_read_failure(None, String::new(), false),
+                    start + Duration::from_secs(i),
+                ),
+            );
+        }
+        let protected = std::collections::HashSet::from([PathBuf::from("0")]);
+        assert_eq!(trim_cache(&mut cache, &protected, false), 2);
+        assert!(!cache.contains_key(Path::new("1")));
+        assert!(!cache.contains_key(Path::new("2")));
+        assert_eq!(trim_cache(&mut cache, &protected, true), 2);
+        assert!(cache.contains_key(Path::new("0")));
+    }
 
     fn git(repo: &Path, args: &[&str]) -> std::process::Output {
         Command::new("git")

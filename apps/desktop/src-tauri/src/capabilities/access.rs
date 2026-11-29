@@ -114,6 +114,48 @@ pub(crate) fn capability_path_is_sensitive_in_workspace(
     ))
 }
 
+pub(crate) fn capability_mutation_touches_sensitive_path(
+    workspace: &Path,
+    capability_id: CapabilityId,
+    arguments: &serde_json::Value,
+) -> anyhow::Result<bool> {
+    if !matches!(
+        capability_id,
+        CapabilityId::WorkspaceEdit
+            | CapabilityId::WorkspaceProposeEdit
+            | CapabilityId::WorkspaceCreatePath
+            | CapabilityId::WorkspaceRenamePath
+            | CapabilityId::WorkspaceMovePath
+            | CapabilityId::WorkspaceDuplicatePath
+            | CapabilityId::WorkspaceDeletePath
+    ) {
+        return Ok(false);
+    }
+    let check_field = |field: &str| -> anyhow::Result<bool> {
+        let Some(raw) = arguments
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(false);
+        };
+        let normalized = gyro_core::normalize_capability_relative_path(raw)?;
+        capability_path_is_sensitive_in_workspace(workspace, &normalized)
+    };
+    if check_field("path")? {
+        return Ok(true);
+    }
+    if matches!(
+        capability_id,
+        CapabilityId::WorkspaceRenamePath | CapabilityId::WorkspaceMovePath
+    ) && check_field("destination")?
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 pub(crate) fn effective_capability_class(
     workspace: &Path,
     capability_id: CapabilityId,
@@ -135,8 +177,6 @@ pub(crate) fn effective_capability_class(
             | CapabilityId::CodeSymbols
             | CapabilityId::CodeFormat
             | CapabilityId::WorkspaceGitBlame
-            | CapabilityId::WorkspaceGitShow
-            | CapabilityId::WorkspaceGitLog
     ) {
         let path = gyro_core::normalize_capability_relative_path(capability_argument_string(
             arguments, "path",
@@ -144,6 +184,26 @@ pub(crate) fn effective_capability_class(
         // Classify the resolved target as well as the requested name. An
         // ordinary-looking symlink must not bypass sensitive-read approval.
         if capability_path_is_sensitive_in_workspace(workspace, &path)? {
+            return Ok(CapabilityClass::WorkspaceSensitiveRead);
+        }
+    }
+    if matches!(
+        capability_id,
+        CapabilityId::WorkspaceGitShow | CapabilityId::WorkspaceGitLog
+    ) {
+        let optional_path = arguments
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(gyro_core::normalize_capability_relative_path)
+            .transpose()?;
+        if let Some(path) = optional_path {
+            if capability_path_is_sensitive_in_workspace(workspace, &path)? {
+                return Ok(CapabilityClass::WorkspaceSensitiveRead);
+            }
+        } else if capability_id == CapabilityId::WorkspaceGitShow {
+            // Whole-commit diffs can expose committed sensitive files, matching WorkspaceDiff.
             return Ok(CapabilityClass::WorkspaceSensitiveRead);
         }
     }
@@ -181,15 +241,21 @@ pub(crate) fn capability_permission_classes(
     arguments: &serde_json::Value,
 ) -> anyhow::Result<Vec<CapabilityClass>> {
     let effective = effective_capability_class(workspace, capability_id, arguments)?;
-    if capability_uses_language_server(capability_id) {
+    let mut classes = if capability_uses_language_server(capability_id) {
         let mut classes = vec![CapabilityClass::TerminalExecute];
         if effective == CapabilityClass::WorkspaceSensitiveRead {
             classes.push(effective);
         }
-        Ok(classes)
+        classes
     } else {
-        Ok(vec![effective])
+        vec![effective]
+    };
+    if capability_mutation_touches_sensitive_path(workspace, capability_id, arguments)?
+        && !classes.contains(&CapabilityClass::WorkspaceSensitiveRead)
+    {
+        classes.push(CapabilityClass::WorkspaceSensitiveRead);
     }
+    Ok(classes)
 }
 
 /// Models cannot list Workspace tasks, so an unknown id names the valid ones
@@ -295,7 +361,6 @@ pub(crate) fn browser_observation(
     app: &tauri::AppHandle,
     owned: &ModelBrowserResource,
     status: &serde_json::Value,
-    page: Option<serde_json::Value>,
     screenshot: Option<BrowserPreviewCapture>,
     console: Vec<session_browser::BrowserConsoleEntry>,
     network: Vec<session_browser::BrowserNetworkEntry>,
@@ -330,7 +395,6 @@ pub(crate) fn browser_observation(
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let structured_page = page.is_some();
     let screenshot_captured = screenshot.is_some();
     Ok(BrowserObservation {
         schema: BROWSER_OBSERVATION_SCHEMA_V1,
@@ -351,11 +415,11 @@ pub(crate) fn browser_observation(
         visible: snapshot.visible,
         viewport: status.get("viewport").cloned(),
         history: status.get("history").cloned(),
-        page,
+        page: None,
         screenshot,
         diagnostics: BrowserObservationDiagnostics { console, network },
         evidence: BrowserObservationEvidence {
-            structured_page,
+            structured_page: false,
             screenshot_captured,
             // A capture path lets Gyro render evidence for the user, but the
             // provider tools currently receive JSON rather than PNG bytes.
@@ -367,6 +431,17 @@ pub(crate) fn browser_observation(
         },
         framing: BROWSER_OBSERVATION_FRAMING,
     })
+}
+
+pub(crate) fn browser_page_observation(
+    app: &tauri::AppHandle,
+    owned: &ModelBrowserResource,
+    page: serde_json::Value,
+) -> anyhow::Result<BrowserObservation> {
+    let mut observation = browser_observation(app, owned, &page, None, Vec::new(), Vec::new())?;
+    observation.page = Some(page);
+    observation.evidence.structured_page = true;
+    Ok(observation)
 }
 
 pub(crate) fn remember_model_browser_resource(
@@ -428,6 +503,26 @@ pub(crate) fn browser_capability_origin_scope(
     Ok(("origin".into(), origin))
 }
 
+pub(crate) const MAX_WEB_SEARCH_QUERY_CHARS: usize = 512;
+
+pub(crate) fn browser_destination_url(
+    capability_id: CapabilityId,
+    arguments: &serde_json::Value,
+) -> anyhow::Result<url::Url> {
+    if capability_id == CapabilityId::WebSearch {
+        let query = capability_argument_string(arguments, "query")?;
+        anyhow::ensure!(
+            query.chars().count() <= MAX_WEB_SEARCH_QUERY_CHARS && !query.contains('\0'),
+            "query must be at most {MAX_WEB_SEARCH_QUERY_CHARS} characters and contain no null bytes"
+        );
+        let mut url = url::Url::parse("https://search.brave.com/search")?;
+        url.query_pairs_mut().append_pair("q", query);
+        return Ok(url);
+    }
+    session_browser::parse_navigable_url(capability_argument_string(arguments, "url")?)
+        .map_err(anyhow::Error::msg)
+}
+
 pub(crate) fn capability_grant_scope(
     capability_id: CapabilityId,
     arguments: &serde_json::Value,
@@ -441,20 +536,38 @@ pub(crate) fn capability_grant_scope(
         | CapabilityId::CodeHover
         | CapabilityId::CodeSymbols
         | CapabilityId::CodeFormat
-        | CapabilityId::WorkspaceGitBlame
-        | CapabilityId::WorkspaceGitShow
-        | CapabilityId::WorkspaceGitLog => Ok((
+        | CapabilityId::WorkspaceGitBlame => Ok((
             "path".into(),
             gyro_core::normalize_capability_relative_path(capability_argument_string(
                 arguments, "path",
             )?)?,
         )),
-        CapabilityId::BrowserOpen | CapabilityId::BrowserNavigate | CapabilityId::WebFetch => {
-            let url =
-                session_browser::parse_navigable_url(capability_argument_string(arguments, "url")?)
-                    .map_err(anyhow::Error::msg)?;
-            let origin = url.origin().ascii_serialization();
-            Ok(("origin".into(), origin))
+        CapabilityId::WorkspaceGitShow | CapabilityId::WorkspaceGitLog => {
+            if let Some(raw_path) = arguments
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Ok((
+                    "path".into(),
+                    gyro_core::normalize_capability_relative_path(raw_path)?,
+                ))
+            } else {
+                let mut digest = Sha256::new();
+                digest.update(serde_json::to_vec(arguments)?);
+                Ok((
+                    "call".into(),
+                    format!("{}:{:x}", capability_id, digest.finalize()),
+                ))
+            }
+        }
+        CapabilityId::BrowserOpen
+        | CapabilityId::BrowserNavigate
+        | CapabilityId::WebFetch
+        | CapabilityId::WebSearch => {
+            let url = browser_destination_url(capability_id, arguments)?;
+            Ok(("origin".into(), url.origin().ascii_serialization()))
         }
         CapabilityId::WorkspaceOpenFolder => Ok((
             "folder".into(),
@@ -484,6 +597,46 @@ pub(crate) fn capability_grant_scope(
     }
 }
 
+#[cfg(test)]
+#[test]
+fn web_search_uses_the_search_engine_origin_and_encodes_the_query() {
+    let query = "Gyro & Rust #2 ☀";
+    let arguments = serde_json::json!({"query": query, "url": "https://example.com"});
+    let url = browser_destination_url(CapabilityId::WebSearch, &arguments).unwrap();
+    assert_eq!(url.path(), "/search");
+    assert!(url.fragment().is_none());
+    let mut pairs = url.query_pairs();
+    let (key, value) = pairs.next().unwrap();
+    assert_eq!(key, "q");
+    assert_eq!(value, query);
+    assert!(pairs.next().is_none());
+    assert_eq!(
+        capability_grant_scope(CapabilityId::WebSearch, &arguments).unwrap(),
+        ("origin".into(), "https://search.brave.com".into())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn web_search_requires_a_bounded_query_and_no_workspace_root() {
+    let schema = super::mcp_server::desktop_capability_tool_schema(CapabilityId::WebSearch);
+    assert_eq!(schema["required"], serde_json::json!(["query"]));
+    assert_eq!(
+        schema["properties"]["query"]["maxLength"],
+        MAX_WEB_SEARCH_QUERY_CHARS
+    );
+    assert!(schema["properties"].get("rootId").is_none());
+
+    for arguments in [
+        serde_json::json!({"url": "https://example.com"}),
+        serde_json::json!({"query": "  "}),
+        serde_json::json!({"query": "a".repeat(MAX_WEB_SEARCH_QUERY_CHARS + 1)}),
+        serde_json::json!({"query": "a\0b"}),
+    ] {
+        assert!(capability_grant_scope(CapabilityId::WebSearch, &arguments).is_err());
+    }
+}
+
 pub(crate) fn capability_access_rank(access: CapabilityAccess) -> u8 {
     match access {
         CapabilityAccess::Deny => 0,
@@ -507,6 +660,203 @@ pub(crate) fn capability_full_access_enabled(config: &GyroConfig) -> bool {
     config.full_access && !config.require_command_approval && !config.require_file_edit_approval
 }
 
+/// Approve for Me applies in-project file changes for every provider.
+/// Plan and Council never do. Ask for Approval still reviews them.
+/// File edits and the recoverable path changes below share this one rule.
+pub(crate) fn approve_for_me_applies_file_changes(
+    config: &GyroConfig,
+    mode: CapabilityRunMode,
+) -> bool {
+    mode == CapabilityRunMode::Normal && !config.require_file_edit_approval
+}
+
+/// `git pull --ff-only` of the current branch. Anything with another flag,
+/// a refspec, or a different branch still asks.
+pub(crate) enum FastForwardPull<'a> {
+    /// `git pull --ff-only`, using the branch's configured upstream.
+    Upstream,
+    /// `git pull --ff-only <remote>`, which must be that upstream's remote.
+    Remote(&'a str),
+    /// `git pull --ff-only <remote> <branch>`, and `<branch>` is the current one.
+    Branch { remote: &'a str, reference: &'a str },
+}
+
+/// One remote or ref name. A leading dash, a refspec, or `..` is not a name.
+fn git_pull_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.starts_with('-')
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.ends_with('.')
+        && !value.contains("..")
+        && !value.contains('@')
+        && !value.contains(':')
+        && !value.contains('\\')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/'))
+}
+
+pub(crate) fn parse_fast_forward_pull<'a>(
+    program: &str,
+    args: &'a [String],
+) -> Option<FastForwardPull<'a>> {
+    if program != "git"
+        || args.first().map(String::as_str) != Some("pull")
+        || args.get(1).map(String::as_str) != Some("--ff-only")
+        || args.len() > 4
+    {
+        return None;
+    }
+    match args.len() {
+        2 => Some(FastForwardPull::Upstream),
+        3 if git_pull_name(&args[2]) => Some(FastForwardPull::Remote(&args[2])),
+        4 if git_pull_name(&args[2]) && git_pull_name(&args[3]) => Some(FastForwardPull::Branch {
+            remote: &args[2],
+            reference: &args[3],
+        }),
+        _ => None,
+    }
+}
+
+/// The declared HTTPS hosts are exactly the configured remote's host.
+pub(crate) fn fast_forward_pull_reaches_only_its_remote(
+    hosts: &std::collections::BTreeSet<String>,
+    remote_url: &str,
+) -> bool {
+    match super::command_network::git_remote_host(remote_url) {
+        Some(host) => hosts.len() == 1 && hosts.contains(&host),
+        None => false,
+    }
+}
+
+/// Path changes Approve for Me allows alongside file edits: each stays inside
+/// the project and never overwrites an existing entry. Delete, undo (which can
+/// remove a file the person created) and Git commit keep asking.
+pub(crate) fn approve_for_me_covers_path_change(capability_id: CapabilityId) -> bool {
+    matches!(
+        capability_id,
+        CapabilityId::WorkspaceCreatePath
+            | CapabilityId::WorkspaceRenamePath
+            | CapabilityId::WorkspaceMovePath
+            | CapabilityId::WorkspaceDuplicatePath
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn approve_for_me_allows_recoverable_path_changes_but_still_asks_for_the_rest() {
+    let mut config = GyroConfig::default();
+    config.full_access = false;
+    config.require_command_approval = false;
+    config.require_file_edit_approval = false;
+    assert!(approve_for_me_applies_file_changes(
+        &config,
+        CapabilityRunMode::Normal
+    ));
+    for mode in [CapabilityRunMode::Plan, CapabilityRunMode::Council] {
+        assert!(!approve_for_me_applies_file_changes(&config, mode));
+    }
+    config.require_file_edit_approval = true;
+    assert!(!approve_for_me_applies_file_changes(
+        &config,
+        CapabilityRunMode::Normal
+    ));
+
+    for id in [
+        CapabilityId::WorkspaceCreatePath,
+        CapabilityId::WorkspaceRenamePath,
+        CapabilityId::WorkspaceMovePath,
+        CapabilityId::WorkspaceDuplicatePath,
+    ] {
+        assert!(approve_for_me_covers_path_change(id), "{id}");
+    }
+    for id in [
+        CapabilityId::WorkspaceDeletePath,
+        CapabilityId::WorkspaceUndoPath,
+        CapabilityId::WorkspaceGitCommit,
+        CapabilityId::WorkspaceOpenFolder,
+        CapabilityId::WorkspaceRunCommand,
+    ] {
+        assert!(!approve_for_me_covers_path_change(id), "{id}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fast_forward_pull_of_the_current_branch_is_the_only_routine_git_network_command() {
+    let pull = |args: &[&str]| {
+        args.iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        parse_fast_forward_pull("git", &pull(&["pull", "--ff-only", "origin", "v0.2.0"])),
+        Some(FastForwardPull::Branch {
+            remote: "origin",
+            reference: "v0.2.0"
+        })
+    ));
+    assert!(matches!(
+        parse_fast_forward_pull("git", &pull(&["pull", "--ff-only"])),
+        Some(FastForwardPull::Upstream)
+    ));
+    assert!(matches!(
+        parse_fast_forward_pull(
+            "git",
+            &pull(&["pull", "--ff-only", "origin", "refs/heads/v0.2.0"])
+        ),
+        Some(FastForwardPull::Branch {
+            remote: "origin",
+            reference: "refs/heads/v0.2.0"
+        })
+    ));
+    for (program, args) in [
+        ("git", pull(&["pull", "origin", "v0.2.0"])),
+        ("git", pull(&["pull", "--ff-only", "--rebase", "origin"])),
+        (
+            "git",
+            pull(&["pull", "--ff-only", "origin", "v0.2.0", "--tags"]),
+        ),
+        ("git", pull(&["pull", "--ff-only", "origin", "main:main"])),
+        (
+            "git",
+            pull(&["-c", "core.sshCommand=touch", "pull", "--ff-only"]),
+        ),
+        ("git", pull(&["pull", "--ff-only", "--upload-pack=touch"])),
+        (
+            "/usr/bin/git",
+            pull(&["pull", "--ff-only", "origin", "v0.2.0"]),
+        ),
+    ] {
+        assert!(
+            parse_fast_forward_pull(program, &args).is_none(),
+            "{args:?}"
+        );
+    }
+
+    let github = std::collections::BTreeSet::from(["github.com".to_string()]);
+    assert!(fast_forward_pull_reaches_only_its_remote(
+        &github,
+        "https://github.com/wytzeh197/Gyro.git"
+    ));
+    assert!(fast_forward_pull_reaches_only_its_remote(
+        &github,
+        "git@github.com:wytzeh197/Gyro.git"
+    ));
+    let extra =
+        std::collections::BTreeSet::from(["github.com".to_string(), "evil.example".to_string()]);
+    assert!(!fast_forward_pull_reaches_only_its_remote(
+        &extra,
+        "https://github.com/wytzeh197/Gyro.git"
+    ));
+    assert!(!fast_forward_pull_reaches_only_its_remote(
+        &github,
+        "https://gitlab.com/wytzeh197/Gyro.git"
+    ));
+}
+
 pub(crate) fn capability_access_with_full_access(
     bound: &BoundProviderCapabilityContext,
     current: &ProjectCapabilityPolicy,
@@ -516,7 +866,7 @@ pub(crate) fn capability_access_with_full_access(
     full_access: bool,
 ) -> CapabilityAccess {
     // The composer permission mode is authoritative for normal runs. Plan and
-    // Council retain their read-only/advisory contract even with Full access.
+    // Council retain their read-only/advisory contract even with Full Access.
     if full_access && bound.policy.mode == CapabilityRunMode::Normal {
         return CapabilityAccess::Allow;
     }

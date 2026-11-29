@@ -84,6 +84,7 @@ const RECOMMENDED_TAG = /\s*[([]\s*recommended\s*[)\]]\s*/i;
 
 // Only promote explicit choice questions, never code examples or arbitrary prose.
 export function parseChatQuestions(message: string): ChatQuestion[] {
+  if (!message.includes("?")) return [];
   const text = message.replace(/```[\s\S]*?```/g, "").trim();
   const lines = text.replace(/\?\s+-\s+/g, "?\n- ").split(/\r?\n/);
   const questions: ChatQuestion[] = [];

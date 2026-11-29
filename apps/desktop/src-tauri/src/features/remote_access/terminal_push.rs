@@ -1,9 +1,6 @@
 use super::Runtime;
 use crate::terminal::types::{TerminalOutputCursor, TerminalProcessManager};
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tauri::Manager;
 
 pub(super) fn start(runtime: &Arc<Runtime>) -> tokio::task::JoinHandle<()> {
@@ -16,22 +13,12 @@ pub(super) fn start(runtime: &Arc<Runtime>) -> tokio::task::JoinHandle<()> {
             if matches!(first, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                 break;
             }
-            // Coalesce busy PTYs; empty terminals do no work and send no traffic.
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            let mut dirty = HashSet::new();
-            let mut all = first.is_err();
-            if let Ok(pane) = first {
-                dirty.insert(pane);
-            }
-            loop {
-                match changed.try_recv() {
-                    Ok(pane) => {
-                        dirty.insert(pane);
-                    }
-                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => all = true,
-                    Err(_) => break,
-                }
-            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let Some(changes) =
+                crate::terminal_process::collect_output_changes(&mut changed, first)
+            else {
+                break;
+            };
             let Some(runtime) = weak.upgrade() else {
                 break;
             };
@@ -51,8 +38,19 @@ pub(super) fn start(runtime: &Arc<Runtime>) -> tokio::task::JoinHandle<()> {
                     .unwrap_or_default();
                 cursors.retain(|id, _| panes.iter().any(|(pane, _, _)| pane == id));
                 let manager = runtime.app.state::<TerminalProcessManager>();
+                // Local workspace panes carry their own session binding. Send only a
+                // change notice; the subsequent read validates the current pane and root.
+                let mut dirty_sessions = std::collections::HashSet::new();
+                for pane in &changes.panes {
+                    if let Some(session) = manager.shared_session(pane) {
+                        dirty_sessions.insert(session);
+                    }
+                }
+                for session in dirty_sessions {
+                    runtime.publish(&session, "terminalChanged", serde_json::Value::Null);
+                }
                 for (pane, session, peer) in panes {
-                    if !all && !dirty.contains(&pane) {
+                    if !changes.missed && !changes.panes.contains(&pane) {
                         continue;
                     }
                     let previous = cursors.get(&pane);

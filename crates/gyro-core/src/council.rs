@@ -3,6 +3,7 @@
 //! MVP seats cannot use tools or mutate the workspace. Full bodies live as
 //! session-private artifacts; session events hold summaries and refs.
 
+use crate::model_roles::ModelRoleTarget;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -139,13 +140,83 @@ pub struct CouncilPreset {
     pub seat_provider_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_model_ids: BTreeMap<String, Option<String>>,
+    /// Structured per-seat targets supporting per-seat effort, fast mode, and
+    /// multiple models from the same provider. Derived from `seat_provider_ids`
+    /// and `seat_model_ids` when absent on legacy configs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<ModelRoleTarget>,
     pub synthesizer_provider_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthesizer_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesizer_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthesizer_fast_mode: Option<bool>,
     #[serde(default)]
     pub tool_policy: CouncilToolPolicy,
     #[serde(default)]
     pub built_in: bool,
+}
+
+impl CouncilPreset {
+    /// Returns the effective ordered list of seat targets, falling back to
+    /// legacy `seat_provider_ids` + `seat_model_ids` when `seats` is empty.
+    pub fn resolved_seats(&self) -> Vec<ModelRoleTarget> {
+        if !self.seats.is_empty() {
+            return self
+                .seats
+                .iter()
+                .cloned()
+                .filter_map(ModelRoleTarget::normalized)
+                .collect();
+        }
+        self.seat_provider_ids
+            .iter()
+            .filter_map(|provider_id| {
+                let model_id = self
+                    .seat_model_ids
+                    .get(provider_id)
+                    .and_then(|value| value.clone());
+                ModelRoleTarget {
+                    provider_id: provider_id.clone(),
+                    model_id,
+                    reasoning_effort: None,
+                    fast_mode: None,
+                }
+                .normalized()
+            })
+            .collect()
+    }
+
+    pub fn normalized(mut self) -> Self {
+        let resolved = self.resolved_seats();
+        let mut seen = std::collections::HashSet::new();
+        let mut unique_seats = Vec::new();
+        for seat in resolved {
+            if seen.insert(seat.identity_key()) {
+                unique_seats.push(seat);
+            }
+        }
+        self.seat_provider_ids = unique_seats
+            .iter()
+            .map(|seat| seat.provider_id.clone())
+            .collect();
+        let mut legacy_models = BTreeMap::new();
+        for seat in &unique_seats {
+            if let Some(model_id) = &seat.model_id {
+                legacy_models
+                    .entry(seat.provider_id.clone())
+                    .or_insert_with(|| Some(model_id.clone()));
+            }
+        }
+        self.seat_model_ids = legacy_models;
+        self.seats = unique_seats;
+        self.synthesizer_reasoning_effort = self
+            .synthesizer_reasoning_effort
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        self
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -231,7 +302,10 @@ impl CouncilConfig {
             }
         }
         built_ins.extend(custom);
-        self.presets = built_ins;
+        self.presets = built_ins
+            .into_iter()
+            .map(CouncilPreset::normalized)
+            .collect();
         if !self
             .presets
             .iter()
@@ -257,11 +331,15 @@ pub fn built_in_council_presets() -> Vec<CouncilPreset> {
             ),
             seat_provider_ids: vec!["anthropic".into(), "openai".into()],
             seat_model_ids: BTreeMap::new(),
+            seats: Vec::new(),
             synthesizer_provider_id: "anthropic".into(),
             synthesizer_model_id: None,
+            synthesizer_reasoning_effort: None,
+            synthesizer_fast_mode: None,
             tool_policy: CouncilToolPolicy::None,
             built_in: true,
-        },
+        }
+        .normalized(),
         CouncilPreset {
             id: "strong-reasoning".into(),
             name: "Strong reasoning council".into(),
@@ -270,22 +348,30 @@ pub fn built_in_council_presets() -> Vec<CouncilPreset> {
             ),
             seat_provider_ids: vec!["anthropic".into(), "openai".into(), "xai".into()],
             seat_model_ids: BTreeMap::new(),
+            seats: Vec::new(),
             synthesizer_provider_id: "anthropic".into(),
             synthesizer_model_id: None,
+            synthesizer_reasoning_effort: None,
+            synthesizer_fast_mode: None,
             tool_policy: CouncilToolPolicy::None,
             built_in: true,
-        },
+        }
+        .normalized(),
         CouncilPreset {
             id: "cheap-local".into(),
             name: "Cheap + local council".into(),
             description: Some("Lower-cost and local-capable seats when available.".into()),
             seat_provider_ids: vec!["kimi".into(), "antigravity".into()],
             seat_model_ids: BTreeMap::new(),
+            seats: Vec::new(),
             synthesizer_provider_id: "kimi".into(),
             synthesizer_model_id: None,
+            synthesizer_reasoning_effort: None,
+            synthesizer_fast_mode: None,
             tool_policy: CouncilToolPolicy::None,
             built_in: true,
-        },
+        }
+        .normalized(),
     ]
 }
 
@@ -329,6 +415,10 @@ pub struct CouncilSeat {
     pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
     pub status: CouncilSeatStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<DateTime<Utc>>,
@@ -621,14 +711,47 @@ pub fn final_run_status(
     }
 }
 
+fn seat_display_label(seat: &CouncilSeat, duplicate_provider_label: bool) -> String {
+    if !duplicate_provider_label {
+        return seat.provider_label.clone();
+    }
+    let mut parts = Vec::new();
+    if let Some(model) = seat.model_label.as_deref().or(seat.model_id.as_deref()) {
+        parts.push(model.to_string());
+    }
+    if seat.fast_mode == Some(true) {
+        parts.push("fast".into());
+    }
+    if let Some(effort) = seat.reasoning_effort.as_deref() {
+        parts.push(effort.to_string());
+    }
+    if parts.is_empty() {
+        seat.provider_label.clone()
+    } else {
+        format!("{} ({})", seat.provider_label, parts.join(", "))
+    }
+}
+
 pub fn seat_label_map(seats: &[CouncilSeat]) -> BTreeMap<Uuid, String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for seat in seats {
+        *counts.entry(seat.provider_label.as_str()).or_insert(0) += 1;
+    }
     seats
         .iter()
-        .map(|seat| (seat.id, seat.provider_label.clone()))
+        .map(|seat| {
+            let duplicate = counts
+                .get(seat.provider_label.as_str())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            (seat.id, seat_display_label(seat, duplicate))
+        })
         .collect()
 }
 
 pub fn successful_seat_answers(seats: &[CouncilSeat]) -> Vec<CouncilSeatAnswer> {
+    let labels = seat_label_map(seats);
     seats
         .iter()
         .filter(|seat| seat.status == CouncilSeatStatus::Done)
@@ -636,7 +759,10 @@ pub fn successful_seat_answers(seats: &[CouncilSeat]) -> Vec<CouncilSeatAnswer> 
             let raw = seat.raw_output.as_ref()?.clone();
             Some(CouncilSeatAnswer {
                 seat_id: seat.id,
-                label: seat.provider_label.clone(),
+                label: labels
+                    .get(&seat.id)
+                    .cloned()
+                    .unwrap_or_else(|| seat.provider_label.clone()),
                 provider_id: seat.provider_id.clone(),
                 model_id: seat.model_id.clone(),
                 raw_output: raw,
@@ -1050,7 +1176,7 @@ fn extract_json_object(raw: &str) -> Option<&str> {
         .or_else(|| after.strip_prefix("JSON"))
         .unwrap_or(after)
         .trim_start_matches(['\r', '\n']);
-    let end = after.find("```")?;
+    let end = after.rfind("```")?;
     let inner = after[..end].trim();
     if inner.starts_with('{') {
         Some(inner)
@@ -1293,8 +1419,11 @@ mod tests {
                 description: None,
                 seat_provider_ids: vec!["openai".into(), "anthropic".into()],
                 seat_model_ids: BTreeMap::new(),
+                seats: Vec::new(),
                 synthesizer_provider_id: "openai".into(),
                 synthesizer_model_id: None,
+                synthesizer_reasoning_effort: None,
+                synthesizer_fast_mode: None,
                 tool_policy: CouncilToolPolicy::None,
                 built_in: false,
             }],
@@ -1340,6 +1469,8 @@ mod tests {
                     provider_label: "Claude".into(),
                     model_id: None,
                     model_label: None,
+                    reasoning_effort: None,
+                    fast_mode: None,
                     status: CouncilSeatStatus::Done,
                     started_at: None,
                     completed_at: None,
@@ -1356,6 +1487,8 @@ mod tests {
                     provider_label: "Codex".into(),
                     model_id: None,
                     model_label: None,
+                    reasoning_effort: None,
+                    fast_mode: None,
                     status: CouncilSeatStatus::Done,
                     started_at: None,
                     completed_at: None,
@@ -1504,6 +1637,8 @@ Ship advisory council first.
             provider_label: "Codex".into(),
             model_id: None,
             model_label: None,
+            reasoning_effort: None,
+            fast_mode: None,
             status,
             started_at: None,
             completed_at: None,
@@ -1597,5 +1732,53 @@ Ship advisory council first.
             let mode = fs::metadata(&second).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "artifact bodies must stay private");
         }
+    }
+
+    #[test]
+    fn structured_seats_support_effort_fast_mode_and_same_provider_disambiguation() {
+        let preset = CouncilPreset {
+            id: "same-provider".into(),
+            name: "Same provider pair".into(),
+            description: None,
+            seat_provider_ids: Vec::new(),
+            seat_model_ids: BTreeMap::new(),
+            seats: vec![
+                ModelRoleTarget {
+                    provider_id: "openai".into(),
+                    model_id: Some("gpt-6.1-sol".into()),
+                    reasoning_effort: Some("xhigh".into()),
+                    fast_mode: Some(true),
+                },
+                ModelRoleTarget {
+                    provider_id: "openai".into(),
+                    model_id: Some("gpt-6.1-sol".into()),
+                    reasoning_effort: Some("high".into()),
+                    fast_mode: Some(false),
+                },
+            ],
+            synthesizer_provider_id: "anthropic".into(),
+            synthesizer_model_id: Some("claude-opus-5-5".into()),
+            synthesizer_reasoning_effort: Some("HIGH".into()),
+            synthesizer_fast_mode: None,
+            tool_policy: CouncilToolPolicy::None,
+            built_in: false,
+        }
+        .normalized();
+
+        assert_eq!(preset.seats.len(), 2);
+        assert_eq!(preset.seat_provider_ids, vec!["openai", "openai"]);
+        assert_eq!(preset.synthesizer_reasoning_effort.as_deref(), Some("high"));
+
+        let mut seat_a = sample_seat(CouncilSeatStatus::Done);
+        seat_a.model_label = Some("GPT-6.1 Sol".into());
+        seat_a.reasoning_effort = Some("xhigh".into());
+        seat_a.fast_mode = Some(true);
+        let mut seat_b = sample_seat(CouncilSeatStatus::Done);
+        seat_b.model_label = Some("GPT-6.1 Sol".into());
+        seat_b.reasoning_effort = Some("high".into());
+        let labels = seat_label_map(&[seat_a.clone(), seat_b.clone()]);
+        assert_ne!(labels[&seat_a.id], labels[&seat_b.id]);
+        assert!(labels[&seat_a.id].contains("fast"));
+        assert!(labels[&seat_a.id].contains("xhigh"));
     }
 }

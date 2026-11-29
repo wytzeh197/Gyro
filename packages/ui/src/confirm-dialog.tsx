@@ -1,14 +1,14 @@
 /**
  * The in-app confirmation dialog.
  *
- * Replaces the stock macOS alert (and the browser's `window.confirm`) with a
- * Gyro surface: same card, scrim and buttons as the text prompt, with the
- * confirm button named after what it does ("Discard", "Move to Trash") and
- * tinted red when the action loses work.
+ * Replaces the stock macOS alert (and the browser's `window.confirm`) with the
+ * AlertDialog primitive, with the confirm button named after what it does
+ * ("Discard", "Move to Trash") and tinted red when the action loses work.
  */
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle, Info, ShieldAlert } from "./icons";
+import { AlertDialog, Button } from "./primitives";
 import "./text-prompt.css";
 
 export type ConfirmDialogOptions = {
@@ -16,13 +16,18 @@ export type ConfirmDialogOptions = {
   title?: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  tone?: "danger" | "default";
+  tone?: "danger" | "default" | "permission";
+  detail?: { label: string; value: string };
 };
 
 type Verb = { pattern: RegExp; label: string; danger: boolean };
 
 const VERBS: Verb[] = [
-  { pattern: /\bto the (host's )?trash\b/i, label: "Move to Trash", danger: true },
+  {
+    pattern: /\bto the (host's )?trash\b/i,
+    label: "Move to Trash",
+    danger: true,
+  },
   { pattern: /^discard\b/i, label: "Discard", danger: true },
   { pattern: /^delete\b/i, label: "Delete", danger: true },
   { pattern: /^remove\b/i, label: "Remove", danger: true },
@@ -34,7 +39,9 @@ const VERBS: Verb[] = [
 /** Name the confirm button after the action the message asks about. */
 export function describeConfirmation(message: string): Required<
   Pick<ConfirmDialogOptions, "title" | "confirmLabel" | "tone">
-> & { acknowledgeOnly: boolean } {
+> & {
+  acknowledgeOnly: boolean;
+} {
   const trimmed = message.trim();
   // A statement, not a question, only needs acknowledging.
   if (!trimmed.endsWith("?")) {
@@ -57,81 +64,101 @@ export function describeConfirmation(message: string): Required<
 
 function ConfirmDialog({
   options,
+  open,
   onClose,
+  onExited,
 }: {
   options: ConfirmDialogOptions;
+  open: boolean;
   onClose: (value: boolean) => void;
+  onExited: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const confirmButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const derived = describeConfirmation(options.message);
   const tone = options.tone ?? derived.tone;
   const title = options.title ?? derived.title;
+  const acknowledgeOnly = derived.acknowledgeOnly && tone !== "permission";
 
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (!element.open) element.showModal();
-    // A destructive default would let Return lose work; land on Cancel.
-    (tone === "danger" && !derived.acknowledgeOnly
-      ? cancelButton.current
-      : confirmButton.current
-    )?.focus();
-  }, [derived.acknowledgeOnly, tone]);
-
-  const Icon = tone === "danger" ? AlertTriangle : Info;
+  const Icon = {
+    danger: AlertTriangle,
+    default: Info,
+    permission: ShieldAlert,
+  }[tone];
 
   return (
-    <dialog
-      aria-describedby="gyro-confirm-message"
-      aria-label={title}
-      className={`gyro-text-prompt gyro-confirm-dialog is-${tone}`}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose(false);
+    <AlertDialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose(false);
       }}
-      ref={dialog}
-      role="alertdialog"
+      onOpenChangeComplete={(next) => {
+        if (!next) onExited();
+      }}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          onClose(true);
-        }}
+      <AlertDialog.Content
+        aria-describedby={
+          options.detail
+            ? "gyro-confirm-message gyro-confirm-detail"
+            : "gyro-confirm-message"
+        }
+        aria-label={title}
+        className={`gyro-confirm-dialog is-${tone}`}
+        initialFocus={
+          tone !== "default" && !acknowledgeOnly ? cancelButton : confirmButton
+        }
+        size={tone === "permission" ? "md" : "sm"}
       >
-        <div className="gyro-confirm-dialog-head">
-          <span aria-hidden="true" className="gyro-confirm-dialog-icon">
-            <Icon size={15} strokeWidth={2} />
-          </span>
-          <div>
-            <h2 className="gyro-text-prompt-title">{title}</h2>
-            <p className="gyro-text-prompt-message" id="gyro-confirm-message">
-              {options.message}
-            </p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            onClose(true);
+          }}
+        >
+          <div className="gyro-confirm-dialog-head">
+            <span aria-hidden="true" className="gyro-confirm-dialog-icon">
+              <Icon size={15} strokeWidth={2} />
+            </span>
+            <div>
+              <AlertDialog.Title>{title}</AlertDialog.Title>
+              <p className="gyro-dialog__description" id="gyro-confirm-message">
+                {options.message}
+              </p>
+              {options.detail ? (
+                <dl
+                  className="gyro-confirm-dialog-detail"
+                  id="gyro-confirm-detail"
+                >
+                  <dt>{options.detail.label}</dt>
+                  <dd>{options.detail.value}</dd>
+                </dl>
+              ) : null}
+            </div>
           </div>
-        </div>
-        <div className="gyro-text-prompt-actions">
-          {derived.acknowledgeOnly ? null : (
-            <button
-              className="gyro-secondary-button"
-              onClick={() => onClose(false)}
-              ref={cancelButton}
-              type="button"
+          <div className="gyro-confirm-dialog-actions">
+            {acknowledgeOnly ? null : (
+              <Button
+                onClick={() => onClose(false)}
+                ref={cancelButton}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {options.cancelLabel ?? "Cancel"}
+              </Button>
+            )}
+            <Button
+              ref={confirmButton}
+              size="sm"
+              type="submit"
+              variant={tone === "danger" ? "destructive" : "default"}
             >
-              {options.cancelLabel ?? "Cancel"}
-            </button>
-          )}
-          <button
-            className={`gyro-primary-button${tone === "danger" ? " is-danger" : ""}`}
-            ref={confirmButton}
-            type="submit"
-          >
-            {options.confirmLabel ?? derived.confirmLabel}
-          </button>
-        </div>
-      </form>
-    </dialog>
+              {options.confirmLabel ?? derived.confirmLabel}
+            </Button>
+          </div>
+        </form>
+      </AlertDialog.Content>
+    </AlertDialog.Root>
   );
 }
 
@@ -155,17 +182,33 @@ export function askConfirmation(
 
   return new Promise<boolean>((resolve) => {
     let settled = false;
-    const close = (value: boolean) => {
+    let removed = false;
+    const remove = () => {
+      if (removed) return;
+      removed = true;
+      root.unmount();
+      host.remove();
+    };
+    const render = (open: boolean) =>
+      root.render(
+        <ConfirmDialog
+          onClose={close}
+          onExited={() => queueMicrotask(remove)}
+          open={open}
+          options={options}
+        />,
+      );
+    function close(value: boolean) {
       if (settled) return;
       settled = true;
       closeActiveConfirm = null;
       resolve(value);
-      queueMicrotask(() => {
-        root.unmount();
-        host.remove();
-      });
-    };
+      // Play the exit, then unmount; the timer covers a window that never
+      // paints (hidden or minimized), where transitions do not finish.
+      render(false);
+      window.setTimeout(remove, 1000);
+    }
     closeActiveConfirm = close;
-    root.render(<ConfirmDialog onClose={close} options={options} />);
+    render(true);
   });
 }

@@ -444,7 +444,7 @@ pub(crate) fn completed_chat_artifacts(
     artifacts
 }
 
-pub(crate) fn valid_chat_artifact(value: &serde_json::Value) -> bool {
+fn normalize_chat_artifact(value: serde_json::Value) -> Option<serde_json::Value> {
     const ALLOWED_KINDS: &[&str] = &[
         "canvas",
         "decision",
@@ -456,9 +456,7 @@ pub(crate) fn valid_chat_artifact(value: &serde_json::Value) -> bool {
         "diagram",
         "memory",
     ];
-    let Some(object) = value.as_object() else {
-        return false;
-    };
+    let object = value.as_object()?;
     let bounded_string = |key: &str, max: usize| {
         object
             .get(key)
@@ -466,22 +464,30 @@ pub(crate) fn valid_chat_artifact(value: &serde_json::Value) -> bool {
             .map(str::trim)
             .filter(|text| !text.is_empty() && text.chars().count() <= max)
     };
-    let Some(kind) = bounded_string("kind", 24) else {
-        return false;
-    };
+    if matches!(bounded_string("operation", 12), Some("delete"))
+        || matches!(bounded_string("kind", 24), Some("delete"))
+    {
+        return (bounded_string("id", 120).is_some()
+            && serde_json::to_vec(&value).map_or(false, |encoded| encoded.len() <= 4 * 1024))
+        .then_some(value);
+    }
+    let kind = bounded_string("kind", 24)?;
     if !ALLOWED_KINDS.contains(&kind)
         || bounded_string("id", 120).is_none()
         || bounded_string("title", 200).is_none()
     {
-        return false;
+        return None;
     }
-    if serde_json::to_vec(value).map_or(true, |encoded| encoded.len() > 16 * 1024) {
-        return false;
+    if serde_json::to_vec(&value).map_or(true, |encoded| encoded.len() > 16 * 1024) {
+        return None;
     }
-    match kind {
+    let valid = match kind {
         "canvas" => {
             bounded_string("content", 12_000).is_some()
-                && matches!(bounded_string("format", 12), Some("text" | "code" | "html"))
+                && matches!(
+                    bounded_string("format", 12),
+                    Some("text" | "markdown" | "code" | "html")
+                )
         }
         "decision" => value
             .get("options")
@@ -516,7 +522,13 @@ pub(crate) fn valid_chat_artifact(value: &serde_json::Value) -> bool {
                 )
         }
         _ => false,
-    }
+    };
+    valid.then_some(value)
+}
+
+#[cfg(test)]
+pub(crate) fn valid_chat_artifact(value: &serde_json::Value) -> bool {
+    normalize_chat_artifact(value.clone()).is_some()
 }
 
 // Partial marker lines must never rename a session to a truncated title.
@@ -547,22 +559,26 @@ pub(crate) fn take_visible_stream_text(
     delta: &str,
     close_line: bool,
 ) -> VisibleStreamText {
-    let mut buffer = String::with_capacity(hold.len() + delta.len());
-    buffer.push_str(hold);
-    buffer.push_str(delta);
-    hold.clear();
+    let mut buffered;
+    let mut remaining = if hold.is_empty() {
+        delta
+    } else {
+        buffered = std::mem::take(hold);
+        buffered.push_str(delta);
+        &buffered
+    };
     let mut visible = String::new();
     let mut title = None;
     loop {
-        if let Some(at) = buffer.find(GYRO_SESSION_TITLE_MARKER) {
-            visible.push_str(&buffer[..at]);
+        if let Some(at) = remaining.find(GYRO_SESSION_TITLE_MARKER) {
+            visible.push_str(&remaining[..at]);
             let after_start = at + GYRO_SESSION_TITLE_MARKER.len();
-            let after = &buffer[after_start..];
+            let after = &remaining[after_start..];
             if let Some(end) = after.find('\n') {
                 if title.is_none() {
                     title = sanitize_session_title_candidate(&after[..end]);
                 }
-                buffer = buffer[after_start + end + 1..].to_string();
+                remaining = &after[end + 1..];
                 continue;
             }
             if close_line {
@@ -571,17 +587,17 @@ pub(crate) fn take_visible_stream_text(
                 }
                 break;
             }
-            *hold = buffer[at..].to_string();
+            hold.push_str(&remaining[at..]);
             break;
         }
         let keep = if close_line {
             0
         } else {
-            trailing_session_title_prefix_len(&buffer)
+            trailing_session_title_prefix_len(remaining)
         };
-        let split = buffer.len() - keep;
-        visible.push_str(&buffer[..split]);
-        *hold = buffer[split..].to_string();
+        let split = remaining.len() - keep;
+        visible.push_str(&remaining[..split]);
+        hold.push_str(&remaining[split..]);
         break;
     }
     if title.is_some() && visible.trim().is_empty() {
@@ -629,16 +645,12 @@ pub(crate) fn suggested_title_for_turn(title: &str) -> (Option<String>, bool) {
 pub(crate) fn streamed_title_replacement(
     state: &mut (Option<String>, bool),
     stored_title: &str,
-    text: &str,
-    message_complete: bool,
+    title: String,
 ) -> Option<String> {
     if state.1 {
         return None;
     }
     let Some(expected_title) = state.0.as_deref() else {
-        return None;
-    };
-    let Some(title) = completed_stream_title(text, message_complete) else {
         return None;
     };
     if stored_title != expected_title {
@@ -680,6 +692,9 @@ pub(crate) fn publish_streamed_session_title(
     if state.1 || state.0.is_none() {
         return;
     }
+    let Some(title) = completed_stream_title(text, message_complete) else {
+        return;
+    };
     let Ok(store) = open_store() else {
         return;
     };
@@ -689,9 +704,7 @@ pub(crate) fn publish_streamed_session_title(
     let Ok(Some(session)) = store.get_session(session_id) else {
         return;
     };
-    let Some(title) =
-        streamed_title_replacement(&mut state, &session.title, text, message_complete)
-    else {
+    let Some(title) = streamed_title_replacement(&mut state, &session.title, title) else {
         return;
     };
     if let Ok(Some(session)) =
@@ -738,14 +751,12 @@ pub(crate) struct StrippedControlMarkers {
     pub(crate) artifacts: Vec<serde_json::Value>,
 }
 
-pub(crate) use gyro_core::provider_runtime::prompts::GYRO_SESSION_TITLE_MARKER;
-pub(crate) const GYRO_PLAN_UPDATE_MARKER: &str = "GYRO_PLAN_UPDATE:";
-pub(crate) const GYRO_GOAL_UPDATE_MARKER: &str = "GYRO_GOAL_UPDATE:";
-pub(crate) const GYRO_AGENT_UPDATE_MARKER: &str = "GYRO_AGENT_UPDATE:";
-pub(crate) const GYRO_ARTIFACTS_MARKER: &str = "GYRO_ARTIFACTS:";
-pub(crate) const GYRO_QUESTIONS_MARKER: &str = "GYRO_QUESTIONS:";
+pub(crate) use gyro_core::provider_runtime::prompts::{
+    GYRO_AGENT_UPDATE_MARKER, GYRO_ARTIFACTS_MARKER, GYRO_GOAL_UPDATE_MARKER,
+    GYRO_PLAN_UPDATE_MARKER, GYRO_QUESTIONS_MARKER, GYRO_SESSION_TITLE_MARKER,
+    MAX_CONTROL_MARKER_JSON_BYTES as MAX_CHAT_ARTIFACT_MARKER_BYTES,
+};
 pub(crate) const MAX_CHAT_ARTIFACTS: usize = 8;
-pub(crate) const MAX_CHAT_ARTIFACT_MARKER_BYTES: usize = 64 * 1024;
 
 pub(crate) fn strip_hidden_control_markers(response: &str) -> StrippedControlMarkers {
     // Repair glued blocks first so a marker that opens a block after
@@ -973,8 +984,8 @@ pub(crate) fn collect_chat_artifacts_from_value(
         if artifacts.len() >= MAX_CHAT_ARTIFACTS {
             break;
         }
-        if valid_chat_artifact(&candidate) {
-            artifacts.push(candidate);
+        if let Some(item) = normalize_chat_artifact(candidate) {
+            artifacts.push(item);
         }
     }
 }

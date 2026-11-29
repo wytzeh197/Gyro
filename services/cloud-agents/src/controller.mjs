@@ -53,8 +53,13 @@ export class Controller {
     const state = await this.state(userId);
     if (terminal(state.run.status)) return state.run;
     if (action === "pause" && state.phase === "paused") return state.run;
-    if (action === "pause" && state.phase === "settling")
+    if (state.phase === "settling")
       throw new ApiError(409, "settlement_pending");
+    if (
+      action === "pause" &&
+      (state.phase !== "running" || !this.runtime.running())
+    )
+      throw new ApiError(409, "invalid_state");
     return this.finish(
       state,
       action === "pause" ? "waiting" : "cancelled",
@@ -69,13 +74,22 @@ export class Controller {
     if (events.length) {
       const history = (await this.storage.get("logs")) ?? [];
       const seen = new Set(history.map((e) => e.id));
-      const bounded = [
+      const merged = [
         ...history,
         ...events.filter((e) => !seen.has(e.id)),
       ].slice(-512);
-      while (new TextEncoder().encode(JSON.stringify(bounded)).length > 96000)
-        bounded.shift();
-      await this.storage.put("logs", bounded);
+      const encoder = new TextEncoder();
+      const kept = [];
+      let totalBytes = 2; // "[]"
+      for (let i = merged.length - 1; i >= 0; i--) {
+        const entryBytes = encoder.encode(JSON.stringify(merged[i])).length;
+        const comma = kept.length > 0 ? 1 : 0;
+        if (totalBytes + comma + entryBytes > 96000) break;
+        totalBytes += comma + entryBytes;
+        kept.push(merged[i]);
+      }
+      kept.reverse();
+      await this.storage.put("logs", kept);
     }
     state.logCursor = probe.cursor;
     await this.save(state);
@@ -105,16 +119,33 @@ export class Controller {
         try {
           await this.runtime.quiesce();
           await this.collect(state);
-        } catch {
-          intent.snapshot = false;
-          intent.status = "failed";
-          intent.reason = "checkpoint_failed";
+        } catch (error) {
+          console.warn(
+            JSON.stringify({
+              event: "cloud_run_quiesce_error",
+              runId: state.run.id,
+              snapshot: intent.snapshot,
+              error: error?.name ?? "Error",
+            }),
+          );
+          if (intent.snapshot) {
+            intent.snapshot = false;
+            intent.status = "failed";
+            intent.reason = "checkpoint_failed";
+          }
         }
         if (intent.snapshot) {
           try {
             state.snapshot = await this.runtime.snapshot();
             await this.save(state);
-          } catch {
+          } catch (error) {
+            console.warn(
+              JSON.stringify({
+                event: "cloud_run_snapshot_error",
+                runId: state.run.id,
+                error: error?.name ?? "Error",
+              }),
+            );
             intent.snapshot = false;
             intent.status = "failed";
             intent.reason = "checkpoint_failed";
@@ -145,6 +176,13 @@ export class Controller {
       await this.storage.deleteAlarm();
       return state.run;
     } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "cloud_run_settle_retry",
+          runId: state.run.id,
+          error: error?.name ?? "Error",
+        }),
+      );
       await this.save(state);
       await this.arm();
       throw error;
@@ -217,7 +255,24 @@ export class Controller {
       );
   }
   async reconcile(run) {
-    if (await this.storage.get("run")) return this.tick();
+    const existing = await this.storage.get("run");
+    if (existing) {
+      // If Postgres committed a new segment reservation (e.g. resume()) but
+      // the DO crashed before saving phase="queued", release the orphaned
+      // reservation instead of letting tick() no-op forever on phase="paused".
+      const dbActive = run.status === "queued" || run.status === "running";
+      const segmentAhead = (run.segment ?? 0) > (existing.run?.segment ?? 0);
+      if (
+        dbActive &&
+        (["paused", "terminal"].includes(existing.phase) || segmentAhead)
+      ) {
+        existing.run = run;
+        delete existing.encrypted;
+        await this.save(existing);
+        return this.finish(existing, "failed", "resume_interrupted");
+      }
+      return this.tick();
+    }
     // Reservation succeeded but the request died before DO initialization.
     // There is no credential to recover and no safe task to replay.
     const state = { run, phase: "queued", snapshot: null, logCursor: 0 };

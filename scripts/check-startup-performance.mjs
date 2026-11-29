@@ -30,9 +30,63 @@ function hook(name, next, context) {
   return sandbox.result;
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+{
+  const root = "/workspace/a";
+  const pendingTrees = [];
+  const version = { current: 0 };
+  const document = { visibilityState: "visible", hasFocus: () => true };
+  let poll;
+  let writes = 0;
+  const treeSource = readFileSync(new URL("../apps/desktop/src/resource-workspace.ts", import.meta.url), "utf8");
+  const policy = await import("../apps/desktop/src/mac-resource-policy.ts");
+  const exports = {};
+  runInNewContext(ts.transpileModule(treeSource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText, { exports, document, require: () => ({
+    afterInitialMacObservation: run => run(),
+    backgroundReads: policy.createBackgroundReads(() => 2),
+    routineRefresh: fn => { poll = fn; return () => {}; },
+    onWorkbenchReturn: () => () => {},
+  }) });
+  const cleanup = exports.watchWorkspaceTrees({
+    roots: [root], priorities: { current: [root] }, version, mode: "event",
+    refreshSelected: {}, apply: () => { writes++; },
+    read: (workspacePath, knownGeneration) =>
+      new Promise(resolve => pendingTrees.push({ resolve, args: { workspacePath, knownGeneration } })),
+  });
+  assert.equal(pendingTrees.at(-1).args.knownGeneration, undefined);
+  pendingTrees.shift().resolve({ generation: 1, files: [] });
+  await flush();
+  poll();
+  poll();
+  assert.equal(pendingTrees.length, 1);
+  assert.equal(pendingTrees.at(-1).args.knownGeneration, 1);
+  pendingTrees.shift().resolve(null);
+  await flush();
+  assert.equal(writes, 1);
+
+  version.current++;
+  poll();
+  assert.equal(pendingTrees.at(-1).args.knownGeneration, undefined);
+  version.current++;
+  pendingTrees.shift().resolve({ generation: 2, files: [] });
+  await flush();
+  assert.equal(writes, 1, "a watcher update must supersede an older poll");
+  document.visibilityState = "hidden";
+  poll();
+  assert.equal(pendingTrees.length, 0);
+  document.visibilityState = "visible";
+  poll();
+  cleanup();
+  pendingTrees.shift().resolve({ generation: 3, files: [] });
+  await flush();
+  assert.equal(writes, 1, "a cleaned-up workspace cannot accept a late poll");
+  console.log("Workspace reconciliation passed: unchanged, invalidation, overlap, visibility and cleanup.");
+}
 let pending = [];
 const events = [];
 const refresh = hook("refreshIdeSourceControl", "refreshWorkspaceBranches", {
+  noteJourneyGitStatus: () => {},
   ideSourceControlRootRef: { current: undefined },
   ideSourceControlInFlightRef: { current: new Set() },
   ideSourceControlQueuedRef: { current: new Set() },

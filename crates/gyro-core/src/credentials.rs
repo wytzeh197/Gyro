@@ -453,34 +453,65 @@ pub fn relative_path_is_in_credential_store(path: &str) -> bool {
     ];
 
     let normalized = path.trim().replace('\\', "/").to_ascii_lowercase();
-    let segments: Vec<&str> = normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty() && *segment != "." && *segment != "..")
-        .collect();
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in normalized.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
     if segments
         .iter()
         .any(|segment| CREDENTIAL_STORE_DIRS.contains(segment))
     {
         return true;
     }
-    let trimmed = normalized.trim_matches('/');
-    let file_name = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    if CREDENTIAL_STORE_FILES.contains(&file_name) {
+    if segments
+        .last()
+        .is_some_and(|file_name| CREDENTIAL_STORE_FILES.contains(file_name))
+    {
         return true;
     }
+    let collapsed = segments.join("/");
     CREDENTIAL_STORE_PATHS.iter().any(|store| {
-        trimmed == *store
-            || trimmed
+        collapsed == *store
+            || collapsed
                 .strip_prefix(store)
                 .is_some_and(|rest| rest.starts_with('/'))
     })
 }
 
 fn normalize_for_compare(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string()
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let absolute = raw.starts_with('/');
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in raw.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if !segments.is_empty() {
+                    segments.pop();
+                }
+            }
+            _ => segments.push(segment),
+        }
+    }
+    let joined = if absolute {
+        format!("/{}", segments.join("/"))
+    } else {
+        segments.join("/")
+    };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        joined.to_ascii_lowercase()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        joined
+    }
 }
 
 #[cfg(test)]
@@ -749,6 +780,11 @@ mod tests {
             ".config/gh/hosts.yml",
             ".config/gcloud/application_default_credentials.json",
             "nested/.docker/config.json",
+            "./.codex/auth.json",
+            ".codex//auth.json",
+            "./.gemini/oauth_creds.json",
+            "./.local/share/opencode/auth.json",
+            "foo/../.config/op/config",
         ] {
             assert!(
                 relative_path_is_in_credential_store(path),
@@ -769,9 +805,15 @@ mod tests {
         for path in [
             "/Users/example/.ssh",
             "/Users/example/.ssh/id_ed25519",
+            "/Users/example/./.ssh/id_ed25519",
+            "/Users/example/.ssh//id_ed25519",
             "/Users/example/.aws/credentials",
             "/Users/example/.config/gh/hosts.yml",
             "/Users/example/Library/Keychains/login.keychain-db",
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            "/Users/example/.SSH/id_ed25519",
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            "/Users/example/library/keychains/login.keychain-db",
         ] {
             assert!(
                 path_is_credential_store(home, Path::new(path)),

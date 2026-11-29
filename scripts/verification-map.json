@@ -310,6 +310,9 @@
   "check-model-file-visibility.mjs": {
     "kind": "behavioral"
   },
+  "check-model-roles.mjs": {
+    "kind": "behavioral"
+  },
   "check-page-reliability.mjs": {
     "kind": "behavioral"
   },
@@ -446,6 +449,9 @@
     "kind": "behavioral"
   },
   "check-local-check-browser.mjs": {
+    "kind": "behavioral"
+  },
+  "check-mac-resources.mjs": {
     "kind": "behavioral"
   },
   "check-ide-evidence-push.mjs": {
@@ -653,6 +659,15 @@
     "kind": "behavioral"
   },
   "check-workspace-recovery-browser.mjs": {
+    "kind": "behavioral"
+  },
+  "check-efficiency-harness.mjs": {
+    "kind": "behavioral"
+  },
+  "check-primitives-browser.mjs": {
+    "kind": "behavioral"
+  },
+  "check-theme-engine.mjs": {
     "kind": "behavioral"
   }
 }

@@ -25,13 +25,19 @@ use uuid::Uuid;
 
 #[tauri::command]
 pub(crate) async fn debug_start(
+    app: tauri::AppHandle,
     request: DebugStartRequest,
     manager: tauri::State<'_, DebugAdapterManager>,
 ) -> Result<DebugSessionResult, String> {
     let manager = manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.start(request).map_err(to_string))
-        .await
-        .map_err(|error| format!("debug start worker failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(workspace_path) = request.workspace_path.as_deref() {
+            crate::workspace::access::require_root(&app, workspace_path)?;
+        }
+        manager.start(request).map_err(to_string)
+    })
+    .await
+    .map_err(|error| format!("debug start worker failed: {error}"))?
 }
 
 #[tauri::command]
@@ -427,7 +433,11 @@ pub(crate) fn redact_json_strings(mut value: serde_json::Value) -> serde_json::V
     fn redact(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::String(text) => {
-                *text = gyro_core::security::redact_secrets(text);
+                if let std::borrow::Cow::Owned(redacted) =
+                    gyro_core::security::redact_secrets_cow(text)
+                {
+                    *text = redacted;
+                }
             }
             serde_json::Value::Array(items) => items.iter_mut().for_each(redact),
             serde_json::Value::Object(map) => map.values_mut().for_each(redact),

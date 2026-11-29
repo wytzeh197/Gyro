@@ -618,6 +618,19 @@ fn mutation_approval_expired(created_at: DateTime<Utc>, now: DateTime<Utc>) -> b
     now.signed_duration_since(created_at) > Duration::hours(MUTATION_APPROVAL_TTL_HOURS)
 }
 
+/// Lines a pending proposal would change, measured against its own base.
+///
+/// This is the proposal's diff, not the shared working tree. A later edit in
+/// another chat cannot change the number, and a base that has moved since the
+/// proposal was made stays unmeasured instead of borrowing whatever is on disk.
+pub fn measure_proposal_line_counts(proposal: &MutationProposal) -> Option<(usize, usize)> {
+    let original = read_original_content(proposal).ok()?;
+    Some(crate::diff::changed_line_counts(
+        original.as_bytes(),
+        proposal.content.as_bytes(),
+    ))
+}
+
 pub fn mutation_approval_payload(
     proposal: &MutationProposal,
     error: Option<String>,
@@ -681,14 +694,48 @@ fn append_mutation_decision_event_with_counts(
 }
 
 fn read_original_content(proposal: &MutationProposal) -> Result<String> {
-    let candidate = workspace_file_target(proposal)?;
     if !proposal.base_exists {
-        anyhow::ensure!(
-            !candidate.exists(),
-            "file appeared after proposal; request a new edit"
-        );
-        return Ok(String::new());
+        match workspace_file_target(proposal) {
+            Ok(candidate) => {
+                anyhow::ensure!(
+                    !candidate.exists(),
+                    "file appeared after proposal; request a new edit"
+                );
+                return Ok(String::new());
+            }
+            Err(_) => {
+                // Creating a file whose parent directory (e.g. `.gyro/`) will
+                // only be created once approved: still verify the path stays
+                // inside the workspace and that its nearest existing ancestor
+                // does not escape via symlink.
+                let root = proposal.workspace_path.canonicalize().with_context(|| {
+                    format!(
+                        "resolve proposal workspace {}",
+                        proposal.workspace_path.display()
+                    )
+                })?;
+                let candidate = assert_path_inside_workspace(&root, Path::new(&proposal.path))?;
+                let mut ancestor = candidate
+                    .parent()
+                    .ok_or_else(|| anyhow!("workspace file path has no parent"))?;
+                while !ancestor.exists() {
+                    ancestor = ancestor
+                        .parent()
+                        .ok_or_else(|| anyhow!("workspace file parent does not exist"))?;
+                }
+                let resolved = ancestor
+                    .canonicalize()
+                    .map_err(|_| anyhow!("workspace file parent does not exist"))?;
+                if !resolved.starts_with(&root) {
+                    return Err(anyhow!(
+                        "workspace file parent resolves outside the workspace"
+                    ));
+                }
+                return Ok(String::new());
+            }
+        }
     }
+    let candidate = workspace_file_target(proposal)?;
     let bytes = read_workspace_mutation_file(
         &proposal.workspace_path,
         &candidate,
@@ -1469,14 +1516,6 @@ fn provider_mutation_target(workspace: &Path, input: &str) -> Result<PathBuf> {
     {
         return Err(anyhow!("provider file path leaves the selected workspace"));
     }
-    if let Ok(metadata) = fs::symlink_metadata(input) {
-        if metadata.file_type().is_symlink() {
-            return Err(anyhow!("provider file target may not be a symlink"));
-        }
-        if metadata.is_dir() {
-            return Err(anyhow!("provider file target is a directory"));
-        }
-    }
     let target = if input.is_absolute() {
         input.to_path_buf()
     } else {
@@ -1938,9 +1977,15 @@ fn acquire_provider_mutation_lock(
     #[cfg(unix)]
     {
         let operation = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
-        let status = unsafe { libc::flock(file.as_raw_fd(), operation) };
-        if status != 0 {
+        loop {
+            let status = unsafe { libc::flock(file.as_raw_fd(), operation) };
+            if status == 0 {
+                break;
+            }
             let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
             let code = error.raw_os_error();
             if code == Some(libc::EWOULDBLOCK) || code == Some(libc::EAGAIN) {
                 return Ok(None);
@@ -2504,6 +2549,30 @@ mod tests {
             serde_json::json!([
                 { "path": "created.txt", "additions": 1, "deletions": 0 }
             ])
+        );
+    }
+
+    #[test]
+    fn pending_proposal_measures_lines_against_its_own_base() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "one\ntwo\n").unwrap();
+        let (store, session_id) = proposal_store(&temp);
+        let proposal = store
+            .create_mutation_proposal(
+                session_id,
+                None,
+                "a.txt",
+                "one\nthree\nfour\n",
+                Some(content_hash(b"one\ntwo\n")),
+                true,
+            )
+            .unwrap();
+        assert_eq!(measure_proposal_line_counts(&proposal), Some((2, 1)));
+        fs::write(temp.path().join("a.txt"), "someone else\n").unwrap();
+        assert_eq!(
+            measure_proposal_line_counts(&proposal),
+            None,
+            "a moved base is unmeasured rather than a different chat's diff"
         );
     }
 

@@ -1,8 +1,7 @@
 mod agent_session_worker;
+mod antigravity_usage;
 mod app;
 mod automation;
-#[cfg(test)]
-mod backend_performance_tests;
 mod browser;
 mod canvas_preview;
 mod capabilities;
@@ -32,13 +31,13 @@ mod browser_pointer;
 mod browser_shell_review;
 #[cfg(debug_assertions)]
 mod browser_smoke;
+mod browser_trace;
 mod browser_viewport;
 mod capability_execution_guard;
 mod capability_inspection;
 mod capability_output_budget;
 mod capability_workspace_helpers;
 mod chat_permissions;
-mod claude_usage_cli;
 mod cloud_connection;
 mod cloud_v3;
 mod code_mode;
@@ -55,21 +54,20 @@ mod desktop_notifications;
 mod desktop_shortcuts;
 mod dictation_access;
 mod efficiency;
-#[cfg(debug_assertions)]
-mod efficiency_benchmark;
 mod features;
 mod file_patch_counts;
 mod goal_runner;
 #[cfg(test)]
 mod gyro_cloud;
 mod ide_evidence;
-mod kimi_usage;
+mod journey_report;
 mod launch_integrity;
 mod live_model_context;
 mod local_check;
 mod lsp_capability;
 #[cfg(debug_assertions)]
 mod lsp_smoke;
+mod mac_resources;
 mod memory_capability;
 mod menu_bar;
 mod model_catalog;

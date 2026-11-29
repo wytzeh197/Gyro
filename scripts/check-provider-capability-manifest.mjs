@@ -8,7 +8,7 @@ import {
 const antigravity = getProviderCatalogEntry("antigravity");
 assert.equal(antigravity?.capabilities.executionKind, "antigravity-cli");
 assert.equal(antigravity?.capabilities.executable, true);
-assert.equal(antigravity?.capabilities.supportsApprovals, false);
+assert.equal(antigravity?.capabilities.supportsApprovals, true);
 assert.equal(antigravity?.capabilities.supportsImages, false);
 assert.deepEqual(antigravity?.allowedTools, []);
 for (const id of ["antigravity", "cursor", "opencode"]) {

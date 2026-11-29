@@ -96,7 +96,7 @@ async function runSmoke({ name, report, timeoutMs, env }) {
   }
   if (!existsSync(reportPath)) {
     console.error(
-      `${name} smoke wrote no ${report} (exit ${code}, signal ${signal}); a release build compiles the GYRO_* harnesses out`,
+      `${name} smoke exited before writing ${report} (exit ${code}, signal ${signal})`,
     );
     return false;
   }

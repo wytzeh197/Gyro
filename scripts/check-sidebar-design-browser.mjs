@@ -59,8 +59,13 @@ try {
   });
   let sequence = 0;
   const pending = new Map();
+  const browserErrors = [];
   ws.onmessage = (event) => {
     const message = JSON.parse(String(event.data));
+    if (message.method === "Runtime.exceptionThrown") {
+      const detail = message.params.exceptionDetails;
+      browserErrors.push(detail.exception?.description ?? detail.text);
+    }
     const callback = pending.get(message.id);
     if (!callback) return;
     pending.delete(message.id);
@@ -74,6 +79,7 @@ try {
       pending.set(id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
     });
+  await call("Runtime.enable");
   const evaluate = async (expression) => {
     const result = await call("Runtime.evaluate", {
       expression,
@@ -85,12 +91,24 @@ try {
     return result.result.value;
   };
   const click = async (selector) => {
-    const point = await evaluate(
-      "(()=>{const e=document.querySelector(" +
-        JSON.stringify(selector) +
-        ");if(!e)throw Error('missing');e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()",
+    const center = (requireHit) => evaluate(
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        if (!element) return null;
+        element.scrollIntoView({ block: "nearest" });
+        const rect = element.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const x = rect.x + rect.width / 2;
+        const y = rect.y + rect.height / 2;
+        return !${requireHit} || element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+      })()`,
     );
-    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    const hover = await until(() => center(false), `positioned control ${selector}`);
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...hover });
+    const point = await until(
+      () => center(true),
+      `interactive control ${selector}`,
+    );
     await call("Input.dispatchMouseEvent", {
       type: "mousePressed",
       button: "left",
@@ -167,11 +185,11 @@ try {
   };
   for (const theme of ["light", "dark"]) {
     await load(`scene=chat&theme=${theme}&reset=1`);
-    assert.equal(
+    assert.deepEqual(
       await evaluate(
-        "document.querySelectorAll('.gyro-sidebar-quick-actions > button').length",
+        "[...document.querySelectorAll('.gyro-sidebar-quick-actions > button')].map(button => button.getAttribute('aria-label') ?? button.textContent.trim())",
       ),
-      2,
+      ["Search", "Workflows", "Artifacts"],
     );
     const geometry = await evaluate(
       `(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();const toggle=r('.gyro-sidebar-toggle-button'), mode=r('.gyro-titlebar-switch'), actions=r('.gyro-sidebar-quick-actions'), list=r('.gyro-sidebar-project-chat-list');return {gap:mode.left-toggle.right, actions:actions.height, overlap:actions.bottom>list.top+1, row:r('.gyro-sidebar-thread-main').height, overflow:[...document.querySelectorAll('.gyro-sidebar-quick-actions,.gyro-sidebar-project-chat-list')].some(e=>e.scrollWidth>e.clientWidth+1)};})()`,
@@ -231,13 +249,15 @@ try {
     );
     await click(".gyro-sidebar-project-toggle");
     await click(".gyro-sidebar-new-session > button");
-    assert.ok(
-      await evaluate("!!document.querySelector('[aria-label=\"New Chat\"]')"),
+    // The Base UI menu mounts its popup a frame after the click.
+    await until(
+      () => evaluate("!!document.querySelector('[aria-label=\"New Chat\"]')"),
+      "new session menu",
     );
     await click('[aria-label="New Chat"]');
     await until(
       () =>
-        evaluate("!!document.querySelector('.gyro-composer-input textarea')"),
+        evaluate("!!document.querySelector('.gyro-composer-input textarea') && document.querySelector('.gyro-sidebar-new-session > button')?.getAttribute('aria-expanded') !== 'true'"),
       "new chat",
     );
     await click('.gyro-sidebar-quick-actions [aria-label="Search"]');
@@ -246,6 +266,10 @@ try {
       "search",
     );
     await key("Escape", "Escape", 27);
+    await until(
+      () => evaluate("!document.querySelector('.gyro-command-palette')"),
+      "search closes",
+    );
     await click('[aria-label="Hide sidebar"]');
     await until(
       () =>
@@ -262,19 +286,75 @@ try {
         ),
       "restore sidebar",
     );
-    await click('.gyro-sidebar-quick-actions [aria-label="Workflows"]');
-    await until(
-      () =>
-        evaluate(
-          "document.querySelector('.gyro-sidebar-quick-actions [aria-label=\"Workflows\"]').getAttribute('aria-current')==='page'",
-        ),
-      "workflows",
-    );
+    await evaluate(`(async () => {
+      const sidebar = document.querySelector('.gyro-sidebar');
+      for (const animation of sidebar.getAnimations()) await animation.finished.catch(() => {});
+    })()`);
+    assert.equal(await evaluate(`(() => {
+      const button = document.querySelector('.gyro-sidebar-quick-actions [aria-label="Workflows"]');
+      button?.focus();
+      return document.activeElement === button;
+    })()`), true);
+    await key("Enter", "Enter", 13);
+    try {
+      await until(
+        () => evaluate("!!document.querySelector('[aria-label=\"Workflow views\"]')"),
+        "workflows",
+      );
+    } catch (error) {
+      console.error(await evaluate("document.body.innerText.slice(0,1500)"), browserErrors);
+      throw error;
+    }
     console.log(
       theme +
         ": geometry, pin persistence, collapse persistence, new chat, search, workflows, hide/restore passed",
     );
   }
+  await load("scene=chat&theme=dark&reset=1", 860);
+  const sessionCount = () =>
+    evaluate("window.__TAURI_INTERNALS__.invoke('list_sessions').then(items => items.length)");
+  const beforeDelete = await sessionCount();
+  const dialog = "document.querySelector('.gyro-workbench-confirmation[role=alertdialog]')";
+  const openDelete = async () => {
+    await click('.gyro-session-row [aria-label="Chat options"]');
+    await until(
+      () => evaluate(`[...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent.trim() === 'Delete')`),
+      "chat delete menu item",
+    );
+    await evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent.trim() === 'Delete').click()`);
+    await until(
+      () => evaluate(`(${dialog})?.contains(document.activeElement) && document.activeElement.textContent.trim() === "Cancel"`),
+      "delete dialog focuses the safe action",
+    );
+  };
+  await openDelete();
+  assert.equal(
+    await evaluate(`document.getElementById((${dialog}).getAttribute("aria-labelledby"))?.textContent.trim()`),
+    "Delete this chat?",
+  );
+  await key("Escape", "Escape", 27);
+  await until(() => evaluate(`!(${dialog})`), "Escape closes the delete dialog");
+  assert.equal(await sessionCount(), beforeDelete, "Escape preserves the chat");
+  await openDelete();
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await call("Input.dispatchMouseEvent", {
+      type,
+      x: 20,
+      y: 20,
+      button: "left",
+      clickCount: 1,
+    });
+  }
+  await until(() => evaluate(`!(${dialog})`), "backdrop closes the delete dialog");
+  assert.equal(await sessionCount(), beforeDelete, "the backdrop preserves the chat");
+  await openDelete();
+  await evaluate(`[...(${dialog}).querySelectorAll('button')].find(button => button.textContent.trim() === "Delete chat").click()`);
+  await until(
+    async () => (await sessionCount()) === beforeDelete - 1,
+    "explicit confirmation deletes the fixture chat",
+  );
+  console.log("Session deletion confirms explicitly. Escape and the backdrop preserve the chat.");
+
   // The host receives new chats from another device without reloading or
   // changing the active conversation. Repeat delivery must not duplicate rows.
   await load("scene=chat&theme=light&reset=1");
@@ -428,11 +508,15 @@ try {
     "project details",
   );
   await click(".gyro-project-card-edit");
+  await until(
+    () => evaluate("!!document.querySelector('.gyro-project-edit-dialog[role=dialog]')"),
+    "project settings dialog",
+  );
   await click(".gyro-project-settings-views button:last-child");
   await until(
     () =>
       evaluate(
-        "!!document.querySelector('.gyro-project-edit-dialog[open] .gyro-memory-list')",
+        "!!document.querySelector('.gyro-project-edit-dialog[role=dialog] .gyro-memory-list')",
       ),
     "memory in project settings",
   );

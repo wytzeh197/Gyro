@@ -48,6 +48,7 @@ path = "src/bin/browser-shell-review.rs"
 required-features = ["native-browser-shell-review"]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2.2", features = [] }
 
 [dependencies]
@@ -59,9 +60,11 @@ gyro-remote = { path = "../../../crates/gyro-remote" }
 tokio = { version = "1", features = ["sync", "time", "rt", "net", "io-util", "macros"] }
 libc.workspace = true
 notify.workspace = true
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+ring = { version = "0.17", default-features = false }
 chacha20poly1305 = "0.10.1"
 zstd = { version = "0.13.3", default-features = false }
 keyring.workspace = true

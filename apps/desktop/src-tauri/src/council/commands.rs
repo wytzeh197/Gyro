@@ -34,6 +34,10 @@ pub(crate) struct CouncilSeatRequest {
     pub(crate) provider_label: Option<String>,
     pub(crate) model_id: Option<String>,
     pub(crate) model_label: Option<String>,
+    #[serde(default)]
+    pub(crate) reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub(crate) fast_mode: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,6 +53,10 @@ pub(crate) struct CouncilChatRequest {
     pub(crate) synthesizer_provider_label: Option<String>,
     pub(crate) synthesizer_model_id: Option<String>,
     pub(crate) synthesizer_model_label: Option<String>,
+    #[serde(default)]
+    pub(crate) synthesizer_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub(crate) synthesizer_fast_mode: Option<bool>,
     pub(crate) workspace_path: Option<String>,
     #[serde(default)]
     pub(crate) attachments: Vec<ChatAttachmentRequest>,
@@ -174,6 +182,8 @@ pub(crate) fn run_council_chat_blocking(
                 provider_label,
                 model_id: seat.model_id.clone(),
                 model_label: seat.model_label.clone(),
+                reasoning_effort: seat.reasoning_effort.clone(),
+                fast_mode: seat.fast_mode,
                 status: CouncilSeatStatus::Queued,
                 started_at: None,
                 completed_at: None,
@@ -235,7 +245,8 @@ pub(crate) fn run_council_chat_blocking(
                 provider_label: Some(seat.provider_label.clone()),
                 model_id: seat.model_id.clone(),
                 model_label: seat.model_label.clone(),
-                reasoning_effort: None,
+                reasoning_effort: seat.reasoning_effort.clone(),
+                fast_mode: seat.fast_mode,
                 require_command_approval: true,
                 require_file_edit_approval: true,
                 full_access: false,
@@ -450,7 +461,8 @@ pub(crate) fn run_council_chat_blocking(
                     .or_else(|| Some(request.synthesizer_provider_id.clone())),
                 model_id: request.synthesizer_model_id.clone(),
                 model_label: request.synthesizer_model_label.clone(),
-                reasoning_effort: None,
+                reasoning_effort: request.synthesizer_reasoning_effort.clone(),
+                fast_mode: request.synthesizer_fast_mode,
                 require_command_approval: true,
                 require_file_edit_approval: true,
                 full_access: false,
@@ -659,7 +671,8 @@ pub(crate) fn run_council_chat_blocking(
         provider_label: request.synthesizer_provider_label.clone(),
         model_id: request.synthesizer_model_id.clone(),
         model_label: request.synthesizer_model_label.clone(),
-        reasoning_effort: None,
+        reasoning_effort: request.synthesizer_reasoning_effort.clone(),
+        fast_mode: request.synthesizer_fast_mode,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -895,6 +908,7 @@ pub(crate) fn retry_council_synthesis_blocking(
         model_id: synth_model.clone(),
         model_label: request.synthesizer_model_label.clone(),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,

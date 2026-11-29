@@ -22,11 +22,20 @@ use std::{
     process::Command,
 };
 
+fn approved_task_workspace(app: &tauri::AppHandle, path: &str) -> Result<String, String> {
+    crate::workspace::access::require_root(app, path)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Workspace path is not valid UTF-8".to_owned())
+}
+
 #[tauri::command]
 pub(crate) async fn task_discover(
+    app: tauri::AppHandle,
     workspace_path: String,
 ) -> Result<Vec<TaskDefinitionResult>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let workspace_path = approved_task_workspace(&app, &workspace_path)?;
         task_discover_impl(&workspace_path).map_err(to_string)
     })
     .await
@@ -34,10 +43,20 @@ pub(crate) async fn task_discover(
 }
 
 #[tauri::command]
-pub(crate) async fn task_run(request: TaskRunRequest) -> Result<IdeCommandOutput, String> {
-    tauri::async_runtime::spawn_blocking(move || task_run_blocking(request))
-        .await
-        .map_err(|error| format!("task run worker failed: {error}"))?
+pub(crate) async fn task_run(
+    app: tauri::AppHandle,
+    mut request: TaskRunRequest,
+) -> Result<IdeCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        request.workspace_path = approved_task_workspace(&app, &request.workspace_path)?;
+        let root = request.workspace_path.clone();
+        let id = request.task_id.clone();
+        let output = task_run_blocking(request)?;
+        crate::features::remote_access::record_local_task_result(&app, &root, &id, false, &output);
+        Ok(output)
+    })
+    .await
+    .map_err(|error| format!("task run worker failed: {error}"))?
 }
 
 pub(crate) fn task_working_directory(root: &Path, cwd: Option<&str>) -> Result<PathBuf, String> {
@@ -99,9 +118,11 @@ pub(crate) fn task_run_blocking(request: TaskRunRequest) -> Result<IdeCommandOut
 
 #[tauri::command]
 pub(crate) async fn task_create_custom(
-    request: CustomTaskCreateRequest,
+    app: tauri::AppHandle,
+    mut request: CustomTaskCreateRequest,
 ) -> Result<Vec<TaskDefinitionResult>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        request.workspace_path = approved_task_workspace(&app, &request.workspace_path)?;
         custom_task_create_impl(&request).map_err(to_string)
     })
     .await
@@ -110,9 +131,11 @@ pub(crate) async fn task_create_custom(
 
 #[tauri::command]
 pub(crate) async fn task_delete_custom(
-    request: CustomTaskDeleteRequest,
+    app: tauri::AppHandle,
+    mut request: CustomTaskDeleteRequest,
 ) -> Result<Vec<TaskDefinitionResult>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        request.workspace_path = approved_task_workspace(&app, &request.workspace_path)?;
         custom_task_delete_impl(&request).map_err(to_string)
     })
     .await
@@ -120,9 +143,12 @@ pub(crate) async fn task_delete_custom(
 }
 
 #[tauri::command]
-pub(crate) async fn task_cancel(request: TaskCancelRequest) -> Result<bool, String> {
+pub(crate) async fn task_cancel(
+    app: tauri::AppHandle,
+    request: TaskCancelRequest,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let root = workspace_root(&request.workspace_path).map_err(to_string)?;
+        let root = crate::workspace::access::require_root(&app, &request.workspace_path)?;
         Ok(cancel_task_run(&root, &request.task_id))
     })
     .await
@@ -131,9 +157,11 @@ pub(crate) async fn task_cancel(request: TaskCancelRequest) -> Result<bool, Stri
 
 #[tauri::command]
 pub(crate) async fn test_discover(
+    app: tauri::AppHandle,
     workspace_path: String,
 ) -> Result<Vec<TestTreeItemResult>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let workspace_path = approved_task_workspace(&app, &workspace_path)?;
         test_discover_impl(&workspace_path).map_err(to_string)
     })
     .await
@@ -141,10 +169,25 @@ pub(crate) async fn test_discover(
 }
 
 #[tauri::command]
-pub(crate) async fn test_run(request: TestRunRequest) -> Result<IdeCommandOutput, String> {
-    tauri::async_runtime::spawn_blocking(move || test_run_blocking(request))
-        .await
-        .map_err(|error| format!("test run worker failed: {error}"))?
+pub(crate) async fn test_run(
+    app: tauri::AppHandle,
+    mut request: TestRunRequest,
+) -> Result<IdeCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        request.workspace_path = approved_task_workspace(&app, &request.workspace_path)?;
+        let root = request.workspace_path.clone();
+        let id = request
+            .test_ids
+            .as_ref()
+            .and_then(|ids| ids.first())
+            .cloned()
+            .unwrap_or_default();
+        let output = test_run_blocking(request)?;
+        crate::features::remote_access::record_local_task_result(&app, &root, &id, true, &output);
+        Ok(output)
+    })
+    .await
+    .map_err(|error| format!("test run worker failed: {error}"))?
 }
 
 pub(crate) fn test_run_blocking(request: TestRunRequest) -> Result<IdeCommandOutput, String> {

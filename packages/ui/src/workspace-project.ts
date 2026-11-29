@@ -1,6 +1,18 @@
 import type { WorkspaceFile, WorkspaceScopedSettings } from "./types";
 import { normalizedWorkspaceEditorSettings } from "./workspace-editor-settings.ts";
 
+const ARTIFACTS_TAB_PREFIX = "gyro-artifacts:";
+
+export function artifactsTabPath(root: string) {
+  return ARTIFACTS_TAB_PREFIX + (root.replace(/\/+$/, "") || "/");
+}
+
+export function artifactsTabWorkspace(path?: string) {
+  return path?.startsWith(ARTIFACTS_TAB_PREFIX)
+    ? path.slice(ARTIFACTS_TAB_PREFIX.length)
+    : undefined;
+}
+
 export const MAX_WORKSPACE_FOLDERS = 20;
 /**
  * Folders read from one workspace file. Larger than the workspace cap on

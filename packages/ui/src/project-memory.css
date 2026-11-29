@@ -53,9 +53,17 @@
   width: 100%;
   box-sizing: border-box;
 }
-.gyro-memory-panel :is(button, input, select, textarea, summary):focus-visible {
+.gyro-memory-panel
+  :is(button:not(:where(.gyro-btn)), input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--gyro-focus-ring);
   outline-offset: 2px;
+}
+.gyro-memory-panel .gyro-memory-toolbar label:focus-within {
+  border-color: var(--gyro-border-strong);
+}
+.gyro-memory-panel .gyro-memory-toolbar input:focus,
+.gyro-memory-panel .gyro-memory-toolbar input:focus-visible {
+  outline: none;
 }
 .gyro-memory-toolbar {
   flex-wrap: nowrap;
@@ -147,12 +155,12 @@
   margin: 0;
   color: var(--gyro-muted);
   padding-inline-start: var(--gyro-space-standard);
-  border-inline-start: 1px solid var(--gyro-border);
+  border-inline-start: 2px solid var(--gyro-border-heavy);
 }
 .gyro-memory-editor h3 {
   font-size: var(--gyro-font-body);
 }
-.gyro-memory-detail > .gyro-secondary-button {
+.gyro-memory-detail > .gyro-btn {
   justify-self: start;
 }
 .gyro-memory-panel details {

@@ -4,11 +4,11 @@ use crate::{
         MAX_CHAT_WORKSPACE_ATTACHMENT_BYTES, MAX_STORED_CHAT_ATTACHMENTS_PER_SESSION,
         MAX_STORED_CHAT_ATTACHMENT_BYTES_PER_SESSION, MAX_STORED_DRAFT_ATTACHMENTS,
     },
-    capabilities::access::browser_observation,
+    capabilities::access::browser_page_observation,
     chat_images,
     providers::{
         binding::session_execution_workspace,
-        chat_types::{PrepareChatAttachmentRequest, PreparedChatAttachment},
+        chat_types::{ChatAttachmentRequest, PrepareChatAttachmentRequest, PreparedChatAttachment},
     },
     session_browser,
     sessions::commands::{attachment_session_lock, remove_attachment_storage_entry},
@@ -54,17 +54,8 @@ pub(crate) async fn prepare_browser_attachment(
             workspace_key: workspace.display().to_string(),
             url: snapshot.url,
         };
-        let observation = browser_observation(
-            &app,
-            &owned,
-            &page,
-            Some(page.clone()),
-            None,
-            Vec::new(),
-            Vec::new(),
-        )
-        .map_err(to_string)?;
-        let mut observation = serde_json::to_value(observation).map_err(to_string)?;
+        let observation = browser_page_observation(&app, &owned, page).map_err(to_string)?;
+        let mut observation = observation.into_value().map_err(to_string)?;
         // Capture both forms now. The adapter includes the image only when it
         // supports vision, so switching to a text model preserves the snapshot.
         let image =
@@ -231,189 +222,192 @@ pub(crate) fn prepare_chat_attachment_blocking(
         .map(chrono::DateTime::<chrono::Utc>::from)
         .map(|value| value.to_rfc3339());
 
-    let (path, relative_path, mime_type, size, content_hash) =
-        if request.kind == "image" || request.kind == "video" {
-            let is_video = request.kind == "video";
-            let media_limit = if is_video {
-                MAX_CHAT_VIDEO_BYTES
-            } else {
-                MAX_CHAT_IMAGE_BYTES
-            };
-            let media_label = if is_video { "videos" } else { "images" };
-            if metadata
-                .as_ref()
-                .is_some_and(|metadata| metadata.len() > media_limit)
-            {
-                return Err(format!(
-                    "{media_label} must be {} MB or smaller",
-                    media_limit / (1024 * 1024)
-                ));
+    let (path, relative_path, mime_type, size, content_hash) = if request.kind == "image"
+        || request.kind == "video"
+    {
+        let is_video = request.kind == "video";
+        let media_limit = if is_video {
+            MAX_CHAT_VIDEO_BYTES
+        } else {
+            MAX_CHAT_IMAGE_BYTES
+        };
+        let media_label = if is_video { "videos" } else { "images" };
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.len() > media_limit)
+        {
+            return Err(format!(
+                "{media_label} must be {} MB or smaller",
+                media_limit / (1024 * 1024)
+            ));
+        }
+        let bytes = match request.bytes {
+            Some(bytes) => bytes,
+            None => read_bounded_regular_file(
+                source
+                    .as_ref()
+                    .ok_or_else(|| "media attachment has no source data".to_string())?,
+                media_limit as usize,
+                "media attachment",
+            )
+            .map(|(bytes, _)| bytes)
+            .map_err(|_| "attachment file is empty or unreadable".to_string())?,
+        };
+        if bytes.is_empty() {
+            return Err("attachment file is empty or unreadable".into());
+        }
+        if bytes.len() as u64 > media_limit {
+            return Err(format!(
+                "{media_label} must be {} MB or smaller",
+                media_limit / (1024 * 1024)
+            ));
+        }
+        let (mime, safe_extension) = validated_chat_media_type(&name, is_video, &bytes)?;
+        let content_hash = format!("{:x}", Sha256::digest(&bytes));
+        let paths = GyroPaths::for_current_user().map_err(to_string)?;
+        paths.ensure().map_err(to_string)?;
+        let attachments_root = paths.sessions_dir.join("attachments");
+        ensure_private_attachment_directory(&attachments_root)?;
+        let attachment_dir = attachments_root.join(&safe_session);
+        ensure_private_attachment_directory(&attachment_dir)?;
+        // Never incorporate the renderer-provided display name into a filesystem
+        // path. Content-addressed native filenames eliminate traversal and make
+        // deduplication safe.
+        let destination = attachment_dir.join(format!("{content_hash}.{safe_extension}"));
+        if safe_session == "new" {
+            make_room_in_draft_attachments(&attachment_dir, &destination, bytes.len() as u64)?;
+        }
+        ensure_attachment_storage_quota(&attachment_dir, &destination, bytes.len() as u64)?;
+        write_private_attachment(&destination, &bytes, &content_hash)?;
+        if safe_session != "new" {
+            if let Some(source) = source.as_ref() {
+                let draft_dir = attachments_root.join("new");
+                if source.starts_with(&draft_dir) && source != &destination {
+                    let _ = fs::remove_file(source);
+                }
             }
-            let bytes = match request.bytes {
-                Some(bytes) => bytes,
-                None => read_bounded_regular_file(
-                    source
-                        .as_ref()
-                        .ok_or_else(|| "media attachment has no source data".to_string())?,
-                    media_limit as usize,
-                    "media attachment",
+        }
+        (
+            destination.display().to_string(),
+            None,
+            Some(mime.to_string()),
+            bytes.len() as u64,
+            content_hash,
+        )
+    } else if request.kind == "workspace-file" {
+        let workspace = request
+            .workspace_path
+            .as_deref()
+            .ok_or_else(|| "select a workspace before attaching a file".to_string())?;
+        let source = source.ok_or_else(|| "workspace files require a local path".to_string())?;
+        let workspace = PathBuf::from(workspace).canonicalize().map_err(to_string)?;
+        if !source.starts_with(&workspace) {
+            return Err("workspace file must remain inside the selected workspace".into());
+        }
+        let relative = source
+            .strip_prefix(&workspace)
+            .map_err(to_string)?
+            .display()
+            .to_string();
+        let (content_hash, size) =
+            hash_workspace_file(&workspace, &source, MAX_CHAT_WORKSPACE_ATTACHMENT_BYTES)?;
+        if size == 0 {
+            return Err("attachment file is empty or unreadable".into());
+        }
+        (
+            source.display().to_string(),
+            Some(relative),
+            None,
+            size,
+            content_hash,
+        )
+    } else if matches!(
+        request.kind.as_str(),
+        "ide-snapshot" | "browser-snapshot" | "terminal-output"
+    ) {
+        let is_terminal_output = request.kind == "terminal-output";
+        let paths = GyroPaths::for_current_user().map_err(to_string)?;
+        paths.ensure().map_err(to_string)?;
+        let attachments_root = paths.sessions_dir.join("attachments");
+        let bytes = match request.bytes {
+            Some(bytes) => bytes,
+            None => {
+                let source = source
+                    .as_ref()
+                    .ok_or_else(|| "editor snapshots require immutable text content".to_string())?;
+                let draft_dir = attachments_root
+                    .join("new")
+                    .canonicalize()
+                    .map_err(|_| "draft editor snapshot storage is unavailable".to_string())?;
+                if !source.starts_with(&draft_dir) {
+                    return Err(
+                        "editor snapshots can only migrate from private draft storage".into(),
+                    );
+                }
+                read_bounded_regular_file(
+                    source,
+                    MAX_CHAT_IDE_SNAPSHOT_BYTES as usize,
+                    "editor snapshot",
                 )
                 .map(|(bytes, _)| bytes)
-                .map_err(|_| "attachment file is empty or unreadable".to_string())?,
-            };
-            if bytes.is_empty() {
-                return Err("attachment file is empty or unreadable".into());
-            }
-            if bytes.len() as u64 > media_limit {
-                return Err(format!(
-                    "{media_label} must be {} MB or smaller",
-                    media_limit / (1024 * 1024)
-                ));
-            }
-            let (mime, safe_extension) = validated_chat_media_type(&name, is_video, &bytes)?;
-            let content_hash = format!("{:x}", Sha256::digest(&bytes));
-            let paths = GyroPaths::for_current_user().map_err(to_string)?;
-            paths.ensure().map_err(to_string)?;
-            let attachments_root = paths.sessions_dir.join("attachments");
-            ensure_private_attachment_directory(&attachments_root)?;
-            let attachment_dir = attachments_root.join(&safe_session);
-            ensure_private_attachment_directory(&attachment_dir)?;
-            // Never incorporate the renderer-provided display name into a filesystem
-            // path. Content-addressed native filenames eliminate traversal and make
-            // deduplication safe.
-            let destination = attachment_dir.join(format!("{content_hash}.{safe_extension}"));
-            if safe_session == "new" {
-                make_room_in_draft_attachments(&attachment_dir, &destination, bytes.len() as u64)?;
-            }
-            ensure_attachment_storage_quota(&attachment_dir, &destination, bytes.len() as u64)?;
-            write_private_attachment(&destination, &bytes, &content_hash)?;
-            if safe_session != "new" {
-                if let Some(source) = source.as_ref() {
-                    let draft_dir = attachments_root.join("new");
-                    if source.starts_with(&draft_dir) && source != &destination {
-                        let _ = fs::remove_file(source);
-                    }
-                }
-            }
-            (
-                destination.display().to_string(),
-                None,
-                Some(mime.to_string()),
-                bytes.len() as u64,
-                content_hash,
-            )
-        } else if request.kind == "workspace-file" {
-            let workspace = request
-                .workspace_path
-                .as_deref()
-                .ok_or_else(|| "select a workspace before attaching a file".to_string())?;
-            let source =
-                source.ok_or_else(|| "workspace files require a local path".to_string())?;
-            let workspace = PathBuf::from(workspace).canonicalize().map_err(to_string)?;
-            if !source.starts_with(&workspace) {
-                return Err("workspace file must remain inside the selected workspace".into());
-            }
-            let relative = source
-                .strip_prefix(&workspace)
                 .map_err(to_string)?
-                .display()
-                .to_string();
-            let (content_hash, size) =
-                hash_workspace_file(&workspace, &source, MAX_CHAT_WORKSPACE_ATTACHMENT_BYTES)?;
-            if size == 0 {
-                return Err("attachment file is empty or unreadable".into());
             }
-            (
-                source.display().to_string(),
-                Some(relative),
-                None,
-                size,
-                content_hash,
-            )
-        } else if matches!(
-            request.kind.as_str(),
-            "ide-snapshot" | "browser-snapshot" | "terminal-output"
-        ) {
-            let is_terminal_output = request.kind == "terminal-output";
-            let paths = GyroPaths::for_current_user().map_err(to_string)?;
-            paths.ensure().map_err(to_string)?;
-            let attachments_root = paths.sessions_dir.join("attachments");
-            let bytes = match request.bytes {
-                Some(bytes) => bytes,
-                None => {
-                    let source = source.as_ref().ok_or_else(|| {
-                        "editor snapshots require immutable text content".to_string()
-                    })?;
-                    let draft_dir = attachments_root
-                        .join("new")
-                        .canonicalize()
-                        .map_err(|_| "draft editor snapshot storage is unavailable".to_string())?;
-                    if !source.starts_with(&draft_dir) {
-                        return Err(
-                            "editor snapshots can only migrate from private draft storage".into(),
-                        );
-                    }
-                    read_bounded_regular_file(
-                        source,
-                        MAX_CHAT_IDE_SNAPSHOT_BYTES as usize,
-                        "editor snapshot",
-                    )
-                    .map(|(bytes, _)| bytes)
-                    .map_err(to_string)?
-                }
-            };
-            if bytes.is_empty() || bytes.len() as u64 > MAX_CHAT_IDE_SNAPSHOT_BYTES {
-                return Err("editor snapshots must contain 1 byte to 128 KB of text".into());
-            }
-            if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
-                return Err("editor snapshots must be UTF-8 text".into());
-            }
-            let bytes = if is_terminal_output {
-                redact_terminal_output(&bytes)
-            } else {
-                bytes
-            };
-            // Terminal output is not a workspace file, so it has no path to check.
-            let relative = if is_terminal_output {
-                None
-            } else {
-                Some(
-                    gyro_core::normalize_capability_relative_path(
-                        request.relative_path.as_deref().ok_or_else(|| {
-                            "editor snapshots require a workspace path".to_string()
-                        })?,
-                    )
-                    .map_err(to_string)?,
-                )
-            };
-            let content_hash = format!("{:x}", Sha256::digest(&bytes));
-            ensure_private_attachment_directory(&attachments_root)?;
-            let attachment_dir = attachments_root.join(&safe_session);
-            ensure_private_attachment_directory(&attachment_dir)?;
-            let destination = attachment_dir.join(format!("{content_hash}.snapshot.txt"));
-            if safe_session == "new" {
-                make_room_in_draft_attachments(&attachment_dir, &destination, bytes.len() as u64)?;
-            }
-            ensure_attachment_storage_quota(&attachment_dir, &destination, bytes.len() as u64)?;
-            write_private_attachment(&destination, &bytes, &content_hash)?;
-            if safe_session != "new" {
-                if let Some(source) = source.as_ref() {
-                    let draft_dir = attachments_root.join("new");
-                    if source.starts_with(&draft_dir) && source != &destination {
-                        let _ = fs::remove_file(source);
-                    }
-                }
-            }
-            (
-                destination.display().to_string(),
-                relative,
-                Some("text/plain".into()),
-                bytes.len() as u64,
-                content_hash,
-            )
-        } else {
-            return Err("unsupported attachment kind".into());
         };
+        if bytes.is_empty() || bytes.len() as u64 > MAX_CHAT_IDE_SNAPSHOT_BYTES {
+            return Err("editor snapshots must contain 1 byte to 128 KB of text".into());
+        }
+        if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+            return Err("editor snapshots must be UTF-8 text".into());
+        }
+        let bytes = if is_terminal_output {
+            redact_terminal_output(&bytes)
+        } else if request.kind == "browser-snapshot" && safe_session != "new" && source.is_some() {
+            migrate_draft_app_annotation(bytes, &attachments_root, &safe_session)?
+        } else {
+            bytes
+        };
+        // Terminal output is not a workspace file, so it has no path to check.
+        let relative = if is_terminal_output {
+            None
+        } else {
+            Some(
+                gyro_core::normalize_capability_relative_path(
+                    request
+                        .relative_path
+                        .as_deref()
+                        .ok_or_else(|| "editor snapshots require a workspace path".to_string())?,
+                )
+                .map_err(to_string)?,
+            )
+        };
+        let content_hash = format!("{:x}", Sha256::digest(&bytes));
+        ensure_private_attachment_directory(&attachments_root)?;
+        let attachment_dir = attachments_root.join(&safe_session);
+        ensure_private_attachment_directory(&attachment_dir)?;
+        let destination = attachment_dir.join(format!("{content_hash}.snapshot.txt"));
+        if safe_session == "new" {
+            make_room_in_draft_attachments(&attachment_dir, &destination, bytes.len() as u64)?;
+        }
+        ensure_attachment_storage_quota(&attachment_dir, &destination, bytes.len() as u64)?;
+        write_private_attachment(&destination, &bytes, &content_hash)?;
+        if safe_session != "new" {
+            if let Some(source) = source.as_ref() {
+                let draft_dir = attachments_root.join("new");
+                if source.starts_with(&draft_dir) && source != &destination {
+                    let _ = fs::remove_file(source);
+                }
+            }
+        }
+        (
+            destination.display().to_string(),
+            relative,
+            Some("text/plain".into()),
+            bytes.len() as u64,
+            content_hash,
+        )
+    } else {
+        return Err("unsupported attachment kind".into());
+    };
 
     let preview_text = (request.kind == "terminal-output")
         .then(|| fs::read_to_string(&path).ok())
@@ -432,6 +426,81 @@ pub(crate) fn prepare_chat_attachment_blocking(
         stale: false,
         preview_text,
     })
+}
+
+/// A persisted app annotation must refer to an image owned by the new chat.
+fn migrate_draft_app_annotation(
+    bytes: Vec<u8>,
+    root: &Path,
+    session: &str,
+) -> Result<Vec<u8>, String> {
+    let Ok(mut snapshot) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(bytes);
+    };
+    if snapshot["schema"] != "gyro.app-preview-annotation.v1" {
+        return Ok(bytes);
+    }
+    let mut image: ChatAttachmentRequest =
+        serde_json::from_value(snapshot["attachedImage"].clone()).map_err(to_string)?;
+    let draft = root.join("new").canonicalize().map_err(to_string)?;
+    let source = PathBuf::from(&image.path)
+        .canonicalize()
+        .map_err(to_string)?;
+    if !source.starts_with(&draft) || image.kind != "image" {
+        return Err("The annotation image does not belong to this draft".into());
+    }
+    let (png, _) =
+        read_bounded_regular_file(&source, MAX_CHAT_IMAGE_BYTES as usize, "annotation image")
+            .map_err(to_string)?;
+    let digest = format!("{:x}", Sha256::digest(&png));
+    if image.content_hash.as_deref() != Some(digest.as_str()) || image.size != png.len() as u64 {
+        return Err("The annotation image changed before the chat was created".into());
+    }
+    let (mime, extension) = validated_chat_media_type(&image.name, false, &png)?;
+    if mime != "image/png" || extension != "png" {
+        return Err("App annotation images must be PNGs".into());
+    }
+    let dir = root.join(session);
+    ensure_private_attachment_directory(&dir)?;
+    let destination = dir.join(format!("{digest}.png"));
+    ensure_attachment_storage_quota(&dir, &destination, image.size)?;
+    write_private_attachment(&destination, &png, &digest)?;
+    image.path = destination.display().to_string();
+    image.preview_url = None;
+    snapshot["attachedImage"] = serde_json::to_value(image).map_err(to_string)?;
+    serde_json::to_vec(&snapshot).map_err(to_string)
+}
+
+#[cfg(test)]
+mod app_annotation_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    #[test]
+    fn draft_app_annotation_keeps_an_integrity_checked_image_in_the_new_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("new");
+        ensure_private_attachment_directory(&draft).unwrap();
+        let path = draft.join("annotation.png");
+        let png = base64::engine::general_purpose::STANDARD.decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRk8AAAAASUVORK5CYII=",
+        ).unwrap();
+        fs::write(&path, &png).unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema": "gyro.app-preview-annotation.v1",
+            "attachedImage": {
+                "id": "annotated-image", "kind": "image", "name": "annotation.png",
+                "path": path, "size": png.len(), "contentHash": format!("{:x}", Sha256::digest(&png)),
+            },
+        })).unwrap();
+        let promoted = migrate_draft_app_annotation(bytes.clone(), dir.path(), "chat").unwrap();
+        let snapshot: serde_json::Value = serde_json::from_slice(&promoted).unwrap();
+        let new_path = Path::new(snapshot["attachedImage"]["path"].as_str().unwrap());
+        assert!(new_path.starts_with(dir.path().join("chat")));
+        assert_eq!(fs::read(new_path).unwrap(), png);
+        fs::write(path, b"altered").unwrap();
+        assert!(migrate_draft_app_annotation(bytes, dir.path(), "chat").is_err());
+    }
 }
 
 /// Terminal output is whatever a program printed, which can include the tokens

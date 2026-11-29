@@ -1,3 +1,4 @@
+import { BrowserTracePanel, traceQuestion, useBrowserTrace, type BrowserTraceRuntime } from "./browser-trace";
 import { humanModelName } from "./model-name";
 import { turnReviewPayload, useTurnReviews, type TurnReview } from "./code-reviews/turn-progress";
 import { reviewIsActive } from "./code-reviews/types";
@@ -9,6 +10,8 @@ import { gitSetupMessage, hasOnlyGitWarnings, preparationMessage, preparationSta
 import type { GithubSetupAction } from "./github-setup";
 import { ProjectMemoryPanel } from "./project-memory/panel";
 import type { ProjectMemoryRuntime } from "./project-memory/types";
+import type { ArtifactsRuntime } from "./artifacts/types";
+import { useSessionArtifacts } from "./artifacts/use-session-artifacts";
 import {
   RemoteAccessSlots,
   RemoteAccessSettingsContent,
@@ -74,8 +77,11 @@ import {
   MoreVertical,
   Palette,
   PanelBottom,
+  PanelBottomClosed,
   PanelLeft,
+  PanelLeftClosed,
   PanelRight,
+  PanelRightClosed,
   Paperclip,
   Pause,
   PauseCircle,
@@ -88,6 +94,7 @@ import {
   RotateCcw,
   ScrollText,
   Search,
+  Shapes,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -104,8 +111,10 @@ import {
   Video,
   X,
   XCircle,
-  createLucideIcon,
-} from "lucide-react";
+  AutoApproveIcon,
+  ChatSwitcherIcon,
+  ComposerSendIcon,
+} from "./icons";
 import { branchCommitDetail, recentBranches } from "./branch-recency";
 import { deviceKind } from "./device-kind";
 import {
@@ -130,7 +139,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import { AppPreviewPanel, useAppPreviewMenu } from "./app-preview-panel";
+import { AppPreviewPanel, useApplePreviewSetup, useAppPreviewMenu } from "./app-preview-panel";
 import { AppearanceSettings } from "./appearance-settings";
 import {
   parseAssistantResponseHeading,
@@ -319,6 +328,7 @@ import {
 } from "./settings-shortcut-conflicts";
 import type { PortableSettings } from "./settings-transfer";
 import { SettingsTransferPanel } from "./settings-transfer-panel";
+import { reconcileInterruptedProviderApprovals } from "./session-approvals";
 import { type SidebarProjectSettings } from "./sidebar-project-card";
 import {
   pendingSubagentApprovals,
@@ -353,7 +363,11 @@ import {
   useCompanionMotion,
   useCompanionPresence,
 } from "./use-companion-motion";
-import { useDialogDismiss } from "./use-dialog-dismiss";
+import { Button, Dialog, IconButton, Keycap, Menu, Popover, Spinner, ToastSurface } from "./primitives";
+import { WorkbenchConfirmation } from "./workbench-confirmation";
+import { ChatCodeBlock } from "./chat-code-block";
+import { observeGlassOverlays } from "./glass-overlay-cutout";
+import { WorkbenchScene } from "./workbench-scenes";
 import { useNetworkOnline } from "./use-network-online";
 import { workspaceFileBadge } from "./workspace-file-icons";
 import { Folder, FolderOpen, Folders } from "./workspace-folder-icons";
@@ -395,13 +409,12 @@ export {
 
 import { createPortal, flushSync } from "react-dom";
 import gyroLogoTransparentLight from "./assets/gyro-logo-white.svg";
-import gyroLogoTransparentDark from "./assets/gyro-logo.svg";
 import {
   ChatArtifacts,
   chatArtifactsFromEvent,
   type ChatArtifactActions,
 } from "./chat-artifacts";
-import { latestCanvasArtifacts } from "./chat-canvas";
+import { mergeSessionCanvasArtifacts } from "./chat-canvas";
 import { ChatCanvas, type CanvasDrafts } from "./chat-canvas-view";
 import {
   finalAssistantResponseText,
@@ -466,9 +479,11 @@ import {
   orderedChatTimelineEvents,
 } from "./chat-timeline";
 import { resolveCleanMachinePath } from "./clean-machine-path";
+import { ComposerUsageTooltip } from "./composer-usage-popover";
 import {
   composerLimitWindows,
   estimateComposerContextUsage,
+  formatLimitReset,
   isManualCompaction,
   manualCompactionMode,
   manualCompactionResultText,
@@ -476,6 +491,7 @@ import {
   type ComposerLimitWindow,
 } from "./context-usage";
 import { CouncilSettings } from "./council-settings";
+import { ModelRolesSettings } from "./model-roles-settings";
 import { COUNCIL_WRITER_COPY, CouncilScopeDock, councilSynthesizerAction, councilWriterOptions } from "./council-composer";
 import { CouncilEnvironmentSection, councilLiveProgress } from "./council-environment";
 import {
@@ -624,6 +640,7 @@ import type {
   ProviderUsageState,
   ReasoningEffort,
   Session,
+  ChatArtifact,
   SessionEvent,
   SessionGoal,
   SessionPlan,
@@ -701,7 +718,7 @@ import {
   workspaceModePopoverLabel,
   workspaceModeTechnicalHint,
 } from "./workspace-mode";
-import { workspaceRelativeFilePath } from "./workspace-project";
+import { artifactsTabWorkspace, workspaceRelativeFilePath } from "./workspace-project";
 import { useSidebarResize } from "./use-sidebar-resize";
 import {
   workspaceCommandRegistry,
@@ -714,16 +731,6 @@ import type { BrowserScreenshotHandler } from "./types";
 import { BrowserAnnotationControls } from "./browser-annotation-controls";
 import { ChatEnvironmentCard, type ChatEnvironmentRemote } from "./chat-environment-card";
 const CommandIcon = Command;
-const AutoApproveIcon = createLucideIcon("AutoApprove", [
-  [
-    "path",
-    {
-      d: "M10.8 2.8Q12 2.3 13.2 2.8L19.2 5.1Q21 5.8 21 7.8V12.5C21 18.2 17.3 21.5 12 21.5S3 18.2 3 12.5V7.8Q3 5.8 4.8 5.1Z",
-      key: "outline",
-    },
-  ],
-  ["path", { d: "m8 9 2 3-2 3M13 15h3", key: "terminal" }],
-]);
 const workspaceShellIcons: Record<WorkspaceShellIcon, IconComponent> = {
   ai: Sparkles,
   browser: Globe2,
@@ -774,33 +781,6 @@ function restingSidebarWidthFor(viewportWidth: number) {
  * `triggerRef` when the button that opens the surface sits outside that
  * subtree, so pressing the trigger toggles instead of dismiss-then-reopen.
  */
-/**
- * Chat switcher glyph: two left-aligned rules, the upper one longer. Reads as
- * "a list of chats" without borrowing the hamburger's meaning.
- */
-function ChatSwitcherIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg
-      aria-hidden="true"
-      fill="none"
-      height={size}
-      viewBox="0 0 16 16"
-      width={size}
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <rect fill="currentColor" height="1.8" rx="0.9" width="12" x="2" y="5" />
-      <rect
-        fill="currentColor"
-        height="1.8"
-        rx="0.9"
-        width="7.5"
-        x="2"
-        y="9.2"
-      />
-    </svg>
-  );
-}
-
 function ChatSwitcher({
   chatSwitcher,
 }: {
@@ -808,14 +788,13 @@ function ChatSwitcher({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // The embedded chat column uses a full-height drawer for recents.
+  const [host, setHost] = useState<HTMLElement | null>(null);
   const panelRef = useOutsidePointerDismiss<HTMLDivElement>(
-    isOpen,
+    isOpen && host !== null,
     () => setIsOpen(false),
     triggerRef,
   );
-  // The list is portaled onto the workspace chat so it can fill that column.
-  // A menu anchored to the trigger cannot: the trigger sits in a 24px corner.
-  const [host, setHost] = useState<HTMLElement | null>(null);
   const menuId = useId();
 
   useLayoutEffect(() => {
@@ -829,14 +808,47 @@ function ChatSwitcher({
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !host) return;
     const frame = requestAnimationFrame(() => {
       panelRef.current
         ?.querySelector<HTMLElement>('[role="menuitem"]')
         ?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [isOpen]);
+  }, [host, isOpen, panelRef]);
+
+  if (!host) {
+    return (
+      <div className="gyro-chat-switcher">
+        <Menu.Root open={isOpen} onOpenChange={setIsOpen}>
+          <Menu.Trigger
+            render={<IconButton label="Recent chats" variant="chrome" size="xs" className="gyro-chat-switcher-trigger" ref={triggerRef} />}
+            title="Recent chats"
+          >
+            <ChatSwitcherIcon aria-hidden="true" size={15} />
+          </Menu.Trigger>
+          <Menu.Content aria-label="Chats" minWidth={220}>
+            <Menu.Item icon={<Plus size={13} />} onClick={chatSwitcher.onNewChat}>New chat</Menu.Item>
+            {chatSwitcher.chats.length ? (
+              <Menu.Group>
+                <Menu.GroupLabel>Recent</Menu.GroupLabel>
+                {chatSwitcher.chats.map((chat) => (
+                  <Menu.Item
+                    key={chat.id}
+                    aria-current={chat.id === chatSwitcher.activeChatId ? "page" : undefined}
+                    title={chat.title}
+                    icon={<MessageSquare size={13} />}
+                    shortcut={chat.meta}
+                    onClick={() => chatSwitcher.onSelect(chat.id)}
+                  >{chat.title}</Menu.Item>
+                ))}
+              </Menu.Group>
+            ) : <Menu.Item disabled>No other chats in this project</Menu.Item>}
+          </Menu.Content>
+        </Menu.Root>
+      </div>
+    );
+  }
 
   const close = () => setIsOpen(false);
   const menu =
@@ -910,59 +922,6 @@ function ChatSwitcher({
           </div>
         </div>
       </div>
-    ) : isOpen ? (
-      <div
-        className="gyro-chat-switcher-menu"
-        id={menuId}
-        ref={panelRef}
-        role="menu"
-      >
-        <button
-          className="gyro-chat-switcher-item is-action"
-          onClick={() => {
-            close();
-            chatSwitcher.onNewChat();
-          }}
-          role="menuitem"
-          type="button"
-        >
-          <Plus size={13} />
-          New chat
-        </button>
-        {chatSwitcher.chats.length > 0 ? (
-          <>
-            <span className="gyro-chat-switcher-label">Recent</span>
-            {chatSwitcher.chats.map((chat) => (
-              <button
-                aria-current={
-                  chat.id === chatSwitcher.activeChatId ? "true" : undefined
-                }
-                className={
-                  chat.id === chatSwitcher.activeChatId
-                    ? "gyro-chat-switcher-item is-active"
-                    : "gyro-chat-switcher-item"
-                }
-                key={chat.id}
-                onClick={() => {
-                  close();
-                  chatSwitcher.onSelect(chat.id);
-                }}
-                role="menuitem"
-                title={chat.title}
-                type="button"
-              >
-                <MessageSquare size={13} />
-                <span>{chat.title}</span>
-                {chat.meta ? <small>{chat.meta}</small> : null}
-              </button>
-            ))}
-          </>
-        ) : (
-          <div className="gyro-chat-switcher-empty">
-            No other chats in this project
-          </div>
-        )}
-      </div>
     ) : null;
 
   return (
@@ -978,7 +937,7 @@ function ChatSwitcher({
         title="Recent chats"
         type="button"
       >
-        <ChatSwitcherIcon />
+        <ChatSwitcherIcon aria-hidden="true" size={15} />
       </button>
       <SurfacePresence portal={host} descendants>{menu}</SurfacePresence>
     </div>
@@ -1081,6 +1040,7 @@ type AppChromeProps = {
   onAskWorkspacePath?: (
     path: string,
   ) => void | boolean | Promise<void | boolean>;
+  onOpenWorkspaceArtifacts?: () => void;
   onSelectIdeView?: (view: IdeViewId) => void;
   onRunWorkspaceSearch?: (query: WorkspaceSearchQuery) => void;
   onApplyWorkspaceReplace?: (
@@ -1687,6 +1647,8 @@ function WorkspaceActivityRail({
   isSidebarHidden,
   isSidebarCollapsible = true,
   onHideSidebar,
+  artifactsActive,
+  onOpenArtifacts,
   onOpenSettings,
   onSelectView,
   onShowSidebar,
@@ -1698,7 +1660,9 @@ function WorkspaceActivityRail({
   isSidebarHidden: boolean;
   /** When false, re-clicking the active view does not hide the sidebar. */
   isSidebarCollapsible?: boolean;
+  artifactsActive: boolean;
   onHideSidebar: () => void;
+  onOpenArtifacts?: () => void;
   onOpenSettings?: () => void;
   onSelectView?: (view: IdeViewId) => void;
   onShowSidebar: () => void;
@@ -1720,8 +1684,10 @@ function WorkspaceActivityRail({
         ? `${view.label} — ${badgeDescription}`
         : view.label;
     return (
-      <button
-        aria-label={railLabel}
+      <IconButton
+        label={railLabel}
+        variant="chrome"
+        size="sm"
         aria-pressed={isActive && !isSidebarHidden}
         className={isActive && !isSidebarHidden ? "is-active" : ""}
         disabled={isDisabled}
@@ -1753,7 +1719,7 @@ function WorkspaceActivityRail({
             {activityBadgeLabel(badgeCount)}
           </span>
         ) : null}
-      </button>
+      </IconButton>
     );
   };
   const primaryViews = workspaceViewContainers.filter(
@@ -1773,6 +1739,24 @@ function WorkspaceActivityRail({
       <div aria-hidden="true" className="gyro-workspace-activity-rail-drag" />
       <div className="gyro-workspace-activity-rail-group">
         {primaryViews.map(renderView)}
+        <IconButton
+          label="Artifacts"
+          variant="chrome"
+          size="sm"
+          aria-pressed={artifactsActive}
+          className={artifactsActive ? "is-active" : ""}
+          disabled={!hasWorkspace}
+          onClick={() => onOpenArtifacts?.()}
+          title={
+            hasWorkspace
+              ? "Artifacts"
+              : "Open a project to use Artifacts"
+          }
+          tabIndex={isVisible ? undefined : -1}
+          type="button"
+        >
+          <Shapes size={18} />
+        </IconButton>
       </div>
       <div className="gyro-workspace-activity-rail-group is-secondary">
         {secondaryViews.map(renderView)}
@@ -1877,7 +1861,8 @@ export function CliUpdateBanner({
       : cliUpdateNoticeHeadline(available);
 
   return (
-    <div
+    <ToastSurface
+      tone={isFailed ? "danger" : "info"}
       aria-busy={isBusy}
       aria-label={
         isFailed ? failureHeadline : cliUpdateNoticeMessage(available)
@@ -1892,7 +1877,7 @@ export function CliUpdateBanner({
         {isFailed ? (
           <TriangleAlert size={13} />
         ) : phase === "updating" ? (
-          <RefreshCw className="gyro-cli-update-banner-spinner" size={13} />
+          <Spinner decorative size="xs" />
         ) : (
           <Download size={13} />
         )}
@@ -1903,24 +1888,24 @@ export function CliUpdateBanner({
           <small>{failure.message.split("\n")[0]}</small>
         ) : null}
       </span>
-      <button
-        className="gyro-cli-update-banner-action"
+      <Button
+        size="xs"
         disabled={isBusy || !onUpdate}
         onClick={() => onUpdate?.()}
         type="button"
       >
         {actionLabel}
-      </button>
-      <button
-        aria-label="Dismiss CLI update notice"
-        className="gyro-cli-update-banner-dismiss"
+      </Button>
+      <IconButton
+        size="xs"
+        label="Dismiss CLI update notice"
         disabled={isBusy}
         onClick={() => onDismiss?.()}
         type="button"
       >
-        <X size={13} />
-      </button>
-    </div>
+        <X aria-hidden="true" size={13} />
+      </IconButton>
+    </ToastSurface>
   );
 }
 
@@ -1939,7 +1924,8 @@ function FailureNotice({
 }) {
   const [retrying, setRetrying] = useState(false);
   return (
-    <div
+    <ToastSurface
+      tone="danger"
       className="gyro-cli-update-banner gyro-failure-notice"
       data-phase="failed"
       role="alert"
@@ -1953,8 +1939,8 @@ function FailureNotice({
         {notification.detail ? <small>{notification.detail}</small> : null}
       </span>
       {onRetry ? (
-        <button
-          className="gyro-cli-update-banner-action"
+        <Button
+          size="xs"
           disabled={retrying}
           onClick={() => {
             setRetrying(true);
@@ -1963,17 +1949,17 @@ function FailureNotice({
           type="button"
         >
           {retrying ? "Retrying…" : "Retry"}
-        </button>
+        </Button>
       ) : null}
-      <button
-        aria-label={`Dismiss ${notification.title}`}
-        className="gyro-cli-update-banner-dismiss"
+      <IconButton
+        size="xs"
+        label={`Dismiss ${notification.title}`}
         onClick={() => onDismiss?.(notification.id)}
         type="button"
       >
-        <X size={13} />
-      </button>
-    </div>
+        <X aria-hidden="true" size={13} />
+      </IconButton>
+    </ToastSurface>
   );
 }
 
@@ -1987,7 +1973,8 @@ function ProviderReadinessBanner({
   onAction?: () => void;
 }) {
   return (
-    <div
+    <ToastSurface
+      tone="warning"
       aria-live="polite"
       className="gyro-cli-update-banner gyro-provider-readiness-banner"
       data-phase="blocked"
@@ -2000,16 +1987,16 @@ function ProviderReadinessBanner({
         <strong>{message}</strong>
       </span>
       {actionLabel ? (
-        <button
-          className="gyro-cli-update-banner-action"
+        <Button
+          size="xs"
           disabled={!onAction}
           onClick={() => onAction?.()}
           type="button"
         >
           {actionLabel}
-        </button>
+        </Button>
       ) : null}
-    </div>
+    </ToastSurface>
   );
 }
 
@@ -2115,6 +2102,7 @@ export function AppChrome({
   onDuplicateWorkspacePath,
   onRevealWorkspacePath,
   onAskWorkspacePath,
+  onOpenWorkspaceArtifacts,
   onSelectIdeView,
   onRunWorkspaceSearch,
   onApplyWorkspaceReplace,
@@ -2189,6 +2177,10 @@ export function AppChrome({
     selectLocalLayout(...args);
   };
   const onSelectDestination: typeof selectLocalDestination = (...args) => {
+    if (remote.openProjectTool && (args[0] === "automations" || args[0] === "artifacts")) {
+      remote.openProjectTool(args[0]);
+      return;
+    }
     remote.selectLocal?.();
     selectLocalDestination(...args);
   };
@@ -2344,10 +2336,6 @@ export function AppChrome({
   }, [noticeLane]);
   const [isWorkspacePreparationOpen, setIsWorkspacePreparationOpen] =
     useState(false);
-  const workspacePreparationRef = useOutsidePointerDismiss<HTMLDivElement>(
-    isWorkspacePreparationOpen,
-    () => setIsWorkspacePreparationOpen(false),
-  );
   const sidebarMinimumWidth = useCallback(
     () =>
       isIdeSurface && ide?.activeView === "ai"
@@ -2368,6 +2356,10 @@ export function AppChrome({
   const [isIdeSidebarCustomized, setIsIdeSidebarCustomized] = useState(false);
   const [isIdeSidebarResizing, setIsIdeSidebarResizing] = useState(false);
   const appShellRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const shell = appShellRef.current;
+    return shell ? observeGlassOverlays(shell) : undefined;
+  }, []);
   // The Sessions sidebar (every view but code, Settings included so the rail
   // never jumps when Settings opens) keeps its own saved width, apart from the
   // code view's, whose panels need other minimums.
@@ -2704,10 +2696,16 @@ export function AppChrome({
   return (
     <div
       className={`gyro-app-shell is-chat-shell is-workspace-shell ${activeDestination === "settings" ? "is-settings-layout" : ""} ${
+        activeDestination === "artifacts" ? "is-artifacts-layout" : ""
+      } ${
         activeDestination === "workspace" && activeWorkspaceLayout === "thread"
           ? "is-thread-layout"
           : ""
       } ${isIdeSurface ? "is-workspace-chrome-active" : ""} ${
+        activeDestination === "workspace" && activeWorkspaceLayout === "terminal-grid"
+          ? "is-terminal-grid-layout"
+          : ""
+      } ${
         isSidebarHidden ? "is-sidebar-hidden" : ""
       } ${isIdeSidebarResizing ? "is-ide-sidebar-resizing" : ""} ${
         isChatSidebarResizable && chatSidebarResize.isResizing
@@ -2735,7 +2733,7 @@ export function AppChrome({
           title="Open navigation"
           type="button"
         >
-          <PanelLeft size={17} strokeWidth={1.6} />
+          <PanelLeftClosed size={17} strokeWidth={1.6} />
         </button>
         {!isIdeSurface && activeDestination === "workspace" ? (
           <button
@@ -2771,11 +2769,13 @@ export function AppChrome({
       ) : null}
       <WorkspaceActivityRail
         activeView={ide?.activeView ?? "explorer"}
+        artifactsActive={Boolean(artifactsTabWorkspace(ide?.activePath))}
         badges={sourceControlRailBadge(ide?.sourceControl)}
         hasWorkspace={Boolean(workspacePath)}
         isSidebarCollapsible={false}
         isSidebarHidden={isSidebarHidden}
         isVisible={isIdeSurface}
+        onOpenArtifacts={onOpenWorkspaceArtifacts}
         onOpenSettings={() => {
           if (onOpenSettingsSection) {
             onOpenSettingsSection("editor-workspace");
@@ -2797,7 +2797,7 @@ export function AppChrome({
               title="Show sidebar"
               type="button"
             >
-              <PanelLeft size={16} strokeWidth={1.5} />
+              <PanelLeftClosed size={16} strokeWidth={1.5} />
             </button>
             {/* With the sidebar hidden, its New Session button goes with it;
                 starting a chat should not require bringing the sidebar back. */}
@@ -2822,7 +2822,6 @@ export function AppChrome({
             />
           ) : null}
           <WorkspacePreparationControl
-            controlRef={workspacePreparationRef}
             isOpen={isWorkspacePreparationOpen}
             onClose={() => setIsWorkspacePreparationOpen(false)}
             onRetry={onRetryWorkspacePreparation}
@@ -3032,7 +3031,7 @@ export function AppChrome({
               onDuplicateWorkspacePath={onDuplicateWorkspacePath}
               onRevealWorkspacePath={onRevealWorkspacePath}
               onAskWorkspacePath={onAskWorkspacePath}
-              onOpenToolPanel={onOpenToolPanel}
+              onOpenToolPanel={remote.openProjectTool ? tab => remote.openProjectTool?.(tab === "diff" ? "git" : tab) : onOpenToolPanel}
               onOpenWorkspace={onOpenWorkspace}
               onAddWorkspaceFolder={onAddWorkspaceFolder}
               onRevealSymbol={onRevealSymbol}
@@ -3168,7 +3167,6 @@ export function AppChrome({
                   />
                 )}
                 <WorkspacePreparationControl
-                  controlRef={workspacePreparationRef}
                   isOpen={isWorkspacePreparationOpen}
                   onClose={() => setIsWorkspacePreparationOpen(false)}
                   onRetry={onRetryWorkspacePreparation}
@@ -3220,14 +3218,6 @@ export function AppChrome({
         </aside>
       )}
       <main className="gyro-main" tabIndex={-1}>
-        {/* The curve where the content pane meets the sidebar; see the
-            "Sidebar seam" block in styles.css. Decorative only. */}
-        {!isSidebarHidden ? (
-          <>
-            <span aria-hidden="true" className="gyro-seam-corner is-top" />
-            <span aria-hidden="true" className="gyro-seam-corner is-bottom" />
-          </>
-        ) : null}
         {failureNotices.length > 0 ||
         (!remoteActive &&
           activeDestination !== "settings" &&
@@ -3309,24 +3299,6 @@ const workspacePreparationStages = [
   { id: "tests", label: "Discover tests" },
 ] as const;
 
-function clampWorkspacePreparationPopover(popover: HTMLElement) {
-  popover.style.transform = "";
-  const margin = 8;
-  const rect = popover.getBoundingClientRect();
-  let dx = 0;
-  let dy = 0;
-  if (rect.left < margin) dx = margin - rect.left;
-  if (rect.right + dx > window.innerWidth - margin) {
-    dx -= rect.right + dx - (window.innerWidth - margin);
-  }
-  if (rect.top < margin) dy = margin - rect.top;
-  if (rect.bottom + dy > window.innerHeight - margin) {
-    dy -= rect.bottom + dy - (window.innerHeight - margin);
-  }
-  popover.style.transform =
-    dx || dy ? `translate(${Math.round(dx)}px, ${Math.round(dy)}px)` : "";
-}
-
 export function WorkspacePreparationControl({
   progress,
   isOpen,
@@ -3340,9 +3312,8 @@ export function WorkspacePreparationControl({
   onToggle: () => void;
   onClose: () => void;
   onRetry?: () => void;
-  controlRef: RefObject<HTMLDivElement | null>;
+  controlRef?: RefObject<HTMLDivElement>;
 }) {
-  const popoverRef = useRef<HTMLElement | null>(null);
   const percent = progress
     ? Math.round(
         (Math.min(progress.completedSteps, progress.totalSteps) /
@@ -3350,19 +3321,6 @@ export function WorkspacePreparationControl({
           100,
       )
     : 0;
-
-  useLayoutEffect(() => {
-    if (!isOpen || !progress) return;
-    const popover = popoverRef.current;
-    if (!popover) return;
-    const place = () => clampWorkspacePreparationPopover(popover);
-    place();
-    window.addEventListener("resize", place);
-    return () => {
-      window.removeEventListener("resize", place);
-      popover.style.transform = "";
-    };
-  }, [isOpen, percent, progress, progress?.message, progress?.status]);
 
   if (!progress) return null;
   const failedPhases = new Set(progress.errors.map((error) => error.phase));
@@ -3374,14 +3332,12 @@ export function WorkspacePreparationControl({
   );
 
   return (
-    <div className="gyro-workspace-preparation" ref={controlRef as never}>
-      <button
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
+    <div className="gyro-workspace-preparation" ref={controlRef}>
+      <Popover.Root open={isOpen} onOpenChange={(open) => open ? onToggle() : onClose()}>
+      <Popover.Trigger
         aria-label={`${message}, ${completionLabel}`}
         className="gyro-workspace-preparation-button"
         data-status={progress.status}
-        onClick={onToggle}
         title={`${message} · ${completionLabel}`}
         type="button"
       >
@@ -3400,14 +3356,14 @@ export function WorkspacePreparationControl({
         <span>
           {progress.status === "preparing" ? `${percent}%` : preparationStatusLabel(progress)}
         </span>
-      </button>
-      <SurfacePresence>{isOpen ? (
-        <section
+      </Popover.Trigger>
+        <Popover.Content
           aria-label="Workspace preparation details"
           className="gyro-workspace-preparation-popover"
           data-status={progress.status}
-          ref={popoverRef as never}
-          role="dialog"
+          align="start"
+          side="top"
+          sideOffset={8}
         >
           <header>
             <div>
@@ -3416,13 +3372,9 @@ export function WorkspacePreparationControl({
                 {workspaceName(progress.workspacePath)} · {completionLabel}
               </span>
             </div>
-            <button
-              aria-label="Close preparation details"
-              onClick={onClose}
-              type="button"
-            >
-              <X size={13} />
-            </button>
+            <Popover.Close render={<IconButton label="Close preparation details" size="xs" variant="chrome" />}>
+              <X aria-hidden="true" size={13} />
+            </Popover.Close>
           </header>
           <div
             aria-label="Workspace preparation progress"
@@ -3473,18 +3425,18 @@ export function WorkspacePreparationControl({
             <p role="status">{progress.errors.map((error) => error.message).join(" · ")}</p>
           ) : null}
           {progress.status === "degraded" || progress.status === "failed" ? (
-            <button
-              className="gyro-primary-button"
+            <Button
+              size="sm"
               onClick={onRetry}
               disabled={progress.gitRetrying}
               type="button"
             >
               <RefreshCw size={12} />
               {progress.gitRetrying ? "Checking Git…" : hasOnlyGitWarnings(progress) ? "Retry Git" : "Retry preparation"}
-            </button>
+            </Button>
           ) : null}
-        </section>
-      ) : null}</SurfacePresence>
+        </Popover.Content>
+      </Popover.Root>
     </div>
   );
 }
@@ -4868,6 +4820,8 @@ type ChatSurfaceProps = {
    * split keeps the image that landed on it.
    */
   paneKey?: string;
+  sourceDiffTarget?: { turnId: string; draft: boolean };
+  onReturnToSourceDiff?: () => void;
   sessionTitle?: string;
   sessionSummary?: string;
   sessionModel?: {
@@ -5023,6 +4977,7 @@ type ChatSurfaceProps = {
   codeReviewEntry?: import("./code-reviews/types").CodeReviewEntryRequest;
   onSaveWorkflow?: (turnId?:string)=>void;
   codeReviews?: CodeReviewRuntime;
+  browserTrace?: BrowserTraceRuntime;
   supportsSecondOpinion?: boolean;
   subagents?: SubagentSurfaceState;
   planEditorRequest?: {
@@ -5057,7 +5012,7 @@ type ChatSurfaceProps = {
   onCouncilAction?: (
     action: CouncilActionRequest,
   ) => void | Promise<string | void>;
-  onSend: (message: string, context?: { secondOpinion?: ComposerReviewer }) => void;
+  onSend: (message: string, context?: { mode?: "plan"; secondOpinion?: ComposerReviewer }) => void;
   /** Share completed question requests with navigation before send finishes. */
   questionState?: {
     resolvedId?: string;
@@ -5124,6 +5079,8 @@ type ChatSurfaceProps = {
     comparison: "working-tree" | "index" | "branch",
   ) => Promise<ComparisonDiffResult>;
   onOpenToolPanel?: (tab: WorkbenchPaneTab) => void;
+  artifactsRuntime?: ArtifactsRuntime;
+  onOpenArtifactsPage?: (artifactId?: string) => void;
   /** Moves the right pane between the launcher and a tool without closing it. */
   onSelectChatPanel?: (panel: ChatSidePanelId) => void;
   railDiffTools?: ChatRailDiffTools;
@@ -5134,6 +5091,7 @@ type ChatSurfaceProps = {
 const chatCompanionTabIcons: Record<ChatCompanionTabId, IconComponent> = {
   canvas: FileText,
   review: FileDiff,
+  trace: Search,
   terminal: SquareTerminal,
   browser: Globe,
   files: Folders,
@@ -5144,7 +5102,7 @@ const chatCompanionTabIcons: Record<ChatCompanionTabId, IconComponent> = {
 
 /** Agents open from their rows; the launcher offers only general tools. */
 const chatCompanionTabs = chatCompanionTabIds
-  .filter((id) => id !== "agents")
+  .filter((id) => id !== "agents" && id !== "trace")
   .map((id) => ({
     id,
     label: chatCompanionTabLabels[id],
@@ -5164,49 +5122,21 @@ function ChatStartWorkspaceLabel({
   name: string;
   path: string;
 }) {
-  const tooltipId = useId();
-  const [isOpen, setIsOpen] = useState(false);
-  const [isPinned, setIsPinned] = useState(false);
-  const dismiss = () => {
-    setIsOpen(false);
-    setIsPinned(false);
-  };
-  const ref = useOutsidePointerDismiss<HTMLSpanElement>(isOpen, dismiss);
-
   return (
-    <span
-      className="gyro-chat-start-workspace"
-      ref={ref}
-      onMouseEnter={() => setIsOpen(true)}
-      onMouseLeave={() => {
-        if (!isPinned) setIsOpen(false);
-      }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) dismiss();
-      }}
-    >
-      <button
-        type="button"
-        className="gyro-chat-start-workspace-name"
-        aria-describedby={isOpen ? tooltipId : undefined}
-        aria-expanded={isOpen}
-        onClick={() => {
-          setIsPinned(!isPinned);
-          setIsOpen(!isPinned);
-        }}
-        onFocus={() => setIsOpen(true)}
-      >
-        {name}
-      </button>
-      {isOpen ? (
-        <span
+    <span className="gyro-chat-start-workspace">
+      <Popover.Root>
+        <Popover.Trigger openOnHover className="gyro-chat-start-workspace-name">
+          {name}
+        </Popover.Trigger>
+        <Popover.Content
           className="gyro-chat-start-workspace-popup"
-          role="tooltip"
-          id={tooltipId}
+          aria-label="Project path"
+          align="end"
+          initialFocus={false}
         >
-          <span>{path}</span>
-        </span>
-      ) : null}
+          {path}
+        </Popover.Content>
+      </Popover.Root>
     </span>
   );
 }
@@ -5216,6 +5146,8 @@ export function ChatSurface({
   draft = "",
   draftResetToken = 0,
   paneKey = NEW_CHAT_DRAFT_KEY,
+  sourceDiffTarget,
+  onReturnToSourceDiff,
   sessionTitle,
   sessionSummary,
   sessionModel,
@@ -5284,6 +5216,7 @@ export function ChatSurface({
   codeReviewEntry,
   onSaveWorkflow,
   codeReviews,
+  browserTrace,
   supportsSecondOpinion,
   subagents,
   planEditorRequest,
@@ -5331,6 +5264,8 @@ export function ChatSurface({
   fileReview,
   onLoadComparisonDiff,
   onOpenToolPanel,
+  artifactsRuntime,
+  onOpenArtifactsPage,
   onSelectChatPanel,
   railDiffTools,
   railTerminalTools,
@@ -5351,14 +5286,15 @@ export function ChatSurface({
   startTaskSuggestions,
 }: ChatSurfaceProps) {
   const sharedCompanion = useChatCompanionHost();
+  // Turn token and reviewer labels use the same provider catalog across all rows.
+  const turnProviders = useMemo(() => providersForConfig(config), [config]);
   const taskController = useMemo<
     ChatTaskSuggestionsController | undefined
   >(() => {
     if (!taskSuggestions) return undefined;
-    const providerConfigs = providersForConfig(config);
     return {
       ...taskSuggestions,
-      providers: modelRailProvidersFor(providerConfigs),
+      providers: modelRailProvidersFor(turnProviders),
       defaultChoice:
         sessionModel?.providerId && sessionModel.modelId
           ? {
@@ -5368,7 +5304,7 @@ export function ChatSurface({
             }
           : undefined,
       effortsFor: (providerId, modelId) => {
-        const provider = providerConfigs.find((item) => item.id === providerId);
+        const provider = turnProviders.find((item) => item.id === providerId);
         const model = provider
           ? getProviderModel(provider, modelId)
           : undefined;
@@ -5383,7 +5319,7 @@ export function ChatSurface({
       ),
     };
   }, [
-    config,
+    turnProviders,
     sessionModel?.providerId,
     sessionModel?.modelId,
     sessionModel?.reasoningEffort,
@@ -5453,6 +5389,15 @@ export function ChatSurface({
   }, [onCloseGoalComposer, onCancelGoalComposer]);
   // A question or plan card in the composer takes what is typed as its answer.
   const composerAnswerRef = useRef<((text: string) => void) | null>(null);
+  const [tracePrompt, setTracePrompt] = useState("");
+  const openTrace = () => (onOpenCompanionTab ?? onSelectChatPanel)?.("trace");
+  const traceRun = useBrowserTrace(browserTrace, openTrace);
+  const canTrace = Boolean(browserTrace) && chatMode === "normal" && !isGoalComposerActive;
+  const traceStatus = traceRun.id && activeChatPanel !== "trace" ? (
+    <button type="button" className="gyro-turn-second-opinion gyro-trace-status" onClick={openTrace}>
+      {traceRun.capture?.done ? "Review trace" : traceRun.capture?.evidence.click ? "Capturing browser activity…" : "Trace armed · click the control in Browser"}
+    </button>
+  ) : null;
   const handleSend = useCallback(async () => {
     if (composerBlockedReason) return;
     const answerCard = composerAnswerRef.current;
@@ -5498,13 +5443,35 @@ export function ChatSurface({
       }
       return;
     }
+    const question = canTrace ? traceQuestion(inlineDraft.display, inlineDraft.commands, localDraft) : undefined;
+    if (question !== undefined) {
+      setTracePrompt(question);
+      (onOpenCompanionTab ?? onSelectChatPanel)?.("trace");
+      handleDraftChange("");
+      return;
+    }
     const reviewer = inlineDraft.reviewCommand?.reviewer;
-    if (reviewer) onSend(localDraft.trimEnd(), { secondOpinion: reviewer });
-    else onSend(localDraft);
+    const plan = (!chatMode || chatMode === "normal") && inlineDraft.commands.some(
+      ({ start, end }) => inlineDraft.display.slice(start, end) === "/plan",
+    );
+    if (plan || reviewer) {
+      onSend(localDraft.trimEnd(), {
+        mode: plan ? "plan" : undefined,
+        secondOpinion: reviewer,
+      });
+    } else {
+      onSend(localDraft);
+    }
   }, [
+    chatMode,
     closeGoalComposer,
     composerBlockedReason,
     inlineDraft.reviewCommand,
+    inlineDraft.display,
+    inlineDraft.commands,
+    canTrace,
+    onOpenCompanionTab,
+    onSelectChatPanel,
     composerDraft,
     handleDraftChange,
     isGoalComposerActive,
@@ -5788,11 +5755,6 @@ export function ChatSurface({
       defaultChatReview(transcriptEvents, Boolean(diffReview?.files.length)),
     [transcriptEvents, diffReview?.files.length],
   );
-  const canvasArtifacts = useMemo(
-    () =>
-      latestCanvasArtifacts(transcriptEvents.flatMap(chatArtifactsFromEvent)),
-    [transcriptEvents],
-  );
   const [selectedCanvasId, setSelectedCanvasId] = useState<string>();
   const [canvasDraftsBySession, setCanvasDraftsBySession] = useState<
     Record<string, CanvasDrafts>
@@ -5804,34 +5766,35 @@ export function ChatSurface({
     },
     [onSelectChatPanel],
   );
-  const canvasRevision = JSON.stringify(
-    canvasArtifacts.filter((item) => item.kind === "canvas"),
-  );
-  const previousCanvasRevision = useRef({
+  const storedSessionArtifacts = useSessionArtifacts({
+    runtime: artifactsRuntime,
     sessionId: transcriptSessionId,
-    revision: canvasRevision,
+    onModelOpenArtifact: openCanvas,
   });
+  const canvasArtifacts = useMemo(
+    () =>
+      mergeSessionCanvasArtifacts(
+        storedSessionArtifacts,
+        transcriptEvents.flatMap(chatArtifactsFromEvent),
+      ),
+    [storedSessionArtifacts, transcriptEvents],
+  );
+  const latestCanvas = canvasArtifacts.at(-1);
+  const canvasRevision = JSON.stringify(latestCanvas);
+  const previousCanvasRevision = useRef({sessionId: transcriptSessionId, revision: canvasRevision});
   useEffect(() => {
     const previous = previousCanvasRevision.current;
-    previousCanvasRevision.current = {
-      sessionId: transcriptSessionId,
-      revision: canvasRevision,
-    };
-    const latest = canvasArtifacts
-      .filter((item) => item.kind === "canvas")
-      .at(-1);
-    if (
-      latest &&
-      previous.sessionId === transcriptSessionId &&
-      previous.revision !== canvasRevision
-    )
-      openCanvas(latest.id);
-  }, [canvasArtifacts, canvasRevision, openCanvas, transcriptSessionId]);
+    previousCanvasRevision.current = {sessionId: transcriptSessionId, revision: canvasRevision};
+    if (latestCanvas && previous.sessionId === transcriptSessionId && previous.revision !== canvasRevision) {
+      openCanvas(latestCanvas.id);
+    }
+  }, [latestCanvas, canvasRevision, openCanvas, transcriptSessionId]);
   const {
     transcriptRef,
     isTranscriptAwayFromBottom,
     requestEarlierMessages,
     scrollTranscriptToBottom,
+    revealTranscriptTurn,
     onTranscriptScroll,
     onTranscriptWheel,
     onTranscriptTouchStart,
@@ -5845,6 +5808,25 @@ export function ChatSurface({
     onLoadEarlier,
     liveChangesTarget,
   });
+  const revealedSourceDiff = useRef<typeof sourceDiffTarget>();
+  useEffect(() => {
+    if (!sourceDiffTarget || revealedSourceDiff.current === sourceDiffTarget)
+      return;
+    const frame = requestAnimationFrame(() => {
+      if (!revealTranscriptTurn(sourceDiffTarget.turnId)) return;
+      revealedSourceDiff.current = sourceDiffTarget;
+      if (sourceDiffTarget.draft) {
+        transcriptRef.current
+          ?.closest(".gyro-chat-thread-canvas")
+          ?.querySelector<HTMLTextAreaElement>(
+            'textarea[data-tour="composer.input"]',
+          )
+          ?.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sourceDiffTarget, transcriptEvents, transcriptRef, revealTranscriptTurn]);
+
   const contextModel = useMemo(() => {
     // Prefer the chat's own model over the global picker state so split panes
     // keep independent context windows when each thread uses a different model.
@@ -5933,6 +5915,14 @@ export function ChatSurface({
     () => createTranscriptTurnCache<ChatTranscriptTurn>(),
     [transcriptSessionId],
   );
+  useEffect(() => {
+    const trim = () => {
+      // Closed panes already unmount. Only a hidden, settled view qualifies.
+      if (document.hidden && !isComposerSending) transcriptTurnCache.clear();
+    };
+    window.addEventListener("gyro-trim-inactive-transcripts", trim);
+    return () => window.removeEventListener("gyro-trim-inactive-transcripts", trim);
+  }, [transcriptTurnCache, isComposerSending]);
   const transcriptState = useMemo(
     () => deriveTranscriptState(transcriptEvents, transcriptTurnCache),
     [transcriptEvents, transcriptTurnCache],
@@ -5960,6 +5950,12 @@ export function ChatSurface({
   const activeStatusEvent = activeTurnId
     ? turns.findLast((turn) => turn.id === activeTurnId)?.statusEvent
     : undefined;
+  const isPlanning = activeStatusEvent && eventPayloadRecord(activeStatusEvent)?.chatMode === "plan"
+    || Boolean(activeTurnId && transcriptEvents.some(
+      (event) => event.kind === "chat-mode-changed" &&
+        turnKeyFromEvent(event) === activeTurnId &&
+        eventPayloadRecord(event)?.mode === "plan",
+    ));
   const activeProviderStatus = activeStatusEvent
     ? providerStatusFromEvent(activeStatusEvent)
     : undefined;
@@ -6123,17 +6119,14 @@ export function ChatSurface({
   const transcriptContent = useMemo(
     () => (
       <>
-        {standaloneEvents.map((event) => (
-          <ChatEvent
-            event={event}
-            key={event.id}
-            onCouncilAction={onCouncilAction}
-            onMutationApprovalAction={onMutationApprovalAction}
-            onOpenBrowserUrl={onBrowserNavigate}
-            onProviderApprovalAction={onProviderApprovalAction}
-            onProviderStatusAction={onProviderStatusAction}
-          />
-        ))}
+        <StandaloneChatEvents
+          events={standaloneEvents}
+          onCouncilAction={onCouncilAction}
+          onMutationApprovalAction={onMutationApprovalAction}
+          onOpenBrowserUrl={onBrowserNavigate}
+          onProviderApprovalAction={onProviderApprovalAction}
+          onProviderStatusAction={onProviderStatusAction}
+        />
         {transcriptItems.map((item) => {
           if (item.kind === "model-switch") {
             return <ChatEvent event={item.event} key={item.event.id} />;
@@ -6142,9 +6135,11 @@ export function ChatSurface({
           const turnId = turn.user?.turnId ?? turn.id;
           const opinion = opinionsByTurn.get(turnId);
           const openPanel = onOpenCompanionTab ?? onSelectChatPanel;
+          const turnSubagents = subagents?.agents.some((agent) => agent.parentTurnId === turn.id)
+            ? subagents : undefined;
           return (
             <ChatTurn
-              config={config}
+              providers={turnProviders}
               opinion={opinion}
               onOpenOpinion={opinion?.reviewId && codeReviews && openPanel ? () => {
                 setAgentReviewEntry({ token: Date.now(), reviewId: opinion.reviewId, scope: { kind: "turn", turnId } });
@@ -6157,8 +6152,8 @@ export function ChatSurface({
                 (onOpenCompanionTab ?? onSelectChatPanel)?.("review");
               } : undefined}
               isOnline={isOnline}
-              subagents={subagents}
-              visibleSubagentId={activeRailPanel === "agents" ? subagents?.selectedAgentId : undefined}
+              subagents={turnSubagents}
+              visibleSubagentId={activeRailPanel === "agents" ? turnSubagents?.selectedAgentId : undefined}
               artifactActions={transcriptArtifactActions}
               isActive={turn.id === activeTurnId}
               keepAlives={keepAlivesByTurn.get(turn.id) ?? NO_KEEP_ALIVES}
@@ -6200,7 +6195,7 @@ export function ChatSurface({
               }
               isPlanInPanel={activeRailPanel === "plan"}
               onOpenPlanPanel={onTogglePlanPanel}
-              plan={sessionPlan}
+              plan={sessionPlan?.sourceTurnId === turn.id ? sessionPlan : undefined}
               previewCapture={transcriptPreviewCapture}
               sourceControl={sourceControl}
               sourceControlBaseline={turnSourceControlBaselines?.[turn.id]}
@@ -6215,6 +6210,7 @@ export function ChatSurface({
     ),
     [
       hasMoreBefore,
+      turnProviders,
       codeReviews, opinionsByTurn, onOpenCompanionTab, onSelectChatPanel,
       subagents,
       isOnline,
@@ -6506,10 +6502,37 @@ export function ChatSurface({
       // user sized. The browser earns more room only when the user drags it.
       width={companionWidth}
     >
-      {displayedRailPanel === "canvas" ? (
+      {browserTrace && openTabs.includes("trace") && (
+        <div className="gyro-trace-host" hidden={displayedRailPanel !== "trace"}>
+          <BrowserTracePanel
+            key={browserTrace.sessionId}
+            runtime={browserTrace}
+            options={connectedReviewerOptions(providersForConfig(config), providerStatuses)}
+            browserUrl={browserPreview?.url}
+            initialQuestion={tracePrompt}
+            run={traceRun}
+            openBrowser={() => (onOpenCompanionTab ?? onSelectChatPanel)?.("browser")}
+            draftFix={(message) => {
+              const existing = messageInput.display;
+              if (!existing.includes(message)) messageInput.change(existing ? existing + "\n\n" + message : message);
+              const textarea = transcriptRef.current?.closest(".gyro-chat-thread-canvas")
+                ?.querySelector<HTMLTextAreaElement>('textarea[data-tour="composer.input"]');
+              const panel = textarea?.closest(".gyro-chat-thread-canvas")?.querySelector(".gyro-chat-companion")?.getBoundingClientRect();
+              const input = textarea?.getBoundingClientRect();
+              if (panel && input && panel.left < input.right && panel.right > input.left) closeCompanion();
+              textarea?.focus({ preventScroll: true });
+            }}
+          />
+        </div>
+      )}
+      {displayedRailPanel === "trace" ? null : displayedRailPanel === "canvas" ? (
         <ChatCanvas
           key={transcriptSessionId ?? "draft"}
           artifacts={canvasArtifacts}
+          sessionId={transcriptSessionId}
+          workspacePath={workspacePath}
+          artifactsRuntime={artifactsRuntime}
+          onOpenArtifactsPage={onOpenArtifactsPage}
           selectedId={selectedCanvasId}
           onSelect={setSelectedCanvasId}
           onSendPrompt={handleArtifactPrompt}
@@ -6694,8 +6717,15 @@ export function ChatSurface({
         onDragOverCapture={handleMediaDragOver}
         onDropCapture={handleMediaDrop}
       >
-        {isTiled ? (
-          <div className="gyro-chat-thread-topbar">
+        <div
+          className={
+            isTiled
+              ? "gyro-chat-thread-topbar"
+              : "gyro-chat-thread-topbar gyro-chat-empty-drag-region"
+          }
+          data-tauri-drag-region={isTiled ? undefined : ""}
+        >
+          {isTiled ? (
             <div className="gyro-chat-thread-identity">
               {chatSwitcher ? (
                 <ChatSwitcher chatSwitcher={chatSwitcher} />
@@ -6709,53 +6739,35 @@ export function ChatSurface({
                 New chat
               </strong>
             </div>
+          ) : null}
+          {isTiled || (!isCompanionPanel && onReopenCompanionDock) ? (
             <div className="gyro-thread-topbar-actions">
               <ChatSurfaceControls
-                onSaveWorkflow={saveWorkflowFromChat}
-                isDockOpen={false}
+                isDockOpen={isCompanionPanel}
                 isPlanOpen={false}
                 isToolPanelOpen={false}
                 onCloseChat={onCloseChat}
+                onToggleDock={onReopenCompanionDock}
                 planItemCount={0}
+                showClose={isTiled}
                 showOverflow={false}
-                showPanel={false}
               />
             </div>
-          </div>
-        ) : (
-          <div
-            aria-label="New chat"
-            className="gyro-chat-empty-drag-region"
-            data-tauri-drag-region
-          />
-        )}
+          ) : null}
+        </div>
         {chatSwitcher && !isTiled ? (
           <div className="gyro-chat-start-switcher">
             <ChatSwitcher chatSwitcher={chatSwitcher} />
           </div>
         ) : null}
-        {!isTiled ? welcomeCallout : null}
         <section
           className={["gyro-chat-start"].filter(Boolean).join(" ")}
           aria-label="New Chat"
           style={{ width: "min(860px, 100%)" }}
         >
+          {!isTiled ? welcomeCallout : null}
           <div className="gyro-chat-start-intro">
-            {
-              <span className="gyro-brand-logo">
-                <img
-                  alt="Gyro"
-                  className="is-light"
-                  src={gyroLogoTransparentDark}
-                />
-                <img
-                  alt=""
-                  aria-hidden="true"
-                  className="is-dark"
-                  src={gyroLogoTransparentLight}
-                />
-              </span>
-            }
+            <span className="gyro-brand-logo gyro-brand-mark" role="img" aria-label="Gyro" />
             <h1>
               {startProjectLabel ? (
                 <>
@@ -6797,11 +6809,14 @@ export function ChatSurface({
             </p>
           ) : null}
           {chatNotice}
+          {traceStatus}
           <Composer
             onOpenCouncil={openCouncilEnvironment}
             overlay={councilScopeDock}
             attachments={attachments}
             chatMode={chatMode}
+            isPlanning={isPlanning}
+            supportsInlinePlan={!composerAnswerRef.current}
             config={config}
             draftKey={paneKey}
             constrainToParent={Boolean(
@@ -6818,6 +6833,7 @@ export function ChatSurface({
             onAttachMediaPaths={onAttachMediaPaths}
             onMediaDropError={onMediaDropError}
             supportsSecondOpinion={supportsSecondOpinion && !isGoalComposerActive && chatMode === "normal" && !composerAnswerRef.current}
+            supportsTrace={canTrace && !composerAnswerRef.current}
             onSend={handleSend}
             onStop={onStopChat}
             isStopping={isStoppingChat}
@@ -6894,6 +6910,17 @@ export function ChatSurface({
     >
       <div className="gyro-chat-thread-topbar">
         <div className="gyro-chat-thread-identity">
+          {onReturnToSourceDiff ? (
+            <button
+              className="gyro-chat-surface-button"
+              type="button"
+              title="Back to diff"
+              aria-label="Back to diff"
+              onClick={onReturnToSourceDiff}
+            >
+              <ArrowLeft size={15} aria-hidden="true" />
+            </button>
+          ) : null}
           {chatSwitcher ? <ChatSwitcher chatSwitcher={chatSwitcher} /> : null}
           <Folder
             aria-hidden="true"
@@ -7052,6 +7079,7 @@ export function ChatSurface({
               {goalSaveNotice}
             </p>
           ) : null}
+          {traceStatus}
           <Composer
             onOpenCouncil={openCouncilEnvironment}
             queue={
@@ -7092,6 +7120,8 @@ export function ChatSurface({
             }
             attachments={attachments}
             chatMode={chatMode}
+            isPlanning={isPlanning}
+            supportsInlinePlan={!composerAnswerRef.current}
             config={config}
             draftKey={paneKey}
             constrainToParent={Boolean(
@@ -7107,6 +7137,7 @@ export function ChatSurface({
             onAttachMediaPaths={onAttachMediaPaths}
             onMediaDropError={onMediaDropError}
             supportsSecondOpinion={supportsSecondOpinion && !isGoalComposerActive && chatMode === "normal" && !composerAnswerRef.current}
+            supportsTrace={canTrace && !composerAnswerRef.current}
             onSend={handleSend}
             onStop={onStopChat}
             isStopping={isStoppingChat}
@@ -7270,12 +7301,6 @@ function ChatMessageQueue({
 }) {
   const [menuMessageId, setMenuMessageId] = useState<string>();
   const [isExpanded, setIsExpanded] = useState(false);
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useOutsidePointerDismiss<HTMLDivElement>(
-    menuMessageId !== undefined,
-    () => setMenuMessageId(undefined),
-    menuTriggerRef,
-  );
   const foldAt = 2;
   const canFold = messages.length > foldAt + 1;
   const shown = canFold && !isExpanded ? messages.slice(0, foldAt) : messages;
@@ -7330,55 +7355,19 @@ function ChatMessageQueue({
                 )}
                 {message.hasFailed ? "Retry" : "Steer"}
               </button>
-              <button
-                aria-expanded={menuMessageId === message.id}
-                aria-haspopup="menu"
-                aria-label="Queued message options"
-                disabled={message.isDispatching}
-                onClick={() =>
-                  setMenuMessageId((current) =>
-                    current === message.id ? undefined : message.id,
-                  )
-                }
-                ref={menuMessageId === message.id ? menuTriggerRef : undefined}
-                title={message.isDispatching ? "Message is sending" : "More"}
-                type="button"
-              >
-                <MoreHorizontal size={15} />
-              </button>
+              <Menu.Root open={menuMessageId === message.id} onOpenChange={(open) =>
+                setMenuMessageId((current) => open ? message.id : current === message.id ? undefined : current)
+              }>
+                <Menu.Trigger render={<IconButton label="Queued message options" size="xs" variant="chrome" />}
+                  disabled={message.isDispatching} title={message.isDispatching ? "Message is sending" : "More"}>
+                  <MoreHorizontal aria-hidden="true" size={15} />
+                </Menu.Trigger>
+                <Menu.Content aria-label={`Options for queue position ${index + 1}`} side="top" align="end">
+                  <Menu.Item icon={<Edit3 size={13} />} onClick={() => onEditMessage?.(message.id)}>Edit</Menu.Item>
+                  <Menu.Item icon={<Trash2 size={13} />} tone="danger" onClick={() => onRemoveMessage?.(message.id)}>Delete</Menu.Item>
+                </Menu.Content>
+              </Menu.Root>
             </div>
-            <SurfacePresence>{menuMessageId === message.id ? (
-              <div
-                aria-label={`Options for queue position ${index + 1}`}
-                className="gyro-chat-message-queue-menu is-up"
-                ref={menuRef}
-                role="menu"
-              >
-                <button
-                  onClick={() => {
-                    setMenuMessageId(undefined);
-                    onEditMessage?.(message.id);
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <Edit3 size={13} />
-                  <span>Edit</span>
-                </button>
-                <button
-                  className="is-danger"
-                  onClick={() => {
-                    setMenuMessageId(undefined);
-                    onRemoveMessage?.(message.id);
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <Trash2 size={13} />
-                  <span>Delete</span>
-                </button>
-              </div>
-            ) : null}</SurfacePresence>
           </article>
         ))}
         {canFold ? (
@@ -7432,7 +7421,6 @@ function ChatSurfaceControls({
   showEnvironment = false,
   showEnvironmentInOverflow = true,
   showOverflow = true,
-  showPanel = true,
   showToolPanel = false,
   showToolPanelInOverflow = true,
 }: {
@@ -7454,15 +7442,10 @@ function ChatSurfaceControls({
   showEnvironment?: boolean;
   showEnvironmentInOverflow?: boolean;
   showOverflow?: boolean;
-  showPanel?: boolean;
   showToolPanel?: boolean;
   showToolPanelInOverflow?: boolean;
 }) {
-  const [openMenu, setOpenMenu] = useState<"overflow">();
-  const menuRef = useOutsidePointerDismiss<HTMLDivElement>(
-    openMenu !== undefined,
-    () => setOpenMenu(undefined),
-  );
+  const overflowAnchor = useRef<HTMLDivElement>(null);
   // Peripheral awareness: the surface holding the model's latest work gets a
   // dot, so it can be found without anything moving on its own.
   const drawerHasModelActivity = Boolean(
@@ -7479,15 +7462,12 @@ function ChatSurfaceControls({
     (showEnvironmentInOverflow && !isDockOpen && onToggleEnvironmentRail),
   );
 
-  useEffect(() => {
-    if (!showOverflow || !hasOverflowActions) setOpenMenu(undefined);
-  }, [showOverflow, hasOverflowActions]);
+  const BottomDrawerIcon = isToolPanelOpen ? PanelBottom : PanelBottomClosed;
 
   return (
     <div
       className="gyro-chat-surface-controls"
       aria-label="Chat surfaces"
-      ref={menuRef}
     >
       {showEnvironment && onToggleEnvironmentRail ? (
         <button
@@ -7520,152 +7500,80 @@ function ChatSurfaceControls({
           title={isToolPanelOpen ? "Hide bottom drawer" : "Show bottom drawer"}
           type="button"
         >
-          <PanelBottom size={16} />
+          <BottomDrawerIcon size={16} aria-hidden="true" />
         </button>
       ) : null}
-      {showPanel && !isDockOpen && onToggleDock ? (
+      {!isDockOpen && onToggleDock ? (
         <button
-          aria-label={isDockOpen ? "Hide companion" : "Show companion"}
-          aria-pressed={isDockOpen}
+          aria-label="Show companion"
+          aria-expanded={false}
           data-tour="panel.launcher"
-          className={["gyro-chat-surface-button", isDockOpen ? "is-active" : ""]
-            .filter(Boolean)
-            .join(" ")}
+          className="gyro-chat-surface-button"
           onClick={onToggleDock}
-          title={isDockOpen ? "Hide companion" : "Show companion"}
+          title="Show companion"
           type="button"
         >
-          <PanelRight size={16} />
+          <PanelRightClosed size={16} />
         </button>
       ) : null}
       {showOverflow && hasOverflowActions ? (
-        <div className="gyro-chat-surface-menu-anchor">
-          <button
-            aria-expanded={openMenu === "overflow"}
-            aria-haspopup="menu"
-            aria-label="More chat surfaces"
-            className={[
-              "gyro-chat-surface-button",
-              drawerHasModelActivity ? "has-model-activity" : "",
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            onClick={() =>
-              setOpenMenu((current) =>
-                current === "overflow" ? undefined : "overflow",
-              )
-            }
-            title="More"
-            type="button"
-          >
-            <MoreHorizontal size={16} />
-            {drawerHasModelActivity ? (
-              <span aria-hidden="true" className="gyro-model-activity-dot" />
-            ) : null}
-          </button>
-          <SurfacePresence>{openMenu === "overflow" ? (
-            <div className="gyro-chat-companion-menu is-header" role="menu">
-              {onSaveWorkflow?<button role="menuitem" type="button" onClick={()=>{setOpenMenu(undefined);onSaveWorkflow();}}><ScrollText size={14}/><span>Save as workflow</span></button>:null}
-              {showPlanInOverflow ? (
-                <button
-                  aria-label={`Plan checklist, ${planCompletedCount} of ${planItemCount} steps complete`}
-                  aria-pressed={isPlanOpen}
-                  onClick={() => {
-                    setOpenMenu(undefined);
-                    onTogglePlanPanel?.();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <ListChecks size={14} />
-                  <span>Plan</span>
-                  <small>
-                    {planCompletedCount}/{planItemCount}
-                  </small>
-                </button>
-              ) : null}
-              {compactOverflowActions ? (
-                <>
-                  {onToggleEnvironmentRail ? (
-                    <button
-                      aria-pressed={isEnvironmentOpen === true}
-                      className="gyro-chat-header-compact-action"
-                      onClick={() => {
-                        setOpenMenu(undefined);
-                        onToggleEnvironmentRail();
-                      }}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <SlidersHorizontal size={14} />
-                      <span>Environment</span>
-                    </button>
-                  ) : null}
-                  {!isDockOpen && onToggleToolPanel ? (
-                    <button
-                      aria-pressed={isToolPanelOpen}
-                      className="gyro-chat-header-compact-action"
-                      onClick={() => {
-                        setOpenMenu(undefined);
-                        onToggleToolPanel();
-                      }}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <PanelBottom size={14} />
-                      <span>Bottom drawer</span>
-                    </button>
-                  ) : null}
-                  {!isDockOpen && onToggleDock ? (
-                    <button
-                      className="gyro-chat-header-compact-action"
-                      onClick={() => {
-                        setOpenMenu(undefined);
-                        onToggleDock();
-                      }}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <PanelRight size={14} />
-                      <span>Show companion</span>
-                    </button>
-                  ) : null}
-                </>
-              ) : null}
-              {showToolPanelInOverflow && onToggleToolPanel ? (
-                <button
-                  aria-pressed={isToolPanelOpen}
-                  onClick={() => {
-                    setOpenMenu(undefined);
-                    onToggleToolPanel?.();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <PanelBottom size={14} />
-                  <span>Bottom drawer</span>
-                  {drawerHasModelActivity ? (
-                    <small>{modelFocus?.paneTab}</small>
-                  ) : null}
-                </button>
-              ) : null}
-              {showEnvironmentInOverflow &&
-              !isDockOpen &&
-              onToggleEnvironmentRail ? (
-                <button
-                  onClick={() => {
-                    setOpenMenu(undefined);
-                    onToggleEnvironmentRail();
-                  }}
-                  role="menuitem"
-                  type="button"
-                >
-                  <HardDrive size={14} />
-                  <span>Environment</span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}</SurfacePresence>
+        <div className="gyro-chat-surface-menu-anchor" ref={overflowAnchor}>
+          <Menu.Root>
+            <Menu.Trigger
+              render={<IconButton
+                label="More chat surfaces"
+                className={`gyro-chat-surface-button${drawerHasModelActivity ? " has-model-activity" : ""}`}
+                variant="chrome"
+                size="sm"
+              />}
+              title="More"
+            >
+              <MoreHorizontal aria-hidden="true" size={16} />
+              {drawerHasModelActivity ? <span aria-hidden="true" className="gyro-model-activity-dot" /> : null}
+            </Menu.Trigger>
+            <Menu.Content
+              align="end"
+              aria-label="Chat surfaces"
+              className="gyro-chat-overflow-menu"
+              portalContainer={overflowAnchor}
+            >
+              {onSaveWorkflow ? <Menu.Item icon={<ScrollText size={14} />} onClick={onSaveWorkflow}>Save as workflow</Menu.Item> : null}
+              {showPlanInOverflow ? <Menu.CheckboxItem
+                aria-label={`Plan checklist, ${planCompletedCount} of ${planItemCount} steps complete`}
+                checked={isPlanOpen}
+                shortcut={`${planCompletedCount}/${planItemCount}`}
+                closeOnClick
+                onCheckedChange={() => onTogglePlanPanel?.()}
+              >Plan</Menu.CheckboxItem> : null}
+              {compactOverflowActions && onToggleEnvironmentRail ? <Menu.CheckboxItem
+                checked={isEnvironmentOpen === true}
+                className="gyro-chat-header-compact-action"
+                closeOnClick
+                onCheckedChange={onToggleEnvironmentRail}
+              >Environment</Menu.CheckboxItem> : null}
+              {compactOverflowActions && !isDockOpen && onToggleToolPanel ? <Menu.CheckboxItem
+                checked={isToolPanelOpen}
+                className="gyro-chat-header-compact-action"
+                closeOnClick
+                onCheckedChange={onToggleToolPanel}
+              >Bottom drawer</Menu.CheckboxItem> : null}
+              {compactOverflowActions && !isDockOpen && onToggleDock ? <Menu.Item
+                className="gyro-chat-header-compact-action"
+                icon={<PanelRightClosed size={14} />}
+                onClick={onToggleDock}
+              >Show companion</Menu.Item> : null}
+              {showToolPanelInOverflow && onToggleToolPanel ? <Menu.CheckboxItem
+                checked={isToolPanelOpen}
+                closeOnClick
+                onCheckedChange={onToggleToolPanel}
+                shortcut={drawerHasModelActivity ? modelFocus?.paneTab : undefined}
+              >Bottom drawer</Menu.CheckboxItem> : null}
+              {showEnvironmentInOverflow && !isDockOpen && onToggleEnvironmentRail ? <Menu.Item
+                icon={<HardDrive size={14} />}
+                onClick={onToggleEnvironmentRail}
+              >Environment</Menu.Item> : null}
+            </Menu.Content>
+          </Menu.Root>
         </div>
       ) : null}
       {showClose && onCloseChat ? (
@@ -8772,7 +8680,11 @@ function ChatCompanionDock({
               title="Toggle bottom drawer"
               type="button"
             >
-              <PanelBottom size={14} />
+              {isToolPanelOpen ? (
+                <PanelBottom size={14} aria-hidden="true" />
+              ) : (
+                <PanelBottomClosed size={14} aria-hidden="true" />
+              )}
             </button>
           ) : null}
           {onShowEnvironment ? (
@@ -9386,7 +9298,7 @@ function ChatContextSection({
             {
               action: "set-workspace-mode:local",
               active: workspaceMode === "local",
-              icon: Laptop,
+              icon: FolderOpen,
               kind: "workspace-mode",
               label: workspaceModePopoverLabel("local"),
               tooltip: workspaceModeTechnicalHint("local"),
@@ -9433,7 +9345,7 @@ function ChatContextSection({
             ],
             [
               "workspace-mode",
-              Laptop,
+              FolderOpen,
               modeChipLabel,
               "Workspace mode",
               modeChipLabel,
@@ -11361,6 +11273,7 @@ type IdeSurfaceProps = {
   ide?: IdeState;
   workspacePath?: string;
   workspaceTrusted?: boolean;
+  settingsForEditor?: (path: string) => WorkspaceScopedSettings | undefined;
   effectiveMinimapEnabled?: boolean;
   /** Path and symbol breadcrumbs above each editor (`editorBreadcrumbs`). */
   breadcrumbsEnabled?: boolean;
@@ -11370,6 +11283,7 @@ type IdeSurfaceProps = {
   fileError?: string;
   fileLoadState?: "idle" | "loading" | "ready" | "error";
   editorTabs?: EditorTab[];
+  renderArtifacts?: (root: string) => ReactNode;
   activeBuffer?: EditorBuffer;
   editorSelection?: EditorSelection;
   editorRevealTarget?: EditorRevealTarget;
@@ -11457,6 +11371,7 @@ export function IdeSurface({
   ide,
   workspacePath,
   workspaceTrusted = true,
+  settingsForEditor,
   effectiveMinimapEnabled,
   breadcrumbsEnabled = true,
   onRevealSymbol,
@@ -11465,6 +11380,7 @@ export function IdeSurface({
   fileError = "",
   fileLoadState = "idle",
   editorTabs,
+  renderArtifacts,
   activeBuffer,
   editorSelection,
   editorRevealTarget,
@@ -11669,6 +11585,7 @@ export function IdeSurface({
               const groupPath =
                 group.activePath ??
                 (group.id === activeGroupId ? selectedPath : undefined);
+              const groupSettings = groupPath ? settingsForEditor?.(groupPath) : undefined;
               const groupBuffer = groupPath
                 ? (ide?.buffers[groupPath] ??
                   (groupPath === activeBuffer?.path ? activeBuffer : undefined))
@@ -11711,10 +11628,10 @@ export function IdeSurface({
                   }
                   key={group.id}
                   minimapEnabled={
-                    effectiveMinimapEnabled ??
+                    groupSettings?.editorMinimapEnabled ?? effectiveMinimapEnabled ??
                     ide?.layout.minimapEnabled !== false
                   }
-                  breadcrumbsEnabled={breadcrumbsEnabled}
+                  breadcrumbsEnabled={groupSettings?.editorBreadcrumbs ?? breadcrumbsEnabled}
                   documentSymbols={ide?.documentSymbols}
                   onRevealSymbol={onRevealSymbol}
                   onActivate={() => onSelectEditorGroup?.(group.id)}
@@ -11734,6 +11651,7 @@ export function IdeSurface({
                     onSelectFile(path);
                   }}
                   onSplitEditorGroup={onSplitEditorGroup}
+                  renderArtifacts={renderArtifacts}
                   renderEditor={renderEditor}
                   revealTarget={
                     editorRevealTarget?.path === groupPath
@@ -12046,7 +11964,11 @@ export function IdeStatusBar({
             title={isPanelOpen ? "Hide panel (⌘J)" : "Show panel (⌘J)"}
             type="button"
           >
-            <PanelBottom size={13} aria-hidden="true" />
+            {isPanelOpen ? (
+              <PanelBottom size={13} aria-hidden="true" />
+            ) : (
+              <PanelBottomClosed size={13} aria-hidden="true" />
+            )}
           </button>
         ) : null}
       </div>
@@ -12087,6 +12009,7 @@ type EditorGroupPaneProps = {
   onEditorRevert?: (path: string) => void;
   onEditorSelectionChange?: (selection?: EditorSelection) => void;
   onAssistantAction?: (action: IdeAssistantAction, instruction: string) => void;
+  renderArtifacts?: IdeSurfaceProps["renderArtifacts"];
   renderEditor?: IdeSurfaceProps["renderEditor"];
 };
 
@@ -12120,11 +12043,15 @@ function EditorGroupPane({
   onEditorRevert,
   onEditorSelectionChange,
   renderEditor,
+  renderArtifacts,
 }: EditorGroupPaneProps) {
   const review = group.tabs.find(
     (tab) => tab.path === activePath,
   )?.sourceControlDiff;
-  const canSave = !review && activeBuffer?.status === "dirty";
+  const artifactsRoot = artifactsTabWorkspace(activePath);
+  const canSave = !artifactsRoot && !review && activeBuffer && !activeBuffer.truncated &&
+    activeBuffer.status !== "saving" && activeBuffer.status !== "loading" &&
+    activeBuffer.content !== activeBuffer.savedContent;
   const [actionMenu, setActionMenu] = useState<{
     kind: "split" | "file";
     path?: string;
@@ -12133,11 +12060,25 @@ function EditorGroupPane({
   }>();
   const actionTriggerRef = useRef<HTMLElement | null>(null);
   const editorTabStripRef = useRef<HTMLDivElement | null>(null);
+  const editorPanelId = useId();
+  const closingFocusedTab = useRef<string>();
   useLayoutEffect(() => {
-    editorTabStripRef.current
-      ?.querySelector<HTMLElement>("button.is-active")
+    editorTabStripRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activePath, group.tabs.length]);
+  useLayoutEffect(() => {
+    if (!closingFocusedTab.current || group.tabs.some((tab) => tab.path === closingFocusedTab.current)) return;
+    closingFocusedTab.current = undefined;
+    if (document.activeElement !== document.body) return;
+    const strip = editorTabStripRef.current;
+    (strip?.querySelector<HTMLElement>('[aria-selected="true"]') ?? strip)?.focus();
+  }, [activePath, group.tabs]);
+  const closeTab = (path: string) => {
+    if (editorTabStripRef.current?.contains(document.activeElement)) {
+      closingFocusedTab.current = path;
+    }
+    onCloseTab?.(path);
+  };
   const actionMenuRef = useOutsidePointerDismiss<HTMLDivElement>(
     Boolean(actionMenu),
     () => setActionMenu(undefined),
@@ -12201,96 +12142,114 @@ function EditorGroupPane({
           );
         }}
       >
-        <div className="gyro-editor-tab-strip" ref={editorTabStripRef}>
+        <div
+          aria-label={`Open files in ${group.title}`}
+          className="gyro-editor-tab-strip"
+          onKeyDown={navigateTabList}
+          ref={editorTabStripRef}
+          role="tablist"
+          tabIndex={-1}
+        >
           {group.tabs.length > 0 ? (
-            group.tabs.map((tab) => {
+            group.tabs.map((tab, index) => {
               const badge = scmFileBadge(tab.path);
-              const FileIcon = badge.icon;
+              const tabRoot = artifactsTabWorkspace(tab.path);
+              const FileIcon = tabRoot ? Shapes : badge.icon;
+              const title = tab.title || workspaceName(tab.path);
+              const selected = activePath === tab.path;
               return (
-                <button
-                  className={[
-                    activePath === tab.path ? "is-active" : "",
-                    tab.dirty ? "is-dirty" : "",
-                    tab.sourceControlDiff ? "is-diff" : "",
-                    tab.preview && !tab.pinned ? "is-preview" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  draggable
-                  key={tab.path}
-                  onClick={() => onSelectFile(tab.path)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    openFileMenu(
-                      event.currentTarget,
-                      tab.path,
-                      event.clientX,
-                      event.clientY,
-                    );
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key !== "ContextMenu" &&
-                      !(event.shiftKey && event.key === "F10")
-                    )
-                      return;
-                    event.preventDefault();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    openFileMenu(
-                      event.currentTarget,
-                      tab.path,
-                      rect.left,
-                      rect.bottom,
-                    );
-                  }}
-                  title={`${tab.path} · Right-click for file actions`}
-                  onDoubleClick={() => onPinTab?.(tab.path)}
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData(
-                      "application/x-gyro-editor-tab",
-                      tab.path,
-                    );
-                    event.dataTransfer.setData(
-                      "application/x-gyro-editor-group",
-                      group.id,
-                    );
-                  }}
-                  type="button"
-                >
-                  <FileIcon
-                    aria-hidden="true"
-                    className="gyro-editor-file-icon"
-                    data-file-tone={badge.tone}
-                    size={14}
-                  />
-                  <span>{tab.title || workspaceName(tab.path)}</span>
-                  <span
-                    aria-label={`Close ${tab.title || workspaceName(tab.path)}`}
-                    className="gyro-editor-tab-close"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onCloseTab?.(tab.path);
+                <div className="gyro-editor-tab-slot" key={tab.path} role="presentation">
+                  <button
+                    aria-controls={selected ? editorPanelId : undefined}
+                    aria-keyshortcuts="Delete Backspace Shift+F10"
+                    aria-label={tab.dirty ? `${title}, unsaved changes` : title}
+                    aria-selected={selected}
+                    data-artifacts-workspace={tabRoot}
+                    className={[
+                      "gyro-editor-tab",
+                      selected ? "is-active" : "",
+                      tab.dirty ? "is-dirty" : "",
+                      tab.sourceControlDiff ? "is-diff" : "",
+                      tab.preview && !tab.pinned ? "is-preview" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    draggable
+                    id={selected ? `${editorPanelId}-tab` : undefined}
+                    role="tab"
+                    tabIndex={selected || (!activePath && index === 0) ? 0 : -1}
+                    onClick={() => onSelectFile(tab.path)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      openFileMenu(
+                        event.currentTarget,
+                        tab.path,
+                        event.clientX,
+                        event.clientY,
+                      );
                     }}
                     onKeyDown={(event) => {
-                      if (event.key !== "Enter" && event.key !== " ") {
+                      if (
+                        (event.key === "Delete" || event.key === "Backspace") &&
+                        !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+                      ) {
+                        event.preventDefault();
+                        if (!event.repeat) closeTab(tab.path);
                         return;
                       }
+                      if (
+                        event.key !== "ContextMenu" &&
+                        !(event.shiftKey && event.key === "F10")
+                      )
+                        return;
                       event.preventDefault();
-                      event.stopPropagation();
-                      onCloseTab?.(tab.path);
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      openFileMenu(
+                        event.currentTarget,
+                        tab.path,
+                        rect.left,
+                        rect.bottom,
+                      );
                     }}
-                    role="button"
-                    tabIndex={0}
+                    title={tabRoot ? `Artifacts · ${tabRoot}` : `${tab.path} · Right-click for file actions`}
+                    onDoubleClick={() => onPinTab?.(tab.path)}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData(
+                        "application/x-gyro-editor-tab",
+                        tab.path,
+                      );
+                      event.dataTransfer.setData(
+                        "application/x-gyro-editor-group",
+                        group.id,
+                      );
+                    }}
+                    type="button"
+                  >
+                    <FileIcon
+                      aria-hidden="true"
+                      className="gyro-editor-file-icon"
+                      data-file-tone={badge.tone}
+                      size={14}
+                    />
+                    <span>{title}</span>
+                  </button>
+                  <button
+                    aria-label={`Close ${title}`}
+                    className="gyro-editor-tab-close"
+                    onClick={() => closeTab(tab.path)}
+                    tabIndex={selected ? 0 : -1}
+                    title={`Close ${title}`}
+                    type="button"
                   >
                     <X size={12} />
                     {tab.dirty ? <i aria-hidden="true" /> : null}
-                  </span>
-                </button>
+                  </button>
+                </div>
               );
             })
           ) : (
-            <button className="is-empty" disabled type="button">
+            <button className="gyro-editor-tab is-empty" disabled type="button">
               <FileCode2 size={14} />
               <span>No file selected</span>
             </button>
@@ -12327,7 +12286,7 @@ function EditorGroupPane({
             aria-label="Split editor"
             aria-expanded={actionMenu?.kind === "split"}
             aria-haspopup="menu"
-            disabled={!activePath || !onSplitEditorGroup}
+            disabled={!activePath || Boolean(artifactsRoot) || !onSplitEditorGroup}
             onClick={(event) => {
               actionTriggerRef.current = event.currentTarget;
               const rect = event.currentTarget.getBoundingClientRect();
@@ -12344,7 +12303,7 @@ function EditorGroupPane({
             title="Split editor"
             type="button"
           >
-            <PanelRight size={14} />
+            <PanelRightClosed size={14} aria-hidden="true" />
           </button>
           <button
             aria-label="Save file"
@@ -12400,7 +12359,7 @@ function EditorGroupPane({
                     runMenuAction(() => onSplitEditorGroup?.("right"))
                   }
                 >
-                  <PanelRight size={14} /> Split right
+                  <PanelRightClosed size={14} /> Split right
                 </button>
                 <button
                   role="menuitem"
@@ -12409,7 +12368,7 @@ function EditorGroupPane({
                     runMenuAction(() => onSplitEditorGroup?.("down"))
                   }
                 >
-                  <PanelBottom size={14} /> Split down
+                  <PanelBottomClosed size={14} /> Split down
                 </button>
               </>
             ) : (
@@ -12449,14 +12408,14 @@ function EditorGroupPane({
                     )
                   }
                 >
-                  <X size={14} /> Close file
+                  <X size={14} /> {artifactsRoot ? "Close tab" : "Close file"}
                 </button>
               </>
             )}
           </div>
         ) : null}
       </SurfacePresence>
-      {breadcrumbsEnabled && activePath && !review ? (
+      {breadcrumbsEnabled && activePath && !review && !artifactsRoot ? (
         <EditorBreadcrumbs
           displayPath={breadcrumbPath ?? activePath}
           onReveal={onRevealSymbol}
@@ -12464,7 +12423,12 @@ function EditorGroupPane({
           symbols={documentSymbols}
         />
       ) : null}
-      <div className="gyro-code-surface" role="region" aria-label="Code editor">
+      {artifactsRoot && (
+        <div className="gyro-editor-artifacts" role="tabpanel" id={editorPanelId} aria-labelledby={`${editorPanelId}-tab`}>
+          {renderArtifacts?.(artifactsRoot)}
+        </div>
+      )}
+      {!artifactsRoot && <div className="gyro-code-surface" role={activePath ? "tabpanel" : "region"} id={editorPanelId} aria-label={activePath ? undefined : "Code editor"} aria-labelledby={activePath ? `${editorPanelId}-tab` : undefined}>
         {renderEditor && activePath ? (
           renderEditor({
             buffer: activeBuffer,
@@ -12505,7 +12469,7 @@ function EditorGroupPane({
             </span>
           </div>
         )}
-      </div>
+      </div>}
     </section>
   );
 }
@@ -12789,9 +12753,6 @@ function TerminalDiffControl({
   sourceControl?: SourceControlState;
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const menuRef = useOutsidePointerDismiss<HTMLDivElement>(isOpen, () =>
-    setIsOpen(false),
-  );
   if (!isLoading && !sourceControl?.available) {
     return null;
   }
@@ -12807,10 +12768,9 @@ function TerminalDiffControl({
     sourceControl.deletions === 0;
   const files = sourceControl?.files.slice(0, 6) ?? [];
   return (
-    <div className="gyro-terminal-diff-control" ref={menuRef}>
-      <button
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
+    <div className="gyro-terminal-diff-control">
+      <Popover.Root open={isOpen && Boolean(sourceControl)} onOpenChange={setIsOpen}>
+      <Popover.Trigger disabled={!sourceControl}
         aria-label={
           (isLoading && !sourceControl) || countsLoading
             ? "Checking Git changes"
@@ -12827,7 +12787,6 @@ function TerminalDiffControl({
               ? "is-clean"
               : "has-changes"
         }
-        onClick={() => setIsOpen((current) => !current)}
         title={sourceControl?.branch ?? "Git changes"}
         type="button"
       >
@@ -12849,12 +12808,11 @@ function TerminalDiffControl({
             </>
           )}
         </span>
-      </button>
-      <SurfacePresence>{isOpen && sourceControl ? (
-        <section
+      </Popover.Trigger>
+      {sourceControl ? (
+        <Popover.Content align="end" sideOffset={7}
           aria-label="Terminal workspace changes"
           className="gyro-terminal-diff-popover"
-          role="dialog"
         >
           <header>
             <div>
@@ -12928,8 +12886,9 @@ function TerminalDiffControl({
               <ArrowRight size={13} />
             </button>
           </footer>
-        </section>
-      ) : null}</SurfacePresence>
+        </Popover.Content>
+      ) : null}
+      </Popover.Root>
     </div>
   );
 }
@@ -13004,131 +12963,42 @@ function TerminalActionsMenu({
   onMoveToEnd?: (paneId: string) => void;
   onSetLayout?: (paneId: string, layout: TerminalPaneLayout) => void;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
-  const menuRef = useOutsidePointerDismiss<HTMLDivElement>(isOpen, () =>
-    setIsOpen(false),
-  );
-
-  const runAction = (action: () => void) => {
-    action();
-    setIsOpen(false);
-  };
-
   return (
-    <div className="gyro-terminal-actions" ref={menuRef}>
-      <button
-        aria-expanded={isOpen}
-        aria-haspopup="menu"
-        aria-label="More terminal actions"
-        disabled={!paneId}
-        onClick={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          const above = rect.top > window.innerHeight - rect.bottom;
-          setMenuStyle({
-            position: "fixed",
-            right: Math.max(8, window.innerWidth - rect.right),
-            top: above ? "auto" : rect.bottom + 6,
-            bottom: above ? window.innerHeight - rect.top + 6 : "auto",
-            maxHeight: Math.max(
-              80,
-              (above ? rect.top : window.innerHeight - rect.bottom) - 14,
-            ),
-          });
-          setIsOpen((current) => !current);
-        }}
-        title="Terminal actions"
-        type="button"
-      >
-        <MoreHorizontal size={15} />
-      </button>
-      <SurfacePresence>{isOpen && paneId ? (
-        <div
-          className="gyro-terminal-actions-menu"
-          role="menu"
-          style={menuStyle}
+    <div className="gyro-terminal-actions">
+      <Menu.Root>
+        <Menu.Trigger
+          render={<IconButton label="More terminal actions" size="sm" variant="chrome" />}
+          disabled={!paneId}
+          title="Terminal actions"
         >
-          {extraActions.map(({ label, icon: Icon, onClick, disabled }) => (
-            <button
-              key={label}
-              role="menuitem"
-              type="button"
-              disabled={disabled}
-              onClick={() => runAction(onClick)}
-            >
-              <Icon size={14} />
-              {label}
-            </button>
-          ))}
-          {extraActions.length ? (
-            <div className="gyro-terminal-actions-separator" role="separator" />
-          ) : null}
-          <button
-            onClick={() =>
-              runAction(() =>
-                onSetLayout?.(paneId, paneIsWide ? "compact" : "wide"),
-              )
-            }
-            role="menuitem"
-            type="button"
-          >
-            {paneIsWide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            {paneIsWide ? "Fit to grid" : "Expand row"}
-          </button>
-          <button
-            disabled={!canMoveToStart}
-            onClick={() => runAction(() => onMoveToStart?.(paneId))}
-            role="menuitem"
-            type="button"
-          >
-            <ArrowLeft size={14} />
-            Move first
-          </button>
-          <button
-            disabled={!canMoveToEnd}
-            onClick={() => runAction(() => onMoveToEnd?.(paneId))}
-            role="menuitem"
-            type="button"
-          >
-            <ArrowRight size={14} />
-            Move last
-          </button>
-          <div className="gyro-terminal-actions-separator" role="separator" />
-          <button
-            onClick={() => runAction(() => onRename?.(paneId))}
-            role="menuitem"
-            type="button"
-          >
-            <FileText size={14} />
-            Rename
-          </button>
-          <button
-            onClick={() => runAction(() => onRefresh?.())}
-            role="menuitem"
-            type="button"
-          >
-            <RefreshCw size={14} />
-            Refresh output
-          </button>
-          <button
-            onClick={() => runAction(() => onRestart?.(paneId))}
-            role="menuitem"
-            type="button"
-          >
-            <RefreshCw size={14} />
-            Restart
-          </button>
-          <button
-            className="is-danger"
-            onClick={() => runAction(() => onClose?.(paneId))}
-            role="menuitem"
-            type="button"
-          >
-            <X size={14} />
-            Close pane
-          </button>
-        </div>
-      ) : null}</SurfacePresence>
+          <MoreHorizontal aria-hidden="true" size={15} />
+        </Menu.Trigger>
+        {paneId ? (
+          <Menu.Content aria-label="Terminal actions" align="end" side="top" minWidth={180}>
+            {extraActions.map(({ label, icon: Icon, onClick, disabled }) => (
+              <Menu.Item key={label} disabled={disabled} icon={<Icon size={14} />} onClick={onClick}>
+                {label}
+              </Menu.Item>
+            ))}
+            {extraActions.length ? <Menu.Separator /> : null}
+            <Menu.Item
+              icon={paneIsWide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              onClick={() => onSetLayout?.(paneId, paneIsWide ? "compact" : "wide")}
+            >{paneIsWide ? "Fit to grid" : "Expand row"}</Menu.Item>
+            <Menu.Item disabled={!canMoveToStart} icon={<ArrowLeft size={14} />} onClick={() => onMoveToStart?.(paneId)}>
+              Move first
+            </Menu.Item>
+            <Menu.Item disabled={!canMoveToEnd} icon={<ArrowRight size={14} />} onClick={() => onMoveToEnd?.(paneId)}>
+              Move last
+            </Menu.Item>
+            <Menu.Separator />
+            <Menu.Item icon={<FileText size={14} />} onClick={() => onRename?.(paneId)}>Rename</Menu.Item>
+            <Menu.Item icon={<RefreshCw size={14} />} onClick={onRefresh}>Refresh output</Menu.Item>
+            <Menu.Item icon={<RefreshCw size={14} />} onClick={() => onRestart?.(paneId)}>Restart</Menu.Item>
+            <Menu.Item icon={<X size={14} />} tone="danger" onClick={() => onClose?.(paneId)}>Close pane</Menu.Item>
+          </Menu.Content>
+        ) : null}
+      </Menu.Root>
     </div>
   );
 }
@@ -16742,6 +16612,18 @@ export function BrowserPreviewSurface(
       key={runtime.key}
       runtime={runtime}
       onHideWeb={() => props.onHostBoundsChange?.(null)}
+      onSendAnnotation={props.onScreenshot ? async (capture, region, comment) => {
+        const result = await props.onScreenshot?.("annotate-native-send", {
+          captureId: capture.screenshot.filename, comment,
+          region: {
+            x: region.x / capture.screenshot.width, y: region.y / capture.screenshot.height,
+            width: region.width / capture.screenshot.width, height: region.height / capture.screenshot.height,
+          },
+          nativeCapture: { targetTitle: capture.target.title, capturedAt: capture.screenshot.createdAt, region },
+        });
+        if (result && typeof result === "object" && result.sent) return {};
+        return { error: (result && typeof result === "object" && result.error) || "The app annotation was not sent." };
+      } : undefined}
     >
       <WebBrowserPreviewSurface {...props} />
     </AppPreviewPanel>
@@ -16792,6 +16674,7 @@ function WebBrowserPreviewSurface({
   onStopAgent?: () => void;
 }) {
   const runtimeMenu = useAppPreviewMenu();
+  const openApplePreviewSetup = useApplePreviewSetup();
   const preview =
     browserPreview ??
     ({
@@ -16810,17 +16693,16 @@ function WebBrowserPreviewSurface({
   const resolvedVariant = variant ?? (compact ? "workbench" : "workbench");
   const isChat = resolvedVariant === "chat";
   const isBlank = isChat && preview.status === "idle";
-  const [addressValue, setAddressValue] = useState(() =>
-    isBlank ? "" : preview.url,
-  );
+  const [addressDraft, setAddressDraft] = useState<string | null>(null);
+  const addressValue = addressDraft ?? (isBlank ? "" : preview.url);
+  const addressInputRef = useRef<HTMLInputElement>(null);
   const [isBrowserMenuOpen, setIsBrowserMenuOpen] = useState(false);
+  const browserMenuId = useId();
+  const browserMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const browserToolbarRef = useOutsidePointerDismiss<HTMLDivElement>(
     isBrowserMenuOpen,
     () => setIsBrowserMenuOpen(false),
   );
-  useEffect(() => {
-    setAddressValue(preview.url);
-  }, [isBlank, preview.url]);
   const canGoBack = preview.historyIndex > 0;
   const canGoForward = preview.historyIndex < preview.history.length - 1;
   const [frameRevision, setFrameRevision] = useState(0);
@@ -16963,7 +16845,16 @@ function WebBrowserPreviewSurface({
         {isChat && (isLoading || isCapturing) ? (
           <span aria-hidden="true" className="gyro-browser-progress" />
         ) : null}
-        <div className="gyro-browser-preview-toolbar" ref={browserToolbarRef}>
+        <div
+          className="gyro-browser-preview-toolbar"
+          ref={browserToolbarRef}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !isBrowserMenuOpen || event.defaultPrevented) return;
+            event.preventDefault();
+            setIsBrowserMenuOpen(false);
+            browserMenuTriggerRef.current?.focus();
+          }}
+        >
           <div
             className="gyro-browser-nav-group"
             role="group"
@@ -17001,11 +16892,13 @@ function WebBrowserPreviewSurface({
             className="gyro-url-bar"
             onSubmit={(event) => {
               event.preventDefault();
-              if (isChat && !addressValue.trim()) return;
+              const address = addressValue.trim();
+              if (isChat && !address) return;
               if (showingCapture) {
                 setFrameMode("live");
               }
-              onNavigate?.(isChat ? addressValue : frameUrl);
+              onNavigate?.(isChat ? address : frameUrl);
+              setAddressDraft(null);
             }}
           >
             {isChat ? (
@@ -17025,13 +16918,18 @@ function WebBrowserPreviewSurface({
             )}
             <input
               aria-label="Browser URL"
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              ref={addressInputRef}
+              onBlur={() => setAddressDraft(null)}
               onChange={(event) => {
-                setAddressValue(event.target.value);
-                if (!isChat) onUrlChange?.(event.target.value);
+                if (isChat) setAddressDraft(event.target.value);
+                else onUrlChange?.(event.target.value);
               }}
               onKeyDown={(event) => {
                 if (isChat && event.key === "Escape") {
-                  setAddressValue(isBlank ? "" : preview.url);
+                  event.preventDefault();
                   event.currentTarget.blur();
                 }
               }}
@@ -17052,6 +16950,7 @@ function WebBrowserPreviewSurface({
             {isChat ? (
               <button
                 aria-label="Open page in system browser"
+                className="gyro-browser-address-external"
                 disabled={isBlank}
                 onClick={onOpenExternal}
                 title="Open in system browser"
@@ -17079,6 +16978,8 @@ function WebBrowserPreviewSurface({
               aria-label="Browser options"
               title="Browser options"
               aria-expanded={isBrowserMenuOpen}
+              aria-controls={browserMenuId}
+              ref={browserMenuTriggerRef}
               onClick={() => setIsBrowserMenuOpen((open) => !open)}
               type="button"
             >
@@ -17087,11 +16988,13 @@ function WebBrowserPreviewSurface({
           ) : null}
           <div
             className={`gyro-browser-actions${isChat ? " is-overflow-menu" : ""}${isBrowserMenuOpen ? " is-open" : ""}`}
+            id={browserMenuId}
             role="group"
             aria-label="Browser actions"
             onClick={(event) => {
               if ((event.target as Element).closest("button:not(:disabled)")) {
                 setIsBrowserMenuOpen(false);
+                if (event.detail === 0) browserMenuTriggerRef.current?.focus();
               }
             }}
           >
@@ -17147,19 +17050,16 @@ function WebBrowserPreviewSurface({
               <Camera size={14} />
               {isChat ? <span>Screenshot</span> : null}
             </button>
-            {/* The chat address bar already has this action. */}
-            {!isChat ? (
-              <button
-                aria-label="Open in system browser"
-                className="gyro-browser-external-button"
-                disabled={isBlank}
-                onClick={onOpenExternal}
-                title="Open in system browser"
-                type="button"
-              >
-                <Globe2 size={14} />
-              </button>
-            ) : null}
+            <button
+              aria-label="Open in system browser"
+              className="gyro-browser-external-button"
+              disabled={isBlank}
+              onClick={onOpenExternal}
+              title="Open in system browser"
+              type="button"
+            >
+              {isChat ? <ArrowUpRight size={14} /> : <Globe2 size={14} />}
+            </button>
             {runtimeMenu}
           </div>
         </div>
@@ -17216,8 +17116,24 @@ function WebBrowserPreviewSurface({
             {isBlank ? (
               <div className="gyro-browser-new-tab">
                 <Globe aria-hidden="true" size={28} />
-                <strong>Start browsing</strong>
-                <span>Enter a URL to open a page</span>
+                <strong>Open a page</strong>
+                <button
+                  className="gyro-browser-start-button"
+                  onClick={() => addressInputRef.current?.focus()}
+                  type="button"
+                >
+                  Search or enter a URL <ArrowUpRight size={13} aria-hidden="true" />
+                </button>
+                {openApplePreviewSetup && (
+                  <button
+                    className="gyro-browser-start-button"
+                    data-apple-preview-entry
+                    onClick={openApplePreviewSetup}
+                    type="button"
+                  >
+                    Set up Apple previews
+                  </button>
+                )}
               </div>
             ) : useNativeHost ? (
               <div
@@ -17318,8 +17234,16 @@ function WebBrowserPreviewSurface({
             className={
               preview.captureStatus === "failed" ? "has-errors" : undefined
             }
-            disabled={preview.captureStatus !== "captured"}
+            disabled={
+              preview.captureStatus !== "captured" &&
+              (preview.captureStatus !== "failed" || !canCapturePreview || isBlank || !onScreenshot)
+            }
             onClick={() => {
+              if (preview.captureStatus === "failed") {
+                setFrameMode("live");
+                onScreenshot?.("capture");
+                return;
+              }
               if (preview.captureStatus === "captured" && hasCapture) {
                 setFrameMode((mode) =>
                   mode === "capture" ? "live" : "capture",
@@ -17343,7 +17267,7 @@ function WebBrowserPreviewSurface({
             {preview.captureStatus === "capturing"
               ? "Capturing…"
               : preview.captureStatus === "failed"
-                ? "Capture failed"
+                ? canCapturePreview && !isBlank && onScreenshot ? "Retry capture" : "Capture failed"
                 : showingCapture
                   ? "Viewing capture"
                   : `${preview.latestCapture?.width ?? 0} × ${preview.latestCapture?.height ?? 0}`}
@@ -17691,7 +17615,7 @@ const legacyGlobalSearchActions: GlobalSearchAction[] = [
     destination: "workspace",
     layout: "terminal-grid",
     toolTab: "terminal",
-    icon: PanelRight,
+    icon: PanelRightClosed,
     shortcut: { mac: "⌘\\", other: "Ctrl \\" },
   },
   {
@@ -17725,6 +17649,13 @@ const legacyGlobalSearchActions: GlobalSearchAction[] = [
     layout: "terminal-grid",
     toolTab: "terminal",
     icon: Play,
+  },
+  {
+    id: "open-artifacts",
+    label: "Open Artifacts",
+    meta: "Saved project artifacts",
+    destination: "artifacts",
+    icon: Shapes,
   },
   {
     id: "open-automations",
@@ -17780,12 +17711,11 @@ const globalSearchActions: GlobalSearchAction[] = [
 
 /** Holds one ranker per collection so keystrokes narrow the previous survivors. */
 function useGlobalSearchRanker(entries: GlobalSearchEntry[]) {
-  const rankerRef = useRef<GlobalSearchRanker<GlobalSearchEntry> | null>(null);
-  if (!rankerRef.current) {
-    rankerRef.current = new GlobalSearchRanker<GlobalSearchEntry>();
-  }
-  rankerRef.current.setCandidates(entries);
-  return rankerRef.current;
+  return useMemo(() => {
+    const ranker = new GlobalSearchRanker<GlobalSearchEntry>();
+    ranker.setCandidates(entries);
+    return ranker;
+  }, [entries]);
 }
 
 function GlobalSearchHighlight({
@@ -17811,17 +17741,19 @@ function GlobalSearchHighlight({
   return <>{nodes}</>;
 }
 
+const emptyPaletteEntries: never[] = [];
+
 export function CommandPaletteOverlay({
   onClose,
   onSelectDestination,
   onSelectWorkspaceLayout,
   onOpenToolPanel,
-  recents = [],
-  sessions = [],
-  projects = [],
-  files = [],
-  recentFilePaths = [],
-  pinnedSessionIds = [],
+  recents = emptyPaletteEntries,
+  sessions = emptyPaletteEntries,
+  projects = emptyPaletteEntries,
+  files = emptyPaletteEntries,
+  recentFilePaths = emptyPaletteEntries,
+  pinnedSessionIds = emptyPaletteEntries,
   hasWorkspace = false,
   workspaceTrusted = true,
   mode = "global",
@@ -17833,6 +17765,7 @@ export function CommandPaletteOverlay({
   onSelectFile,
   symbols,
   onSelectSymbol,
+  additionalActions,
 }: {
   onClose: () => void;
   onSelectDestination: (destination: AppDestination) => void;
@@ -17856,17 +17789,17 @@ export function CommandPaletteOverlay({
   /** The active editor's symbols, listed when the query starts with `@`. */
   symbols?: DocumentSymbolsState;
   onSelectSymbol?: RevealDocumentSymbol;
+  additionalActions?: readonly GlobalSearchAction[];
 }) {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const listboxId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
   const platformShortcut = (shortcut?: GlobalSearchAction["shortcut"]) =>
     shortcut ? (isMacPlatform() ? shortcut.mac : shortcut.other) : undefined;
   const actionEntries = useMemo(
     () =>
-      globalSearchActions.map<GlobalSearchEntry>((action, index) => ({
+      [...globalSearchActions, ...(additionalActions ?? [])].map<GlobalSearchEntry>((action, index) => ({
         id: `action:${action.id}`,
         label: action.label,
         detail: action.meta,
@@ -17890,7 +17823,7 @@ export function CommandPaletteOverlay({
               ? "Trust this workspace to run commands"
               : undefined,
       })),
-    [hasWorkspace, recents, workspaceTrusted],
+    [additionalActions, hasWorkspace, recents, workspaceTrusted],
   );
   const sessionEntries = useMemo<GlobalSearchEntry[]>(() => {
     const pinned = new Set(pinnedSessionIds);
@@ -18046,7 +17979,7 @@ export function CommandPaletteOverlay({
     if (!searching) {
       return [
         { id: "suggested", label: "Suggested", hits: rank(actionRanker, 6) },
-        { id: "open-files", label: "Open files", hits: rank(fileRanker, 6) },
+        { id: "files", label: "Files", hits: rank(fileRanker, 6) },
         {
           id: "recent-sessions",
           label: "Recent sessions",
@@ -18071,8 +18004,10 @@ export function CommandPaletteOverlay({
     symbolRanker,
     symbols?.path,
   ]);
-  const visibleHits = groups.flatMap((group) => group.hits);
-  const visibleEntries = visibleHits.map((hit) => hit.entry);
+  const visibleEntries = useMemo(
+    () => groups.flatMap((group) => group.hits.map((hit) => hit.entry)),
+    [groups],
+  );
   const activeEntry = visibleEntries[selectedIndex];
   const isStale = query !== deferredQuery;
   const symbolMode = mode !== "commands" && query.startsWith("@");
@@ -18088,9 +18023,6 @@ export function CommandPaletteOverlay({
 
   useEffect(() => {
     dismissOpenMenus();
-    returnFocusRef.current = document.activeElement as HTMLElement | null;
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-    return () => returnFocusRef.current?.focus();
   }, []);
   useEffect(() => setSelectedIndex(0), [query]);
   useEffect(() => {
@@ -18106,7 +18038,7 @@ export function CommandPaletteOverlay({
   }, [activeEntry]);
 
   const activateEntry = (entry?: GlobalSearchEntry) => {
-    if (!entry || entry.disabledReason) return;
+    if (isStale || !entry || entry.disabledReason) return;
     if (entry.selection.kind === "session") {
       onSelectSession?.(entry.selection.sessionId);
       onClose();
@@ -18139,18 +18071,13 @@ export function CommandPaletteOverlay({
     onClose();
   };
 
+  let nextOptionIndex = 0;
   return (
-    <div
-      aria-modal="true"
-      className="gyro-command-overlay"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
-      }}
-      role="dialog"
-    >
-      <div
+    <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog.Content
+        viewportClassName="gyro-command-overlay"
+        size="lg"
+        initialFocus={inputRef}
         aria-label={
           mode === "commands"
             ? "Command Palette"
@@ -18201,9 +18128,6 @@ export function CommandPaletteOverlay({
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 activateEntry(activeEntry);
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                onClose();
               }
             }}
             placeholder={
@@ -18217,10 +18141,11 @@ export function CommandPaletteOverlay({
             role="combobox"
             value={query}
           />
-          <kbd>{primaryGlobalSearchShortcut(mode)}</kbd>
+          <Keycap>{primaryGlobalSearchShortcut(mode)}</Keycap>
         </header>
         <div
           aria-label="Search results"
+          aria-busy={isStale}
           className="gyro-command-list"
           id={listboxId}
           role="listbox"
@@ -18233,6 +18158,14 @@ export function CommandPaletteOverlay({
                   <strong>{symbolEmptyMessage}</strong>
                   <span>Delete the @ to search files again.</span>
                 </>
+              ) : mode === "files" ? (
+                <strong>
+                  {query.trim()
+                    ? `No files match “${query.trim()}”`
+                    : hasWorkspace ? "No workspace files available" : "Open a project to search its files"}
+                </strong>
+              ) : mode === "commands" ? (
+                <strong>No commands match “{query.trim()}”</strong>
               ) : (
                 <>
                   <strong>No results for “{query.trim()}”</strong>
@@ -18251,9 +18184,9 @@ export function CommandPaletteOverlay({
                   {group.hits.length}
                 </span>
               </div>
-              {group.hits.map(({ entry, match }, groupIndex) => {
+              {group.hits.map(({ entry, match }) => {
                 const Icon = entry.icon;
-                const index = visibleHits.indexOf(group.hits[groupIndex]!);
+                const index = nextOptionIndex++;
                 const active = index === selectedIndex;
                 return (
                   <button
@@ -18322,8 +18255,8 @@ export function CommandPaletteOverlay({
             <kbd>↑↓</kbd> navigate <kbd>↵</kbd> open <kbd>esc</kbd> close
           </span>
         </footer>
-      </div>
-    </div>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }
 
@@ -18355,7 +18288,7 @@ export function ModelStandardPromptOverlay({
   const titleId = useId();
   const detailId = useId();
   return (
-    <section
+    <ToastSurface
       aria-busy={isSaving || undefined}
       aria-describedby={detailId}
       aria-labelledby={titleId}
@@ -18368,15 +18301,17 @@ export function ModelStandardPromptOverlay({
       }}
       role="region"
     >
-      <button
-        aria-label="Dismiss model default suggestion"
+      <IconButton
+        label="Dismiss model default suggestion"
+        variant="chrome"
+        size="sm"
         className="gyro-model-default-close"
         disabled={isSaving}
         onClick={onDismiss}
         type="button"
       >
         <X aria-hidden="true" size={14} />
-      </button>
+      </IconButton>
       <div className="gyro-model-default-provider">
         <ProviderLogo providerId={providerId} label={providerLabel} />
         <span>{providerLabel}</span>
@@ -18393,32 +18328,37 @@ export function ModelStandardPromptOverlay({
         </p>
       ) : null}
       <div className="gyro-model-default-actions">
-        <button
+        <Button
+          variant="outline"
+          size="sm"
           className="gyro-model-default-later"
           disabled={isSaving}
           onClick={onDismiss}
           type="button"
         >
           Not now
-        </button>
-        <button
+        </Button>
+        <Button
+          size="sm"
           className="gyro-model-default-accept"
           disabled={isSaving}
           onClick={onAccept}
           type="button"
         >
           {isSaving ? "Saving…" : "Make default"}
-        </button>
+        </Button>
       </div>
-      <button
+      <Button
+        variant="ghost"
+        size="sm"
         className="gyro-model-default-never"
         disabled={isSaving}
         onClick={onNeverSuggest}
         type="button"
       >
         Don’t suggest this model again
-      </button>
-    </section>
+      </Button>
+    </ToastSurface>
   );
 }
 
@@ -18437,55 +18377,28 @@ export function ProjectRemoveConfirmOverlay({
   onKeep,
   onRemove,
 }: ProjectRemoveConfirmOverlayProps) {
-  const { ref: dialogRef, dismiss } = useDialogDismiss(onKeep);
   const sessionCopy =
     sessionCount > 0
       ? `${sessionCount} chat${sessionCount === 1 ? "" : "s"} will be hidden in the app.`
       : "This project will be hidden from the app.";
   return (
-    <div
-      ref={dialogRef}
-      aria-modal="true"
-      className="gyro-project-remove-overlay"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
-          dismiss();
-        }
-      }}
-      role="dialog"
-    >
-      <section
-        aria-label={`Remove ${projectLabel} from Gyro app`}
-        className="gyro-project-remove-card"
-      >
-        <h2>Remove from Gyro app?</h2>
-        <p>
-          Remove <strong>{projectLabel}</strong> from the Gyro app.{" "}
-          {sessionCopy}
-        </p>
-        <p className="gyro-project-remove-note">
-          Nothing will be deleted from your Mac.
-        </p>
-        {projectPath ? <code>{projectPath}</code> : null}
-        <div className="gyro-project-remove-actions">
-          <button
-            autoFocus
-            className="gyro-project-remove-keep"
-            onClick={dismiss}
-            type="button"
-          >
-            Keep
-          </button>
-          <button
-            className="gyro-project-remove-confirm"
-            onClick={onRemove}
-            type="button"
-          >
-            Remove from app
-          </button>
-        </div>
-      </section>
-    </div>
+    <WorkbenchConfirmation
+      title="Remove from Gyro app?"
+      icon={<Trash2 size={16} aria-hidden="true" />}
+      description={
+        <>Remove <strong>{projectLabel}</strong> from the Gyro app. {sessionCopy}</>
+      }
+      detail={
+        <>
+          <p>Nothing will be deleted from your Mac.</p>
+          {projectPath ? <code>{projectPath}</code> : null}
+        </>
+      }
+      cancelLabel="Keep"
+      confirmLabel="Remove from app"
+      onCancel={onKeep}
+      onConfirm={onRemove}
+    />
   );
 }
 
@@ -18500,52 +18413,17 @@ export function TerminalTerminateConfirmOverlay({
   onCancel,
   onTerminate,
 }: TerminalTerminateConfirmOverlayProps) {
-  const { ref: dialogRef, dismiss } = useDialogDismiss(onCancel);
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [dismiss]);
-
   return (
-    <div
-      ref={dialogRef}
-      aria-modal="true"
-      className="gyro-terminal-terminate-overlay"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
-          dismiss();
-        }
-      }}
-      role="alertdialog"
-    >
-      <section
-        aria-label={`Terminate ${terminalLabel}`}
-        className="gyro-terminal-terminate-card"
-      >
-        <div className="gyro-terminal-terminate-heading">
-          <Terminal size={16} />
-          <h2>Terminate terminal?</h2>
-        </div>
-        <p>
-          <strong>{terminalLabel}</strong> is still running. Its process will
-          stop and the pane will close.
-        </p>
-        <div className="gyro-terminal-terminate-actions">
-          <button autoFocus onClick={dismiss} type="button">
-            Cancel
-          </button>
-          <button className="is-danger" onClick={onTerminate} type="button">
-            Terminate
-          </button>
-        </div>
-      </section>
-    </div>
+    <WorkbenchConfirmation
+      title="Terminate terminal?"
+      icon={<Terminal size={16} aria-hidden="true" />}
+      description={
+        <><strong>{terminalLabel}</strong> is still running. Its process will stop and the pane will close.</>
+      }
+      confirmLabel="Terminate"
+      onCancel={onCancel}
+      onConfirm={onTerminate}
+    />
   );
 }
 
@@ -18570,61 +18448,22 @@ export function ChatCloseConfirmOverlay({
   onKeepRunning,
   onStopAndClose,
 }: ChatCloseConfirmOverlayProps) {
-  const { ref: dialogRef, dismiss } = useDialogDismiss(onCancel);
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [dismiss]);
-
   return (
-    <div
-      ref={dialogRef}
-      aria-modal="true"
-      className="gyro-terminal-terminate-overlay"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) {
-          dismiss();
-        }
-      }}
-      role="alertdialog"
-    >
-      <section
-        aria-label={`Close ${chatLabel}`}
-        className="gyro-terminal-terminate-card gyro-chat-close-card"
-      >
-        <div className="gyro-terminal-terminate-heading">
-          <MessageSquare size={16} />
-          <h2>Stop this chat?</h2>
-        </div>
-        <p>
+    <WorkbenchConfirmation
+      title="Stop this chat?"
+      icon={<MessageSquare size={16} aria-hidden="true" />}
+      description={
+        <>
           <strong>{chatLabel}</strong> still has work running
           {hasModelTerminal ? " and a model-owned terminal" : ""}. Closing the
           pane without stopping leaves it using power in the background.
-        </p>
-        <div className="gyro-terminal-terminate-actions gyro-chat-close-actions">
-          <button onClick={dismiss} type="button">
-            Cancel
-          </button>
-          <button onClick={onKeepRunning} type="button">
-            Keep running
-          </button>
-          <button
-            autoFocus
-            className="is-danger"
-            onClick={onStopAndClose}
-            type="button"
-          >
-            Stop and close
-          </button>
-        </div>
-      </section>
-    </div>
+        </>
+      }
+      confirmLabel="Stop and close"
+      secondaryAction={{ label: "Keep running", run: onKeepRunning }}
+      onCancel={onCancel}
+      onConfirm={onStopAndClose}
+    />
   );
 }
 
@@ -18688,13 +18527,12 @@ function ConnectedProviderAllowances({
   return (
     <section
       className="gyro-connected-provider-strip"
+      id="gyro-connected-provider-accounts"
       aria-label="Connected CLI accounts"
+      tabIndex={-1}
     >
       <div className="gyro-connected-provider-copy">
-        <div>
-          <h2>CLI accounts</h2>
-          <span>{providers.length} connected</span>
-        </div>
+        <h2>CLI accounts</h2>
         {providers.length === 0 ? <p>Connect an account below.</p> : null}
       </div>
       {providers.length > 0 ? (
@@ -18749,13 +18587,18 @@ function ConnectedProviderAllowances({
                     />
                   </div>
                   <span className="gyro-provider-allowance-label">
-                    {allowance.remaining !== undefined
-                      ? allowance.label
-                      : allowance.label === "Loading usage"
-                        ? "Checking…"
-                        : allowance.label === "Awaiting reset"
-                          ? "Resetting…"
-                          : "—"}
+                    <span className="gyro-provider-allowance-name">
+                      {provider.displayName}
+                    </span>
+                    <span>
+                      {allowance.remaining !== undefined
+                        ? allowance.label
+                        : allowance.label === "Loading usage"
+                          ? "Checking…"
+                          : allowance.label === "Awaiting reset"
+                            ? "Resetting…"
+                            : "—"}
+                    </span>
                   </span>
                   {allowance.stale ? <small>Last reported</small> : null}
                   <span
@@ -18909,6 +18752,7 @@ export type SettingsSurfaceProps = {
   billingSettings?: ReactNode;
 
   projectImport?: ProjectImportSettingsProps;
+  projectSitePermissions?: ProjectSitePermissionsProps;
   config: GyroConfig;
   cliLaunchPreset?: CliLaunchPreset;
   themeMode: ThemeMode;
@@ -19179,6 +19023,93 @@ function CliLaunchPresetEditor({
   );
 }
 
+type ProjectSitePermissionsProps = {
+  workspacePath?: string;
+  load: (workspacePath: string) => Promise<ProjectCapabilityPolicy>;
+  revoke: (workspacePath: string, policy: ProjectCapabilityPolicy, id: string) => Promise<ProjectCapabilityPolicy>;
+};
+
+function ProjectSitePermissions({ workspacePath, load, revoke }: ProjectSitePermissionsProps) {
+  const [policy, setPolicy] = useState<ProjectCapabilityPolicy>();
+  const [pendingId, setPendingId] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const [loadRevision, setLoadRevision] = useState(0);
+  useEffect(() => {
+    if (!workspacePath) return;
+    let current = true;
+    setError(undefined);
+    void load(workspacePath).then(
+      (loaded) => { if (current) setPolicy(loaded); },
+      (failure) => { if (current) setError(String(failure)); },
+    );
+    return () => { current = false; };
+  }, [loadRevision, load, workspacePath]);
+
+  const sites = policy?.grants.filter(
+    (grant) => grant.class === "browser-navigate" && grant.scopeKind === "origin",
+  ) ?? [];
+  const remove = async (id: string, origin: string) => {
+    if (!workspacePath || !policy || pendingId) return;
+    setPendingId(id);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      setPolicy(await revoke(workspacePath, policy, id));
+      setNotice(`Permission removed for ${origin}`);
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setPendingId(undefined);
+    }
+  };
+
+  return (
+    <SettingsGroup
+      id="project-site-permissions"
+      label="Saved sites"
+      description={workspacePath}
+      collapsible={false}
+    >
+      {!workspacePath ? (
+        <SettingsRow label="Open a project to review saved sites" />
+      ) : !policy && !error ? (
+        <SettingsRow label="Loading saved sites…" />
+      ) : policy && sites.length === 0 ? (
+        <SettingsRow label="No saved sites" detail="Sites appear here when you allow them for the project." />
+      ) : null}
+      {sites.map(({ id, scopeValue }) => (
+        <SettingsRow key={id} label={scopeValue} detail="Allowed for this project">
+          <button
+            className="gyro-secondary-button"
+            type="button"
+            disabled={Boolean(pendingId) || Boolean(error)}
+            aria-label={`Revoke site permission for ${scopeValue}`}
+            onClick={() => void remove(id, scopeValue)}
+          >
+            {pendingId === id ? "Revoking…" : "Revoke"}
+          </button>
+        </SettingsRow>
+      ))}
+      {error ? (
+        <SettingsRow label="Could not update saved sites" detail={error}>
+          <button
+            type="button"
+            className="gyro-secondary-button"
+            onClick={() => {
+              setPolicy(undefined);
+              setLoadRevision((revision) => revision + 1);
+            }}
+          >
+            Reload
+          </button>
+        </SettingsRow>
+      ) : null}
+      {notice ? <span className="gyro-sr-only" role="status">{notice}</span> : null}
+    </SettingsGroup>
+  );
+}
+
 export function SettingsSurface({
   accountSettings,
   cloudSettings,
@@ -19190,6 +19121,7 @@ export function SettingsSurface({
   billingSettings,
 
   projectImport,
+  projectSitePermissions,
   config,
   cliLaunchPreset = defaultCliLaunchPreset(),
   themeMode,
@@ -19336,7 +19268,6 @@ export function SettingsSurface({
   const hasProviderUsageWindows =
     providerUsage?.status === "available" && providerUsage.windows.length > 0;
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
-  const resetDialogRef = useRef<HTMLElement>(null);
   const [copyStatus, setCopyStatus] = useState("");
   const copySettingsPath = async (path: string) => {
     try {
@@ -19348,36 +19279,6 @@ export function SettingsSurface({
       );
     }
   };
-  useEffect(() => {
-    if (!isResetConfirmOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const dialog = resetDialogRef.current;
-    dialog?.querySelector<HTMLButtonElement>("button")?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setIsResetConfirmOpen(false);
-      }
-      if (event.key === "Tab") {
-        const buttons = dialog?.querySelectorAll<HTMLButtonElement>("button");
-        if (!buttons?.length) return;
-        const first = buttons[0];
-        const last = buttons[buttons.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      previous?.focus();
-    };
-  }, [isResetConfirmOpen]);
 
   const isCheckingUpdate = updateState?.status === "checking";
   const automaticUpdateChecks = config.automaticUpdateChecks !== false;
@@ -19834,6 +19735,8 @@ export function SettingsSurface({
                 mainColor={mainColor}
                 secondaryColor={secondaryColor}
                 onAppearanceColorsChange={onAppearanceColorsChange}
+                themePreferences={preferences}
+                onThemePreferencesChange={onSettingsPreferencesChange}
               />
             </SettingsSection>
           ) : null}
@@ -19923,11 +19826,11 @@ export function SettingsSurface({
                       label="Approval budget"
                       value={
                         config.fullAccess
-                          ? "Full access"
+                          ? APPROVAL_MODE_LABELS.direct
                           : config.requireCommandApproval ||
                               config.requireFileEditApproval
-                            ? "Ask for approval"
-                            : "Approve for me"
+                            ? APPROVAL_MODE_LABELS.gated
+                            : APPROVAL_MODE_LABELS.auto
                       }
                       detail="Approval behavior follows Permissions and the chat’s selected approval mode."
                     />
@@ -20009,16 +19912,12 @@ export function SettingsSurface({
                       usageByProvider={providerUsageByProvider}
                     />
                   ) : null}
-                  <div
-                    className="gyro-provider-connect-help"
-                    id="gyro-connected-provider-accounts"
-                    tabIndex={-1}
-                  >
-                    <h3 className="gyro-settings-subsection-title">
-                      Providers
-                    </h3>
-                  </div>
                   {providerConnectionTable(connectedRemoteProviders)}
+                  <ModelRolesSettings
+                    config={config}
+                    onConfigChange={onConfigChange}
+                    providers={providerConfigs}
+                  />
                   <CouncilSettings
                     config={config}
                     onConfigChange={onConfigChange}
@@ -20033,6 +19932,7 @@ export function SettingsSurface({
                 description="Choose a provider, add an API key, or connect local models."
                 defaultOpen
               >
+                {needsProviderSetup ? <WorkbenchScene kind="providers" /> : null}
                 <nav
                   className="gyro-provider-setup-methods"
                   aria-label="Connection methods"
@@ -20131,28 +20031,118 @@ export function SettingsSurface({
               <UsageSettingsPages
                 providerControl={
                   usageProvider ? (
-                    <label className="gyro-usage-provider-select">
-                      <span>Provider</span>
-                      <SettingsSelect
-                        aria-label="Usage provider"
-                        value={usageProvider.id}
-                        onChange={(event) =>
-                          onUsageProviderChange?.(event.target.value as ProviderId)
-                        }
-                      >
-                        {providerConfigs.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.displayName} ·{" "}
-                            {providerConnectionLabel(
-                              provider,
+                    <div className="gyro-usage-provider-card">
+                      <ProviderLogo
+                        providerId={usageProvider.id}
+                        label={usageProvider.displayName}
+                      />
+                      <div className="gyro-usage-provider-identity">
+                        <div className="gyro-usage-provider-name">
+                          <strong>{usageProvider.displayName}</strong>
+                          {(() => {
+                            const connection = providerConnectionLabel(
+                              usageProvider,
                               providerStatuses?.find(
-                                (status) => status.id === provider.id,
+                                (status) => status.id === usageProvider.id,
                               ),
-                            )}
-                          </option>
-                        ))}
-                      </SettingsSelect>
-                    </label>
+                            );
+                            return (
+                              <span
+                                className={`gyro-usage-provider-badge${connection.startsWith("verified") ? " is-verified" : ""}`}
+                              >
+                                {connection.startsWith("verified") ? (
+                                  <Check aria-hidden="true" size={11} />
+                                ) : null}
+                                {connection.charAt(0).toUpperCase() +
+                                  connection.slice(1)}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                        <span className="gyro-usage-provider-status">
+                          {providerUsage?.status === "available" &&
+                          providerUsage.windows.length > 0
+                            ? providerUsage.fetchedAt
+                              ? `Updated ${new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(providerUsage.fetchedAt))}${providerUsage.stale ? " · stale" : ""}`
+                              : "Allowance remaining in each plan window"
+                            : providerUsage?.status === "loading"
+                              ? "Checking with the provider…"
+                              : usageProvider.id === "openai" ||
+                                  usageProvider.id === "anthropic" ||
+                                  usageProvider.id === "xai" ||
+                                  usageProvider.id === "kimi"
+                                ? usageProvider.id === "xai"
+                                  ? "Refresh to load Grok Build weekly credit usage"
+                                  : "Plan windows appear after the first chat or refresh"
+                                : "This provider does not report plan windows. View recorded usage in Tokens."}
+                        </span>
+                      </div>
+                      <div className="gyro-usage-provider-actions">
+                        <button
+                          aria-label="Refresh provider usage"
+                          className="gyro-usage-icon-button"
+                          disabled={providerUsage?.status === "loading"}
+                          onClick={() =>
+                            onRefreshProviderUsage?.(usageProvider.id)
+                          }
+                          title="Refresh provider usage"
+                          type="button"
+                        >
+                          <RefreshCw
+                            className={
+                              providerUsage?.status === "loading"
+                                ? "is-spinning"
+                                : ""
+                            }
+                            size={13}
+                          />
+                        </button>
+                        {providerConfigs.length > 1 ? (
+                          // The native select keeps the system menu and keyboard
+                          // behaviour; it sits invisibly over the visible button.
+                          <label className="gyro-usage-provider-select">
+                            <span aria-hidden="true">
+                              Switch provider
+                              <ChevronDown size={12} />
+                            </span>
+                            <select
+                              aria-label="Usage provider"
+                              value={usageProvider.id}
+                              onChange={(event) =>
+                                onUsageProviderChange?.(
+                                  event.target.value as ProviderId,
+                                )
+                              }
+                            >
+                              {providerConfigs.map((provider) => (
+                                <option key={provider.id} value={provider.id}>
+                                  {provider.displayName} ·{" "}
+                                  {providerConnectionLabel(
+                                    provider,
+                                    providerStatuses?.find(
+                                      (status) => status.id === provider.id,
+                                    ),
+                                  )}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null
+                }
+                usageActions={
+                  hasProviderUsageWindows ? (
+                    <SettingsSegmented
+                      label="Usage visualization"
+                      value={usageVisualization}
+                      options={[
+                        { label: "Bars", value: "bars" },
+                        { label: "Wheels", value: "wheels" },
+                      ]}
+                      onChange={(value) => onUsageVisualizationChange?.(value)}
+                    />
                   ) : null
                 }
                 usage={
@@ -20165,63 +20155,6 @@ export function SettingsSurface({
                     >
                       {usageProvider ? (
                         <div className="gyro-usage-dashboard">
-                          <div className="gyro-usage-toolbar">
-                            <div>
-                              <strong>{usageProvider.displayName}</strong>
-                              <span>
-                                {providerUsage?.status === "available" &&
-                                providerUsage.windows.length > 0
-                                  ? providerUsage.fetchedAt
-                                    ? `Updated ${new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(providerUsage.fetchedAt))}${providerUsage.stale ? " · stale" : ""} · allowance remaining`
-                                    : "Allowance remaining in each plan window"
-                                  : providerUsage?.status === "loading"
-                                    ? "Checking with the provider…"
-                                    : usageProvider.id === "openai" ||
-                                        usageProvider.id === "anthropic" ||
-                                        usageProvider.id === "xai" ||
-                                        usageProvider.id === "kimi"
-                                      ? usageProvider.id === "xai"
-                                        ? "Refresh to load Grok Build weekly credit usage"
-                                        : "Plan windows appear after the first chat or refresh"
-                                      : "This provider does not report plan windows. View recorded usage in Tokens."}
-                              </span>
-                            </div>
-                            <div className="gyro-usage-toolbar-actions">
-                              {hasProviderUsageWindows ? (
-                                <SettingsSegmented
-                                  label="Usage visualization"
-                                  value={usageVisualization}
-                                  options={[
-                                    { label: "Bars", value: "bars" },
-                                    { label: "Wheels", value: "wheels" },
-                                  ]}
-                                  onChange={(value) =>
-                                    onUsageVisualizationChange?.(value)
-                                  }
-                                />
-                              ) : null}
-                              <button
-                                aria-label="Refresh provider usage"
-                                className="gyro-secondary-button"
-                                disabled={providerUsage?.status === "loading"}
-                                onClick={() =>
-                                  onRefreshProviderUsage?.(usageProvider.id)
-                                }
-                                title="Refresh provider usage"
-                                type="button"
-                              >
-                                <RefreshCw
-                                  className={
-                                    providerUsage?.status === "loading"
-                                      ? "is-spinning"
-                                      : ""
-                                  }
-                                  size={14}
-                                />
-                                Refresh
-                              </button>
-                            </div>
-                          </div>
                           {providerUsage?.status === "available" &&
                           providerUsage.stale &&
                           providerUsage.error ? (
@@ -20307,34 +20240,85 @@ export function SettingsSurface({
                       label="Warnings & run controls"
                       collapsible={false}
                     >
-                      <SettingsRow
-                        label="Daily pace warning"
-                        detail="Warn when today’s usage reaches about one seventh (14%) of the weekly allowance."
-                      >
-                        <SettingsSwitch
-                          checked={dailyPaceWarning}
-                          label="Daily pace warning"
-                          onChange={(enabled) => onDailyPaceWarningChange?.(enabled)}
-                        />
-                      </SettingsRow>
-                      <SettingsRow
-                        label="Pause provider runs"
-                        detail={
-                          usageSafety?.pause.active
-                            ? usagePauseDetail(usageSafety)
-                            : "Hold every provider run until you resume. Automations included."
-                        }
-                      >
-                        <SettingsSwitch
-                          checked={Boolean(usageSafety?.pause.active)}
-                          label="Pause provider runs"
-                          onChange={(checked) => onUsagePauseChange?.(checked)}
-                        />
-                      </SettingsRow>
+                      <div className="gyro-usage-controls">
+                        <div
+                          className="gyro-usage-control"
+                          data-setting-key={settingsSearchKey("Daily pace warning")}
+                        >
+                          <div className="gyro-usage-control-head">
+                            <span className="gyro-usage-control-icon">
+                              <Activity aria-hidden="true" size={13} />
+                            </span>
+                            <strong>Daily pace warning</strong>
+                            <SettingsSwitch
+                              checked={dailyPaceWarning}
+                              label="Daily pace warning"
+                              onChange={(enabled) =>
+                                onDailyPaceWarningChange?.(enabled)
+                              }
+                            />
+                          </div>
+                          <p>
+                            Warn when today’s usage reaches about one seventh
+                            (14%) of the weekly allowance.
+                          </p>
+                          <span
+                            className={`gyro-usage-control-status${dailyPaceWarning ? " is-on" : ""}`}
+                          >
+                            {dailyPaceWarning ? "On" : "Off"}
+                          </span>
+                        </div>
+                        <div
+                          className={`gyro-usage-control${usageSafety?.pause.active ? " is-paused" : ""}`}
+                          data-setting-key={settingsSearchKey("Pause provider runs")}
+                        >
+                          <div className="gyro-usage-control-head">
+                            <span className="gyro-usage-control-icon is-danger">
+                              <PauseCircle aria-hidden="true" size={13} />
+                            </span>
+                            <strong>Pause provider runs</strong>
+                            {/* A switch in behaviour, a deliberate button in look:
+                                stopping every run should never be a stray flick. */}
+                            <button
+                              aria-checked={Boolean(usageSafety?.pause.active)}
+                              aria-label="Pause provider runs"
+                              className={`gyro-usage-pause-button${usageSafety?.pause.active ? " is-active" : ""}`}
+                              onClick={() =>
+                                onUsagePauseChange?.(!usageSafety?.pause.active)
+                              }
+                              role="switch"
+                              type="button"
+                            >
+                              {usageSafety?.pause.active ? (
+                                <>
+                                  <Play aria-hidden="true" size={12} />
+                                  Resume runs
+                                </>
+                              ) : (
+                                <>
+                                  <Pause aria-hidden="true" size={12} />
+                                  Pause all
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <p>
+                            Hold every provider run until you resume. Automations
+                            included.
+                          </p>
+                          <span
+                            className={`gyro-usage-control-status${usageSafety?.pause.active ? " is-paused" : " is-on"}`}
+                          >
+                            {usageSafety?.pause.active
+                              ? usagePauseDetail(usageSafety) || "Paused"
+                              : "Runs active"}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="gyro-usage-footnote">
+                        Billing and plan limits are managed by your provider.
+                      </p>
                     </SettingsGroup>
-                    <p className="gyro-usage-footnote">
-                      Billing and plan limits are managed by your provider.
-                    </p>
                   </>
                 }
                 tokens={
@@ -20499,6 +20483,12 @@ export function SettingsSurface({
                   />
                 </SettingsRow>
               </SettingsGroup>
+              {projectSitePermissions ? (
+                <ProjectSitePermissions
+                  key={projectSitePermissions.workspacePath}
+                  {...projectSitePermissions}
+                />
+              ) : null}
               <SettingsGroup
                 id="workspace-protection"
                 label="Workspace protection"
@@ -20506,7 +20496,7 @@ export function SettingsSurface({
                 <SettingsRow
                   label="Workspace boundary"
                   value="Provider-dependent"
-                  detail="Set by the provider and approval mode. Full access can reach outside the project."
+                  detail="Set by the provider and approval mode. Full Access can reach outside the project."
                 />
                 <SettingsRow
                   label="Network access"
@@ -20897,48 +20887,18 @@ export function SettingsSurface({
             </SettingsSection>
           ) : null}
         </section>
-        <SurfacePresence descendants>{isResetConfirmOpen ? (
-          <div
-            className="gyro-settings-confirm-overlay"
-            role="presentation"
-            onPointerDown={(event) => {
-              if (event.target === event.currentTarget)
-                setIsResetConfirmOpen(false);
+        {isResetConfirmOpen ? (
+          <WorkbenchConfirmation
+            title="Reset UI state?"
+            description="This clears layout and presentation preferences. Workspace files, sessions, and provider credentials stay untouched."
+            confirmLabel="Reset UI state"
+            onCancel={() => setIsResetConfirmOpen(false)}
+            onConfirm={() => {
+              setIsResetConfirmOpen(false);
+              onResetUiState?.();
             }}
-          >
-            <section
-              aria-label="Reset UI state"
-              aria-modal="true"
-              ref={resetDialogRef}
-              role="alertdialog"
-            >
-              <h2>Reset UI state?</h2>
-              <p>
-                This clears layout and presentation preferences. Workspace
-                files, sessions, and provider credentials stay untouched.
-              </p>
-              <div>
-                <button
-                  className="gyro-secondary-button"
-                  onClick={() => setIsResetConfirmOpen(false)}
-                  type="button"
-                >
-                  Cancel
-                </button>
-                <button
-                  className="gyro-danger-button"
-                  onClick={() => {
-                    setIsResetConfirmOpen(false);
-                    onResetUiState?.();
-                  }}
-                  type="button"
-                >
-                  Reset UI state
-                </button>
-              </div>
-            </section>
-          </div>
-        ) : null}</SurfacePresence>
+          />
+        ) : null}
       </div>
     </SettingsDisclosureProvider>
   );
@@ -21006,7 +20966,7 @@ function WorkspaceKeyboardSettings({
             clears it; the reset button restores its default.
           </p>
         </div>
-        <kbd>{isMacPlatform() ? "⌘" : "Ctrl"}</kbd>
+        <Keycap>{isMacPlatform() ? "⌘" : "Ctrl"}</Keycap>
       </header>
       {bindingError ? <p role="alert">{bindingError}</p> : null}
       <div>
@@ -21183,44 +21143,29 @@ function contextMeterSeverity(
   return "normal" as const;
 }
 
-function ComposerLimitRow({ window }: { window: ComposerLimitWindow }) {
-  const measured = window.remainingPercent !== undefined;
-  return (
-    <div className={`gyro-composer-limit-row is-${window.severity}`}>
-      <div className="gyro-composer-limit-heading">
-        <strong>{window.label}</strong>
-        <b className={measured ? undefined : "is-unmeasured"}>
-          {measured
-            ? `${window.remainingPercentLabel} left`
-            : window.status === "exhausted"
-              ? window.percentLabel
-              : "Not reported"}
-        </b>
-      </div>
-      <div
-        aria-label={`${window.label}: ${
-          measured
-            ? `${window.remainingPercentLabel} left`
-            : "level not reported"
-        }`}
-        aria-valuemax={100}
-        aria-valuemin={0}
-        {...(measured ? { "aria-valuenow": window.remainingPercent } : {})}
-        className={`gyro-composer-limit-bar${measured ? "" : " is-unmeasured"}`}
-        role="progressbar"
-      >
-        {measured ? (
-          <span style={{ width: `${window.remainingPercent}%` }} />
-        ) : null}
-      </div>
-      {window.resetsLabel ? (
-        <em className="gyro-composer-limit-reset">{window.resetsLabel}</em>
-      ) : null}
-    </div>
-  );
+const PLAN_USAGE_NOTICE_STORAGE_KEY = "gyro.plan-usage-notices.v1";
+const USAGE_ALERT_DISMISS_STORAGE_KEY = "gyro.usage-alert-dismissed.v1";
+
+function localDayStamp(now = new Date()) {
+  return `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
 }
 
-const PLAN_USAGE_NOTICE_STORAGE_KEY = "gyro.plan-usage-notices.v1";
+function loadDismissedUsageAlert(): { day: string; key: string } | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const value = window.localStorage.getItem(USAGE_ALERT_DISMISS_STORAGE_KEY);
+    const parsed = value ? JSON.parse(value) : undefined;
+    return parsed &&
+      typeof parsed.day === "string" &&
+      typeof parsed.key === "string"
+      ? { day: parsed.day, key: parsed.key }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Below this the composer meter carries the warning on its own. */
+const PLAN_USAGE_BANNER_THRESHOLD = 95;
 
 function usageNoticeKey(notice: PlanUsageNotice) {
   return [
@@ -21244,38 +21189,33 @@ function loadShownPlanUsageNotices() {
   }
 }
 
-/** A progressive, once-per-window notice for provider-reported plan usage. */
+/**
+ * A once-per-window banner for a plan that is about to stop.
+ *
+ * Earlier levels (80%, 90%) and the daily pace warning live on the composer's
+ * usage meter instead: a banner that also fired at 80% taught people to
+ * dismiss it before it mattered.
+ */
 function PlanUsageNotification({
-  dailyPaceWarning = true,
   onHandoff,
-  paused = false,
   providerId,
-  providerLedger,
   providers,
   windows,
 }: {
-  dailyPaceWarning?: boolean;
   onHandoff: (providerId: ProviderId) => void;
-  paused?: boolean;
   providerId: ProviderId;
-  providerLedger?: ProviderLedgerSummary;
   providers: Array<{ id: ProviderId; label: string }>;
   windows: ProviderUsageState["windows"];
 }) {
   const [shown, setShown] = useState(loadShownPlanUsageNotices);
   const [notice, setNotice] = useState<PlanUsageNotice>();
-  const candidates = useMemo(() => {
-    const plan = planUsageNotices(providerId, windows);
-    const daily = dailyPaceNotice(providerId, {
-      enabled: dailyPaceWarning,
-      ledger: providerLedger,
-      paused,
-      windows,
-    });
-    return daily
-      ? [...plan, daily].sort((left, right) => right.threshold - left.threshold)
-      : plan;
-  }, [dailyPaceWarning, paused, providerId, providerLedger, windows]);
+  const candidates = useMemo(
+    () =>
+      planUsageNotices(providerId, windows).filter(
+        (candidate) => candidate.threshold >= PLAN_USAGE_BANNER_THRESHOLD,
+      ),
+    [providerId, windows],
+  );
 
   useEffect(() => {
     const next = candidates.find(
@@ -21299,41 +21239,23 @@ function PlanUsageNotification({
   }, [candidates, shown]);
 
   if (!notice) return null;
-  const isDailyPace = notice.threshold === DAILY_PACE_NOTICE_PERCENT;
-  const handoffTarget =
-    !isDailyPace && notice.threshold >= 95 ? providers[0] : undefined;
-  const tone =
-    notice.threshold >= 95
-      ? "critical"
-      : notice.threshold >= 80
-        ? "warning"
-        : "info";
-  const title = isDailyPace
-    ? "Daily pace warning"
-    : notice.threshold >= 95
-      ? "Plan limit nearly reached"
-      : notice.threshold >= 90
-        ? "Plan limit is close"
-        : notice.threshold >= 80
-          ? "Plan allowance is running low"
-          : "Half of this plan window is left";
-  const detail = isDailyPace
-    ? notice.windowId === "day"
-      ? `Today’s activity is above an even weekly pace (~${DAILY_PACE_NOTICE_PERCENT}% per day).`
-      : `${notice.windowLabel} has ${remainingUsage(notice.percent).percentLabel} left and is more than a day ahead of an even weekly pace (~${DAILY_PACE_NOTICE_PERCENT}% per day).`
-    : `${notice.windowLabel} has ${remainingUsage(notice.percent).percentLabel} left.${
-        notice.threshold >= 90 ? " Consider wrapping up this window." : ""
-      }`;
+  const handoffTarget = providers[0];
+  const resetsLabel = formatLimitReset(
+    windows.find((window) => window.id === notice.windowId)?.resetsAt,
+  );
+  const detail = `${notice.windowLabel} has ${remainingUsage(notice.percent).percentLabel} left.${
+    resetsLabel ? ` ${resetsLabel}.` : ""
+  }`;
 
   return (
     <section
       aria-live="polite"
-      className={`gyro-plan-usage-notice is-${tone}`}
+      className="gyro-plan-usage-notice is-critical"
       role="status"
     >
       <TriangleAlert aria-hidden="true" size={17} />
       <div>
-        <strong>{title}</strong>
+        <strong>Plan limit nearly reached</strong>
         <span>{detail}</span>
       </div>
       <div className="gyro-plan-usage-notice-actions">
@@ -22191,19 +22113,19 @@ function providerTestActionLabel(provider: {
 
 type ApprovalCopy = {
   chipLabel: string;
-  title: string;
   gatedLabel: string;
   gatedDetail: string;
   autoLabel: string;
   autoDetail: string;
   directLabel: string;
   directDetail: string;
-  settingsDetail: string;
-  commandValue: string;
-  commandDetail: string;
-  editValue: string;
-  editDetail: string;
 };
+
+export const APPROVAL_MODE_LABELS = {
+  gated: "Ask for Approval",
+  auto: "Approve for Me",
+  direct: "Full Access",
+} as const;
 
 function approvalModeForConfig(config: GyroConfig) {
   if (config.fullAccess) {
@@ -22218,18 +22140,63 @@ function approvalModeForConfig(config: GyroConfig) {
   return "custom";
 }
 
-function approvalBackendSummary(config: GyroConfig) {
-  if (config.fullAccess) {
-    return "full access · sandbox bypassed";
+/**
+ * What Ask for Approval and Approve for Me actually do for each provider.
+ * Keep these in step with `crates/gyro-core/src/provider_permissions.rs`,
+ * `grok.rs`, `antigravity_cli.rs`, and the capability broker.
+ */
+function providerApprovalDetails(providerId: ProviderId | undefined) {
+  const gyroTools =
+    "Gyro runs bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts. HTTPS commands, deletes, and Git commits still ask.";
+  switch (providerId) {
+    case "openai":
+      return {
+        gated: "Ask before commands and file edits in this workspace",
+        auto: "Codex works in the workspace sandbox without prompts. Commands that leave the sandbox are blocked; edits outside it still ask.",
+      };
+    case "anthropic":
+      return {
+        gated: "Ask before commands and file edits in this workspace",
+        auto: "Claude's auto mode runs routine work without prompts. Anything outside it still asks.",
+      };
+    case "xai":
+      return {
+        gated: "Ask before Grok's commands and file edits",
+        auto: "Grok runs routine work in the workspace sandbox without prompts. Anything outside it still asks.",
+      };
+    case "kimi":
+      return {
+        gated: "Ask before Kimi's commands and file edits",
+        auto: "Kimi's auto mode runs safe operations without prompts. Anything it escalates still asks.",
+      };
+    case "gemini":
+      return {
+        gated: "Ask before Gemini's commands and file edits",
+        auto: "Gemini works in its sandbox, and Gyro approves its tool requests without prompts.",
+      };
+    case "cursor":
+      return {
+        gated: "Ask before Cursor's commands and file edits",
+        auto: "Cursor works in its sandbox without prompts. Anything that needs to leave the sandbox still asks.",
+      };
+    case "antigravity":
+      return {
+        gated: "Ask before Antigravity's commands and file edits",
+        auto: "Antigravity runs routine edits and safe commands in Google's sandbox without prompts. Anything it escalates still asks.",
+      };
+    case "opencode":
+      return {
+        gated: "Ask before OpenCode's commands and file edits",
+        auto: "OpenCode edits and reads the project without prompts. Shell commands, web access, and paths outside the project still ask.",
+      };
+    default:
+      // Ollama, DeepSeek, Mistral, OpenRouter, and custom providers have no
+      // native tools: every action goes through Gyro's capability broker.
+      return {
+        gated: "Ask before commands and file edits through Gyro tools",
+        auto: gyroTools,
+      };
   }
-  if (!config.requireCommandApproval && !config.requireFileEditApproval) {
-    return "auto approve · provider boundary retained";
-  }
-  const command = config.requireCommandApproval
-    ? "commands ask"
-    : "commands allow";
-  const edits = config.requireFileEditApproval ? "edits ask" : "edits allow";
-  return `${command} · ${edits}`;
 }
 
 function providerApprovalCopy(
@@ -22237,56 +22204,16 @@ function providerApprovalCopy(
   config: GyroConfig,
 ): ApprovalCopy {
   const mode = approvalModeForConfig(config);
-  const backendSummary = approvalBackendSummary(config);
-  const isAnthropic = providerId === "anthropic";
-  const hasWorkspaceBoundary = isAnthropic || providerId === "openai";
-  const autoLabel = hasWorkspaceBoundary ? "Workspace access" : "Provider permissions";
-  const autoDetail = hasWorkspaceBoundary
-    ? "Work in the selected workspace. HTTPS command access requires approval."
-    : "The provider controls its own native tools. Gyro approvals apply to Gyro tools.";
-  const providerTitle =
-    providerId === "anthropic"
-      ? "Anthropic permissions"
-      : providerId === "kimi"
-        ? "Kimi permissions"
-        : providerId === "xai"
-          ? "xAI permissions"
-          : providerId === "gemini"
-            ? "Gemini permissions"
-            : "OpenAI permissions";
-  const base = isAnthropic
-    ? {
-        title: providerTitle,
-        gatedLabel: "Ask for approval",
-        gatedDetail: hasWorkspaceBoundary
-          ? "Ask before commands and file edits in this workspace"
-          : "Ask for actions reported by the provider and through Gyro tools",
-        autoLabel,
-        autoDetail,
-        directLabel: "Full access",
-        directDetail:
-          "Unrestricted file and network access for this chat until you quit Gyro",
-        commandValue: config.requireCommandApproval ? "Ask first" : "Allow",
-        commandDetail: "Claude tool calls use the backend command policy.",
-        editValue: config.requireFileEditApproval ? "Review" : "Auto-accept",
-        editDetail: "Claude edits follow the backend diff policy.",
-      }
-    : {
-        title: providerTitle,
-        gatedLabel: "Ask for approval",
-        gatedDetail: hasWorkspaceBoundary
-          ? "Ask before commands and file edits in this workspace"
-          : "Ask for actions reported by the provider and through Gyro tools",
-        autoLabel,
-        autoDetail,
-        directLabel: "Full access",
-        directDetail:
-          "Unrestricted file and network access for this chat until you quit Gyro",
-        commandValue: config.requireCommandApproval ? "Ask" : "Allow",
-        commandDetail: "Codex command execution uses the backend policy.",
-        editValue: config.requireFileEditApproval ? "Review" : "Auto-apply",
-        editDetail: "Codex file edits follow the backend diff policy.",
-      };
+  const details = providerApprovalDetails(providerId);
+  const base = {
+    gatedLabel: APPROVAL_MODE_LABELS.gated,
+    gatedDetail: details.gated,
+    autoLabel: APPROVAL_MODE_LABELS.auto,
+    autoDetail: details.auto,
+    directLabel: APPROVAL_MODE_LABELS.direct,
+    directDetail:
+      "Unrestricted file and network access for this chat until you quit Gyro",
+  };
 
   return {
     ...base,
@@ -22298,7 +22225,6 @@ function providerApprovalCopy(
           : mode === "custom"
             ? "Custom permissions"
             : base.gatedLabel,
-    settingsDetail: `Backend: ${backendSummary}`,
   };
 }
 
@@ -22338,6 +22264,8 @@ let composerWantsFocus = false;
 function Composer({
   attachments = [],
   chatMode = "normal",
+  isPlanning = false,
+  supportsInlinePlan = false,
   draftKey = NEW_CHAT_DRAFT_KEY,
   constrainToParent = false,
   draft: plainDraft,
@@ -22345,6 +22273,7 @@ function Composer({
   branchCatalog,
   inlineDraft,
   supportsSecondOpinion,
+  supportsTrace,
   onRemoveAttachment,
   canAttachEditorSnapshot = false,
   onAttachProblem,
@@ -22401,6 +22330,8 @@ function Composer({
 }: {
   attachments?: ChatAttachment[];
   chatMode?: ChatMode;
+  isPlanning?: boolean;
+  supportsInlinePlan?: boolean;
   /**
    * Which draft this composer edits, so a drop routed from the window reaches
    * the chat it landed on rather than whichever one happens to be focused.
@@ -22412,6 +22343,7 @@ function Composer({
   branchCatalog?: GitBranchCatalog;
   inlineDraft: InlineCommandDraft;
   supportsSecondOpinion?: boolean;
+  supportsTrace?: boolean;
   onRemoveAttachment?: (attachmentId: string) => void;
   /** True when an open project file can be captured for the Editor action. */
   canAttachEditorSnapshot?: boolean;
@@ -22692,6 +22624,7 @@ function Composer({
   // Model and effort open from independent composer controls.
   const modelMenuEntry = useRef<"root" | "model">("root");
   const modelMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const approvalMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const [modelMenuPane, setModelMenuPane] = useState<
     "root" | "model" | "effort" | "provider" | "provider-model" | "settings"
   >("root");
@@ -22865,6 +22798,74 @@ function Composer({
     contextSource === "empty" ? "Context: waiting for provider measurement" : contextUsage?.label,
     usageRingWindow ? `Plan usage: ${usageRingWindow.percentLabel} used (${usageRingWindow.label})${providerUsage?.stale ? " · last known reading" : ""}` : "Plan usage not reported",
   ].filter(Boolean).join(". ");
+  // The meter speaks up on its own once a plan window runs low: "5% left" in
+  // amber or red beside the ring, with the reset in its tooltip. Only the last
+  // stretch (95%+) also raises a banner.
+  const lowUsageWindow = [...limitWindows]
+    .filter((window) => window.severity !== "normal")
+    .sort(
+      (a, b) =>
+        (b.status === "exhausted" ? 101 : (b.percent ?? 0)) -
+        (a.status === "exhausted" ? 101 : (a.percent ?? 0)),
+    )[0];
+  const paceNotice =
+    lowUsageWindow || !effectiveProviderId
+      ? undefined
+      : dailyPaceNotice(effectiveProviderId, {
+          enabled: dailyPaceWarning,
+          ledger: providerLedger,
+          paused: Boolean(usageSafety?.pause.active),
+          windows: providerUsage?.windows ?? [],
+        });
+  const usageAlert = lowUsageWindow
+    ? {
+        label:
+          lowUsageWindow.status === "exhausted" ||
+          lowUsageWindow.remainingPercent === 0
+            ? "Limit reached"
+            : `${lowUsageWindow.remainingPercentLabel} left`,
+        tone: lowUsageWindow.severity,
+        detail: `${lowUsageWindow.label}${
+          lowUsageWindow.resetsLabel ? ` · ${lowUsageWindow.resetsLabel}` : ""
+        }`,
+      }
+    : paceNotice
+      ? {
+          label: "Ahead of pace",
+          tone: "pace" as const,
+          detail: `${paceNotice.windowLabel} is running more than a day ahead of an even weekly pace (~${DAILY_PACE_NOTICE_PERCENT}% per day).`,
+        }
+      : undefined;
+  const usageAlertKey = usageAlert
+    ? `${usageProviderId ?? "none"}:${usageAlert.tone}:${usageAlert.label}`
+    : undefined;
+  const [dismissedUsageAlert, setDismissedUsageAlert] = useState(
+    loadDismissedUsageAlert,
+  );
+  // Hiding the pill keeps the ring and its tooltip. A new label ("3% left"
+  // after "5% left") or a new day brings the pill back.
+  const usageAlertCollapsed = Boolean(
+    usageAlertKey &&
+      dismissedUsageAlert?.key === usageAlertKey &&
+      dismissedUsageAlert.day === localDayStamp(),
+  );
+  const visibleUsageAlert = usageAlertCollapsed ? undefined : usageAlert;
+  const dismissUsageAlert = useCallback(() => {
+    if (!usageAlertKey) return;
+    const next = { day: localDayStamp(), key: usageAlertKey };
+    setDismissedUsageAlert(next);
+    try {
+      window.localStorage.setItem(
+        USAGE_ALERT_DISMISS_STORAGE_KEY,
+        JSON.stringify(next),
+      );
+    } catch {
+      // The pill stays hidden for this open window even without storage.
+    }
+  }, [usageAlertKey]);
+  const contextMeterAriaLabel = usageAlert
+    ? `${contextMeterLabel}. ${usageAlert.label}: ${usageAlert.detail}`
+    : contextMeterLabel;
   const refreshContextMeterUsage = useCallback(() => {
     if (!usageProviderId || !providerSupportsUsage(usageProviderId)) return;
     const fetchedMs = usageFetchedAt ? Date.parse(usageFetchedAt) : NaN;
@@ -22990,9 +22991,11 @@ function Composer({
     () => explorerAskSendHeld,
     () => false,
   );
+  const isTraceDraft = supportsTrace && traceQuestion(inlineDraft.display, inlineDraft.commands, plainDraft) !== undefined;
   const canSubmitComposer =
     !askAttachmentPending &&
-    (isGoalComposerActive && !startsGoalSession ? true : canSubmitChat);
+    (isTraceDraft ? shellReady && !sendDisabledReason :
+      isGoalComposerActive && !startsGoalSession ? true : canSubmitChat);
   const needsProviderSetup =
     !boundToSession &&
     !providerConfigs.some((provider) =>
@@ -23157,7 +23160,13 @@ function Composer({
       detail: "Define the outcome",
     },
   ];
-  const reviewerOptions = supportsSecondOpinion ? connectedReviewerOptions(providerConfigs, providerStatuses) : [];
+  const reviewerOptions = supportsSecondOpinion
+    ? connectedReviewerOptions(
+        providerConfigs,
+        providerStatuses,
+        config.modelRoles?.reviewers,
+      )
+    : [];
   const reviewCommand = inlineDraft.reviewCommand;
   const reviewPickerVisible = Boolean(reviewerPickerOpen && reviewCommand);
   const closeReviewerPicker = () => setReviewerPickerOpen(false);
@@ -23166,6 +23175,7 @@ function Composer({
   const closeWriterPicker = () => { setWriterPickerOpen(false); composerTextareaRef.current?.focus({ preventScroll: true }); };
   const openWriterPicker = () => { setActivePopover(null); setWriterPickerOpen(true); };
   const slashCommands: ComposerSlashCommand[] = [
+    { available: supportsTrace === true, command: "/trace", description: "Trace a browser interaction to source", icon: Search, label: "Trace a bug", group: "workspace" },
     { action: "open-memory", command: "/memory", description: "Inspect or update this project's memory", icon: ScrollText, label: "Project memory", group: "workspace" },
     {
       command: "/help",
@@ -23203,7 +23213,7 @@ function Composer({
           label: "Normal mode",
         }
       : {
-          action: "set-chat-mode-plan",
+          available: supportsInlinePlan,
           command: "/plan",
           description: "Plan before making changes",
           hint: "Gyro works out the steps and shows them to you first. Nothing on your computer changes until you agree.",
@@ -23288,6 +23298,13 @@ function Composer({
       description: "Choose another model to review this task’s changes",
       icon: MessageSquare,
       available: Boolean(supportsSecondOpinion && hasUserWorkspace && !reviewCommand),
+    },
+    {
+      command: "/advisor",
+      label: "Ask advisor",
+      description: "Consult your configured Advisor model without editing files",
+      icon: Sparkles,
+      available: Boolean(config.modelRoles?.advisor?.providerId),
     },
     {
       command: "/permissions",
@@ -23990,13 +24007,10 @@ function Composer({
       selectedProvider.authMode !== "env" ? (
         <PlanUsageNotification
           key={effectiveProviderId}
-          dailyPaceWarning={dailyPaceWarning}
           onHandoff={(providerId) =>
             onComposerAction?.(`handoff-provider:${providerId}`)
           }
-          paused={Boolean(usageSafety?.pause.active)}
           providerId={effectiveProviderId}
-          providerLedger={providerLedger}
           providers={handoffProviders}
           windows={providerUsage?.windows ?? []}
         />
@@ -24348,6 +24362,7 @@ function Composer({
                 aria-label={`Approval mode: ${approvalCopy.chipLabel}`}
                 className={approvalChipClassName}
                 onClick={() => togglePopover("approval")}
+                ref={approvalMenuTriggerRef}
                 title={`Approval mode: ${approvalCopy.chipLabel}`}
                 type="button"
                 {...menuProps("approval")}
@@ -24389,7 +24404,12 @@ function Composer({
                       label: approvalCopy.directLabel,
                     },
                   ]}
-                  onAction={runPopoverAction}
+                  onAction={(action, item) => {
+                    if (action === "set-approval-direct") {
+                      approvalMenuTriggerRef.current?.focus();
+                    }
+                    runPopoverAction(action, item);
+                  }}
                 />
               ) : null}</SurfacePresence>
             </div>
@@ -24397,6 +24417,12 @@ function Composer({
         ) : null}
         {surfaceControls}
         {/* Plan and Goal are exclusive selections for the next message. */}
+        {isPlanning && chatMode !== "plan" ? (
+          <span className="gyro-composer-chip is-plan" role="status">
+            <ListChecks aria-hidden="true" size={13} />
+            <span className="gyro-composer-label">Plan</span>
+          </span>
+        ) : null}
         {chatMode === "plan" ? (
           <button
             aria-label={
@@ -24484,7 +24510,11 @@ function Composer({
         <div className="gyro-composer-spacer" />
         {contextUsage ? (
           <div
-            className="gyro-composer-context-meter"
+            className={`gyro-composer-context-meter${
+              visibleUsageAlert
+                ? ` has-usage-alert is-usage-${visibleUsageAlert.tone}`
+                : ""
+            }`}
             // Opening the meter asks for the plan's current level; the account
             // poll coalesces repeat hovers into one request.
             onFocus={refreshContextMeterUsage}
@@ -24492,8 +24522,8 @@ function Composer({
           >
             <div
               aria-describedby={`${popoverBaseId}-context-usage-tooltip`}
-              aria-label={contextMeterLabel}
-              aria-valuetext={contextMeterLabel}
+              aria-label={contextMeterAriaLabel}
+              aria-valuetext={contextMeterAriaLabel}
               aria-valuemax={100}
               aria-valuemin={0}
               aria-valuenow={
@@ -24520,7 +24550,7 @@ function Composer({
                 {contextMeterArcs.map((arc) => (
                   <circle
                     key={arc.kind}
-                    className={arc.kind === "context" ? "gyro-composer-context-progress" : "gyro-composer-usage-progress"}
+                    className={arc.kind === "context" ? "gyro-composer-context-progress" : `gyro-composer-usage-progress is-${usageRingWindow?.severity ?? "normal"}`}
                     cx="9"
                     cy="9"
                     pathLength="100"
@@ -24532,108 +24562,49 @@ function Composer({
                 ))}
               </svg>
             </div>
-            <div
-              className="gyro-composer-context-tooltip"
+            {visibleUsageAlert ? (
+              <span className="gyro-composer-usage-alert">
+                <span aria-hidden="true">{visibleUsageAlert.label}</span>
+                <button
+                  aria-label={`Hide "${visibleUsageAlert.label}"`}
+                  className="gyro-composer-usage-alert-dismiss"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    dismissUsageAlert();
+                  }}
+                  title="Hide until it changes"
+                  type="button"
+                >
+                  <X aria-hidden="true" size={9} strokeWidth={2.5} />
+                </button>
+              </span>
+            ) : null}
+            <ComposerUsageTooltip
+              canCompactContext={canCompactContext}
+              contextSeverity={contextSeverity}
+              contextSource={contextSource}
+              contextUsage={contextUsage}
               id={`${popoverBaseId}-context-usage-tooltip`}
-              role="tooltip"
-            >
-              <section
-                className={`gyro-composer-context-section is-${contextSeverity}`}
-              >
-                <header>
-                  <div className="gyro-composer-context-heading">
-                    <strong>Context</strong>
-                    <span
-                      className="gyro-composer-context-model"
-                      title={contextUsage.modelLabel}
-                    >
-                      {contextUsage.modelLabel}
-                    </span>
-                  </div>
-                </header>
-                <div
-                  className="gyro-composer-context-value"
-                  title={
-                    contextSource === "empty"
-                      ? "Waiting for provider measurement"
-                      : contextUsage.detail
-                  }
-                >
-                  <strong>
-                    {contextSource === "empty"
-                      ? "—"
-                      : `${contextSource === "estimated" && !providerMeasured ? "~" : ""}${contextUsage.usedLabel}`}
-                  </strong>
-                  {contextUsage.contextWindowTokens > 0 ? (
-                    <span>of {contextUsage.windowLabel}</span>
-                  ) : null}
-                  {contextSource === "empty" ||
-                  contextUsage.contextWindowTokens <= 0 ? null : (
-                    <b>{contextUsage.percentLabel}</b>
-                  )}
-                </div>
-                <p className="gyro-composer-context-caption">
-                  {contextSource === "empty"
-                    ? "Waiting for provider measurement"
-                    : contextUsage.contextWindowTokens <= 0
-                      ? "Window unknown"
-                      : contextSource === "estimated" && !providerMeasured
-                        ? "Estimated from this thread"
-                        : "Reported by the provider"}
-                </p>
-                <div
-                  aria-label="Context window used"
-                  aria-valuemax={100}
-                  aria-valuemin={0}
-                  aria-valuenow={
-                    contextSource !== "empty" &&
-                    contextUsage.contextWindowTokens > 0
-                      ? contextUsage.percent
-                      : undefined
-                  }
-                  aria-valuetext={
-                    contextSource === "empty"
-                      ? "Context usage not reported"
-                      : contextUsage.contextWindowTokens > 0
-                        ? undefined
-                        : "Context window unknown"
-                  }
-                  className="gyro-composer-context-bar"
-                  role="progressbar"
-                >
-                  <span style={{ width: `${contextUsage.percent ?? 0}%` }} />
-                </div>
-              </section>
-              {usageProviderId ? (
-                <section
-                  aria-label="Plan usage limits"
-                  className="gyro-composer-limit-summary"
-                >
-                  <header className="gyro-composer-limit-title">
-                    <span>Plan usage</span>
-                  </header>
-                  {quotaNotice ? (
-                    <small role="status">{quotaNotice}</small>
-                  ) : null}
-                  {providerUsage?.stale ? (
-                    <small title={providerUsage.error}>
-                      {staleUsageLabel(providerUsage.fetchedAt, Date.now())}
-                    </small>
-                  ) : null}
-                  {limitWindows.length > 0 ? (
-                    limitWindows.map((window) => (
-                      <ComposerLimitRow key={window.id} window={window} />
-                    ))
-                  ) : (
-                    <small>
-                      {providerUsage?.status === "loading"
-                        ? "Reading your plan…"
-                        : "Your provider has not reported plan limits."}
-                    </small>
-                  )}
-                </section>
-              ) : null}
-            </div>
+              limitWindows={limitWindows}
+              onCompactContext={
+                onComposerAction
+                  ? () => onComposerAction("compact-context")
+                  : undefined
+              }
+              paceDetail={
+                usageAlert?.tone === "pace" ? usageAlert.detail : undefined
+              }
+              providerMeasured={providerMeasured}
+              quotaNotice={quotaNotice}
+              staleLabel={
+                providerUsage?.stale
+                  ? staleUsageLabel(providerUsage.fetchedAt, Date.now())
+                  : undefined
+              }
+              staleTitle={providerUsage?.error}
+              usageLoading={providerUsage?.status === "loading"}
+              usageProviderId={usageProviderId}
+            />
           </div>
         ) : null}
         <div
@@ -24666,7 +24637,7 @@ function Composer({
             {displayProvider ? (
               <ProviderLogo providerId={displayProvider.id} />
             ) : null}
-            <span className="gyro-composer-label">{modelChipLabel}</span>
+            <span className="gyro-composer-label gyro-composer-trigger-label" key={modelChipLabel}>{modelChipLabel}</span>
             <ChevronDown aria-hidden="true" size={13} />
           </button>
           <SurfacePresence>{activePopover === "provider" && isModelRailPane ? (
@@ -24798,8 +24769,10 @@ function Composer({
           />
         ) : null}
         {canStop ? (
-          <button
-            aria-label={isStopping ? "Stopping response" : "Stop response"}
+          <IconButton
+            label={isStopping ? "Stopping response" : "Stop response"}
+            shape="capsule"
+            variant="destructive-outline"
             className="gyro-send-button is-stop"
             disabled={isStopping}
             onClick={(event) => {
@@ -24818,17 +24791,19 @@ function Composer({
             type="button"
           >
             <Square aria-hidden="true" fill="currentColor" size={10} strokeWidth={0} />
-          </button>
+          </IconButton>
         ) : null}
         {canStop && isStopping ? (
           <span className="gyro-composer-stop-status" role="status">Stopping…</span>
         ) : null}
         {(!canStop || plainDraft.trim().length > 0 || isGoalComposerActive) ? (
-          <button
-            aria-label={
+          <IconButton
+            shape="capsule"
+            variant="prominent"
+            label={
               isGoalComposerActive
                 ? startsGoalSession ? "Set goal and send" : "Save goal"
-                : isSending ? "Queue message" : "Send message"
+                : isTraceDraft ? "Set up trace" : isSending ? "Queue message" : "Send message"
             }
             className={isSending ? "gyro-send-button is-queue" : "gyro-send-button"}
             disabled={!canSubmitComposer || plainDraft.trim().length === 0}
@@ -24848,22 +24823,9 @@ function Composer({
             {isGoalComposerActive && !startsGoalSession ? (
             <Check size={17} />
           ) : (
-            <svg
-              aria-hidden="true"
-              className="gyro-send-arrow"
-              fill="none"
-              viewBox="0 0 30 30"
-            >
-              <path
-                d="M15 21.4V8.6M9.6 14.5 15 8.6 20.4 14.5"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2.15"
-              />
-            </svg>
+            <ComposerSendIcon aria-hidden="true" className="gyro-send-arrow" />
           )}
-          </button>
+          </IconButton>
         ) : null}
       </div>
     </div>
@@ -24957,6 +24919,14 @@ export function ModelSwitchMarker({ event }: { event: SessionEvent }) {
     </div>
   );
 }
+
+// Proxy the pane handlers once for the entire list. Streaming one reply should
+// not re-render earlier loose messages just because the pane recreated a handler.
+const StandaloneChatEvents = memoWithStableCallbacks(function StandaloneChatEvents({
+  events, ...actions
+}: { events: SessionEvent[] } & Omit<React.ComponentProps<typeof ChatEvent>, "event">) {
+  return <>{events.map(event => <ChatEvent key={event.id} event={event} {...actions} />)}</>;
+});
 
 const ChatEvent = memo(function ChatEvent({
   event,
@@ -25133,7 +25103,7 @@ const ChatEvent = memo(function ChatEvent({
             onOpenBrowserUrl={onOpenBrowserUrl}
           />
         ) : isUser ? (
-          <div className="gyro-user-message-bubble">
+          <div className="gyro-user-message-bubble" data-just-sent={Math.abs(Date.now() - Date.parse(event.createdAt)) < 500 || undefined}>
             <TranscriptAttachments event={event} />
             <p>{event.message}</p>
           </div>
@@ -25225,6 +25195,7 @@ type ProviderToolApproval = {
   providerLabel: string;
   capabilityId?: string;
   allowProject?: boolean;
+  allowForChat?: boolean;
   editorPreview?: string;
   scope?: string;
   command?: string;
@@ -25273,6 +25244,7 @@ function MutationApprovalCard({
                 ? "Create this file?"
                 : "Update this file?"
       }
+      resolvedLabel={approval.operation === "create" ? "File created" : "File updated"}
       icon={<FileCode2 size={18} />}
       description={approval.status === "pending"
         ? [approval.effect, approval.risk]
@@ -25337,6 +25309,15 @@ function ProviderToolApprovalCard({
           : approval.approvalType === "capability"
             ? `Allow ${approval.capabilityId?.replaceAll("-", " ") ?? "this capability"}?`
             : "Allow expanded permissions?";
+  const decision = approval.status === "applied" ? "applied" : "approved";
+  const resolvedLabel = {
+    command: `Command ${decision}`,
+    "file-change": `File changes ${decision}`,
+    permissions: `Expanded permissions ${decision}`,
+    capability: approval.capabilityId === "terminal-open"
+      ? `Terminal access ${decision}`
+      : `${approval.status === "applied" ? "Applied" : "Approved"} · ${approval.capabilityId ? capabilityLabel(approval.capabilityId) : "Capability request"}`,
+  }[approval.approvalType];
   const icon =
     approval.approvalType === "command" ? (
       <Terminal size={18} />
@@ -25348,6 +25329,7 @@ function ProviderToolApprovalCard({
   return (
     <InlineApprovalCard
       title={title}
+      resolvedLabel={resolvedLabel}
       icon={icon}
       description={approval.reason ?? approval.risk}
       command={approval.editorPreview ?? approval.command}
@@ -25384,7 +25366,7 @@ function ProviderToolApprovalCard({
             {approval.approvalType === "command"
               ? "Run command"
               : approval.approvalType === "capability"
-                ? "Allow once"
+                ? approval.allowForChat ? "Allow for this chat" : "Allow once"
                 : "Approve"}
           </button>
         </>
@@ -25500,6 +25482,7 @@ function deriveTranscriptState(
   events: SessionEvent[],
   turnCache?: ReturnType<typeof createTranscriptTurnCache<ChatTranscriptTurn>>,
 ) {
+  events = reconcileInterruptedProviderApprovals(events);
   const turnTokenReadings = turnTokensFromEvents(events);
   const mutationDecisions = new Map<string, Record<string, unknown>>();
   const providerApprovalDecisions = new Map<string, Record<string, unknown>>();
@@ -25522,10 +25505,8 @@ function deriveTranscriptState(
         capabilityCallAnchors.set(capabilityCall.callId, event.id);
       }
     }
-    if (
-      event.kind === "system-event" &&
-      stringFromEventPayload(payload, "kind") === "mutation-approval"
-    ) {
+    const payloadKind = stringFromEventPayload(payload, "kind");
+    if (event.kind === "system-event" && payloadKind === "mutation-approval") {
       const proposalId = stringFromEventPayload(payload, "proposalId");
       const status = stringFromEventPayload(payload, "status");
       if (proposalId && status && status !== "pending") {
@@ -25534,7 +25515,7 @@ function deriveTranscriptState(
     }
     if (
       event.kind === "system-event" &&
-      stringFromEventPayload(payload, "kind") === "provider-tool-approval"
+      (payloadKind === "provider-tool-approval" || payloadKind === "capability-approval")
     ) {
       const approvalId = stringFromEventPayload(payload, "approvalId");
       const status = stringFromEventPayload(payload, "status");
@@ -25803,7 +25784,7 @@ const NO_KEEP_ALIVES: KeepAliveWatch[] = [];
 // skipped, instead of re-rendering the whole transcript per token.
 const ChatTurn = memoWithStableCallbacks(ChatTurnView);
 function ChatTurnView({
-  config,
+  providers,
   onReviewWithAgent,
   opinion,
   onOpenOpinion,
@@ -25837,7 +25818,7 @@ function ChatTurnView({
   turn,
 }: {
   artifactActions?: ChatArtifactActions;
-  config: GyroConfig;
+  providers: ModelProviderConfig[];
   onReviewWithAgent?:()=>void;
   opinion?: TurnReview;
   onOpenOpinion?: () => void;
@@ -26015,7 +25996,6 @@ function ChatTurnView({
   const responsePayload = responseEvent
     ? eventPayloadRecord(responseEvent)
     : undefined;
-  const providers = providersForConfig(config);
   const reviewer = opinion ? providers.find(provider => provider.id === opinion.providerId) : undefined;
   const reviewerName = (reviewer && getProviderModel(reviewer, opinion?.modelId)?.displayName) ?? humanModelName(opinion?.modelId) ?? "the reviewer";
   const waitingForOpinion = Boolean(opinion?.reviewId && !opinion.notice && (!opinion.status || reviewIsActive(opinion.status)));
@@ -26077,6 +26057,7 @@ function ChatTurnView({
     Boolean(onContinueChat) &&
     (hasResponse || runModel.steps.length > 0 || missingFinalResponse) &&
     runModel.phase.name === "done";
+  const showFollowUp = canContinue && !waitingForOpinion && !missingFinalResponse;
   const recovery = recordFromUnknown(turn.statusEvent && eventPayloadRecord(turn.statusEvent)?.recovery);
   const canResume = recovery?.continuationAvailable === true &&
     providerStatus?.recoveryKind !== "continuation-unavailable";
@@ -26306,6 +26287,7 @@ function ChatTurnView({
         ))}
         {!isRunning ? (
           <ChatRunChangeSummary
+            onContinue={showFollowUp && hasResponse ? onContinueChat : undefined}
             decisions={fileReviewRecords}
             files={changedFiles}
             isReviewable={Boolean(fileReview)}
@@ -26322,7 +26304,7 @@ function ChatTurnView({
             })) : []}
           />
         ) : null}
-        {canContinue && !waitingForOpinion && !missingFinalResponse ? (
+        {showFollowUp && !(hasResponse && changedFiles.length) ? (
           <footer
             aria-label="Follow-up actions"
             className="gyro-chat-turn-actions"
@@ -26345,19 +26327,19 @@ function ChatTurnView({
   );
 }
 
-/** The active turn reports its changing file totals beside its composer. */
+/** Show the active turn's aggregate edit counts above the composer. */
 function LiveFileChanges({
   files,
   onReview,
 }: {
   files: Array<{ path: string; additions?: number; deletions?: number }>;
-  onReview?: (path?: string) => void;
+  onReview: () => void;
 }) {
   const totals = totalFileChangeCounts(files);
   return (
     <button
       className="gyro-chat-run-change-summary-trigger"
-      onClick={() => onReview?.()}
+      onClick={onReview}
       title="Review changes in progress"
       type="button"
     >
@@ -26380,6 +26362,7 @@ function LiveFileChanges({
  * would imply it is waiting on something.
  */
 function ChatRunChangeSummary({
+  onContinue,
   onReviewWithAgent,
   decisions,
   files,
@@ -26391,6 +26374,7 @@ function ChatRunChangeSummary({
   summaries,
   recordedEdits,
 }: {
+  onContinue?: () => void;
   onReviewWithAgent?: () => void;
   decisions?: Map<string, FileReviewRecord>;
   files: Array<{
@@ -26408,7 +26392,9 @@ function ChatRunChangeSummary({
   recordedEdits: Array<{ id: string; label: string; undo: () => Promise<void> }>;
 
 }) {
+  const [filesExpanded, setFilesExpanded] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const filesId = useId();
   const [undoing, setUndoing] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuId = useId();
@@ -26424,6 +26410,7 @@ function ChatRunChangeSummary({
   const totals = totalFileChangeCounts(files);
   const fileLabel = files.length === 1 ? "file" : "files";
   const menuItems: ComposerPopoverItem[] = [
+    ...(onContinue ? [{ action: "continue-chat", icon: ArrowRight, label: "Continue this chat" }] : []),
     ...recordedEdits.map((edit) => ({
       action: edit.id,
       icon: RotateCcw,
@@ -26454,19 +26441,20 @@ function ChatRunChangeSummary({
       className="gyro-chat-run-change-summary is-complete"
     >
       <header>
-        <span className="gyro-chat-run-change-icon" aria-hidden="true">
-          <FileDiff size={18} />
-        </span>
-        <div>
+        <button
+          aria-controls={filesId}
+          aria-expanded={filesExpanded}
+          className="gyro-change-summary-toggle"
+          onClick={() => setFilesExpanded((expanded) => !expanded)}
+          type="button"
+        >
+          <ChevronRight aria-hidden="true" size={14} />
           <strong>
             Edited {files.length} {fileLabel}
           </strong>
-          {/* One file already shows its counts on its row. */}
-          {(files.length > 1 && totals) || keptCount > 0 ? (
+          {totals || keptCount > 0 ? (
             <small>
-              {files.length > 1 ? (
-                <FileChangeCountBadges counts={totals} showUnknown={false} />
-              ) : null}
+              <FileChangeCountBadges counts={totals} showUnknown={false} />
               {keptCount > 0 ? (
                 <em className="is-kept">
                   {keptCount} of {files.length} kept
@@ -26474,7 +26462,7 @@ function ChatRunChangeSummary({
               ) : null}
             </small>
           ) : null}
-        </div>
+        </button>
         <span className="gyro-change-summary-actions">
           {onReview ? (
             <button onClick={() => onReview()} type="button">
@@ -26506,6 +26494,7 @@ function ChatRunChangeSummary({
                   onAction={(action) => {
                     setIsMenuOpen(false);
                     triggerRef.current?.focus();
+                    if (action === "continue-chat") onContinue?.();
                     if (action === "second-opinion") onReviewWithAgent?.();
                     const edit = recordedEdits.find((item) => item.id === action);
                     if (edit && !undoing) {
@@ -26519,7 +26508,7 @@ function ChatRunChangeSummary({
           ) : null}
         </span>
       </header>
-      <div className="gyro-change-summary-details">
+      <div className="gyro-change-summary-details" hidden={!filesExpanded} id={filesId}>
         <div className="gyro-change-summary-files">
           {visibleFiles.map((file) => {
             const summary = summaries?.get(file.path);
@@ -26848,6 +26837,7 @@ type AssistantResponseTableAlign = "left" | "center" | "right" | null;
 
 type AssistantResponseBlock =
   | { kind: "code"; content: string; language?: string }
+  | { kind: "quote"; lines: string[] }
   | { kind: "commands"; items: string[] }
   | AssistantResponseHeading
   | { kind: "list"; items: string[] }
@@ -27314,6 +27304,13 @@ function AssistantResponseBlockView({
       </Heading>
     );
   }
+  if (block.kind === "quote") {
+    return <blockquote className="gyro-response-quote">
+      {block.lines.join("\n").split(/\n\s*\n/).filter(Boolean).map((paragraph, index) =>
+        <p key={index}>{inline(paragraph.replaceAll("\n", " "))}</p>,
+      )}
+    </blockquote>;
+  }
   if (block.kind === "list") {
     // A bullet holding only an image would be empty once the image moves below.
     const items = imageHint?.imagesBelow
@@ -27362,6 +27359,7 @@ function AssistantResponseBlockView({
   }
   if (block.kind === "table") {
     return (
+      <div className="gyro-response-table-card">
       <div
         className="gyro-response-table-wrap"
         tabIndex={0}
@@ -27398,23 +27396,21 @@ function AssistantResponseBlockView({
           </tbody>
         </table>
       </div>
+      <MessageCopyButton
+        className="gyro-response-table-copy"
+        label="Copy table"
+        message={[block.header, ...block.rows].map((row) => row.join("\t")).join("\n")}
+      />
+      </div>
     );
   }
   if (block.kind === "code") {
     return (
-      <div className="gyro-response-code">
-        <div className="gyro-response-code-heading">
-          <span>{block.language || "Code"}</span>
-          <MessageCopyButton label="Copy code" message={block.content} />
-        </div>
-        <pre
-          className="gyro-response-code-block"
-          tabIndex={0}
-          aria-label={block.language ? `${block.language} code` : "Code block"}
-        >
-          <code>{block.content}</code>
-        </pre>
-      </div>
+      <ChatCodeBlock
+        code={block.content}
+        language={block.language}
+        copyAction={<MessageCopyButton label="Copy code" message={block.content} />}
+      />
     );
   }
   if (imageHint?.imagesBelow && isOnlyReplyImages(block.content)) return null;
@@ -27428,6 +27424,8 @@ function assistantResponseBlockTexts(blocks: AssistantResponseBlock[]) {
       case "paragraph":
       case "heading":
         return [block.content];
+      case "quote":
+        return block.lines;
       case "list":
       case "ordered-list":
         return block.items;
@@ -27634,6 +27632,18 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
     }
     if (isInCodeBlock) {
       codeLines.push(line);
+      continue;
+    }
+    if (/^>(?:\s|$)/.test(trimmed)) {
+      flushOpenBlocks();
+      const lines = [trimmed.replace(/^>\s?/, "")];
+      while (lineIndex + 1 < contentLines.length) {
+        const next = contentLines[lineIndex + 1]!.trim();
+        if (!/^>(?:\s|$)/.test(next)) break;
+        lines.push(next.replace(/^>\s?/, ""));
+        lineIndex += 1;
+      }
+      blocks.push({ kind: "quote", lines });
       continue;
     }
     if (trimmed === "") {
@@ -27857,11 +27867,7 @@ function replyLinkNode(
   );
 }
 
-/**
- * The host mark drawn inline before a reply link's label. Filled with
- * `currentColor`, so it follows the link's blue and brightens on hover without
- * a second colour rule.
- */
+/** The host mark uses its monochrome ink alongside the reply link. */
 function ReplyLinkGlyph({ mark }: { mark: ReplyLinkMark }) {
   if (mark !== "github") return null;
   return (
@@ -28116,14 +28122,10 @@ function isHiddenTranscriptEvent(event: SessionEvent) {
     return true;
   }
   if (
-    payloadKind === "mutation-approval" &&
-    event.kind !== "approval-requested"
-  ) {
-    return true;
-  }
-  if (
-    payloadKind === "provider-tool-approval" &&
-    event.kind !== "approval-requested"
+    event.kind !== "approval-requested" &&
+    (payloadKind === "mutation-approval" ||
+      payloadKind === "provider-tool-approval" ||
+      payloadKind === "capability-approval")
   ) {
     return true;
   }
@@ -28201,6 +28203,7 @@ function providerApprovalFromEvent(
       command: stringFromEventPayload(payload, "command"),
       cwd: stringFromEventPayload(payload, "cwd"),
       allowProject: Array.isArray(payload?.choices) ? payload.choices.includes("allow-project") : undefined,
+      allowForChat: scopeKind === "origin" && payload?.capabilityClass === "browser-navigate",
       scope: payload?.command ? undefined : [scopeKind, scopeValue].filter(Boolean).join(" · "),
       reason:
         stringFromEventPayload(payload, "reason") ??

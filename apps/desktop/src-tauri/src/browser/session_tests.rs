@@ -1,6 +1,305 @@
 use super::*;
 
 #[test]
+fn web_search_rows_keep_eight_http_links_and_drop_the_search_engine() {
+    let observed = serde_json::json!({
+        "ok": true,
+        "results": [
+            {"title": "Brave Search", "url": "https://search.brave.com/search?q=gyro"},
+            {"title": "Docs", "url": "https://example.com/docs#section"},
+            {"title": "Docs", "url": "https://example.com/docs"},
+            {"title": "x", "url": "https://example.com/short"},
+            {"title": "Script", "url": "javascript:alert(1)"},
+            {"title": "Notes", "url": "https://notes.example/post"},
+            {"title": "", "url": "https://empty.example/"},
+            {"title": "Third", "url": "http://third.example/a"},
+            {"title": "Fourth", "url": "https://fourth.example/a"},
+            {"title": "Fifth", "url": "https://fifth.example/a"},
+            {"title": "Sixth", "url": "https://sixth.example/a"},
+            {"title": "Seventh", "url": "https://seventh.example/a"},
+            {"title": "Eighth", "url": "https://eighth.example/a"},
+            {"title": "Ninth", "url": "https://ninth.example/a"}
+        ]
+    });
+    let rows = accepted_web_search_rows(&observed);
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[0]["title"], "Docs");
+    assert_eq!(rows[0]["url"], "https://example.com/docs");
+    assert!(rows
+        .iter()
+        .all(|row| !row["url"].as_str().unwrap().contains("brave.com")));
+    assert!(rows
+        .iter()
+        .all(|row| row["title"].as_str().unwrap().chars().count() >= 2));
+    assert_eq!(rows[7]["url"], "https://eighth.example/a");
+}
+
+#[test]
+fn web_search_rows_keep_a_result_redirect_and_drop_brave_navigation() {
+    let observed = serde_json::json!({
+        "results": [
+            {"title": "Hiking boots", "url": "https://search.brave.com/go/v1#cipher"},
+            {"title": "Settings", "url": "https://search.brave.com/settings"},
+            {"title": "Docs", "url": "https://example.com/docs"}
+        ]
+    });
+    let rows = accepted_web_search_rows(&observed);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["url"], "https://search.brave.com/go/v1#cipher");
+    assert_eq!(rows[1]["url"], "https://example.com/docs");
+}
+
+fn search_results_method() -> String {
+    let script = agent_initialization_script("nonce");
+    let start = script
+        .find("searchResults()")
+        .expect("searchResults is part of the page agent");
+    let body_start = script[start..]
+        .find('{')
+        .map(|offset| start + offset)
+        .expect("searchResults body");
+    let mut depth = 0;
+    for (offset, byte) in script.as_bytes().iter().enumerate().skip(body_start) {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return script[start..=offset].to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("searchResults body did not close");
+}
+
+/// Runs the page agent against a fake results list. Cargo cannot execute the
+/// WebKit script, so this drives the same function with Node.
+fn run_search_results_simulation() -> serde_json::Value {
+    use std::io::Write;
+    let method = search_results_method();
+    let script = format!(
+        "{}\n{}\n{}",
+        r#"
+const api = {
+"#,
+        method,
+        r#"
+};
+function hasClass(node, name) {
+  return ((node.attrs && node.attrs.class) || "").split(/\s+/).includes(name);
+}
+function decorate(node) {
+  node.querySelectorAll = (sel) => {
+    const out = [];
+    const visit = (parent) => {
+      for (const child of parent.children || []) {
+        if (sel === "a[href]" && child.tag === "a" && child.attrs && child.attrs.href) out.push(child);
+        if (sel === ".ad-info-label" && hasClass(child, "ad-info-label")) out.push(child);
+        visit(child);
+      }
+    };
+    visit(node);
+    return out;
+  };
+  node.querySelector = (sel) => node.querySelectorAll(sel)[0] || null;
+  node.closest = (sel) => {
+    let current = node;
+    while (current) {
+      if (sel === "a[href]" && current.tag === "a" && current.attrs && current.attrs.href) return current;
+      if (sel === ".result-content" && hasClass(current, "result-content")) return current;
+      current = current.parent || null;
+    }
+    return null;
+  };
+  node.getAttribute = (name) =>
+    node.attrs && Object.prototype.hasOwnProperty.call(node.attrs, name) ? node.attrs[name] : null;
+  for (const child of node.children || []) {
+    child.parent = node;
+    decorate(child);
+  }
+  return node;
+}
+function el(tag, attrs, children, text) {
+  return decorate({
+    tag,
+    attrs: attrs || {},
+    children: children || [],
+    innerText: text || "",
+    href: (attrs && attrs.href) || "",
+  });
+}
+function a(href, text, children) {
+  return el("a", { href }, children || [], text);
+}
+function titleLink(href, title) {
+  return a(href, "", [el("div", { class: "search-snippet-title" }, [], title)]);
+}
+function organic(href, title, extra) {
+  return el("div", { class: "result-content" }, [
+    a("https://imgs.search.brave.com/fav.ico", ""),
+    titleLink(href, title),
+    ...(extra || []),
+  ], "");
+}
+function block(children) {
+  return el("div", { "data-type": "web" }, children, "");
+}
+const document = {
+  body: null,
+  querySelectorAll(sel) {
+    if (!this.body) return [];
+    if (sel === '#search-page .result-content .search-snippet-title') {
+      const out = [];
+      const visit = (node) => {
+        if (hasClass(node, "search-snippet-title")) {
+          let inContent = false;
+          let inPage = false;
+          let parent = node.parent || null;
+          while (parent) {
+            if (hasClass(parent, "result-content")) inContent = true;
+            if (parent.attrs && parent.attrs.id === "search-page") inPage = true;
+            parent = parent.parent || null;
+          }
+          if (inContent && inPage) out.push(node);
+        }
+        for (const child of node.children || []) visit(child);
+      };
+      visit(this.body);
+      return out;
+    }
+    if (sel !== '#results [data-type="web"]') return [];
+    const out = [];
+    const collect = (node) => {
+      for (const item of node.children || []) {
+        if (item.attrs && item.attrs["data-type"] === "web") out.push(item);
+        collect(item);
+      }
+    };
+    const visit = (node) => {
+      if (node.attrs && node.attrs.id === "results") collect(node);
+      for (const child of node.children || []) visit(child);
+    };
+    visit(this.body);
+    return out;
+  },
+};
+function run(body) {
+  document.body = body;
+  return api.searchResults();
+}
+const longTitle = "R".repeat(181);
+const many = [];
+for (let i = 0; i < 9; i += 1) {
+  many.push(block([a("https://example.com/r" + i, "Result " + i)]));
+}
+const out = {
+  iconThenTitle: run(el("div", { id: "results" }, [
+    block([
+      a("https://imgs.search.brave.com/fav.ico", ""),
+      a("https://search.brave.com/go/v1#real", "Real result"),
+    ]),
+  ], "")),
+  controlThenArticle: run(el("div", { id: "results" }, [
+    block([
+      a("javascript:void(0)", "Ignore"),
+      a("https://search.brave.com/settings", "Settings"),
+      a("https://example.com/docs#section", "Docs"),
+    ]),
+  ], "")),
+  titleNotSitelink: run(el("div", { id: "results" }, [
+    block([
+      a("https://example.com/docs", "Docs"),
+      a("https://example.com/docs/guide", "Guide"),
+    ]),
+  ], "")),
+  longTitle: run(el("div", { id: "results" }, [
+    block([a("https://example.com/long", longTitle)]),
+  ], "")),
+  capped: run(el("div", { id: "results" }, many, "")),
+  duplicateSkipsSitelink: run(el("div", { id: "results" }, [
+    block([a("https://example.com/docs", "Docs")]),
+    block([
+      a("https://example.com/docs", "Docs again"),
+      a("https://example.com/docs/guide", "Guide"),
+    ]),
+  ], "")),
+  currentPage: run(el("main", { id: "search-page" }, [
+    organic("https://search.brave.com/go/v1#real", "Real result", [
+      a("https://example.com/docs/guide", "Guide"),
+    ]),
+    el("div", { class: "result-content" }, [
+      titleLink("https://ads.example/buy", "Buy now"),
+      el("button", { class: "ad-info-label" }, [], "Sponsored"),
+    ], ""),
+    organic("https://example.com/docs#section", "Docs"),
+  ], "")),
+};
+console.log(JSON.stringify(out));
+"#
+    );
+    let mut child = std::process::Command::new("node")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node runs the searchResults simulation");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "searchResults simulation failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+#[test]
+fn search_results_keep_the_title_when_an_earlier_anchor_is_not_a_result() {
+    let cases = run_search_results_simulation();
+    let icon = &cases["iconThenTitle"]["results"];
+    assert_eq!(icon.as_array().unwrap().len(), 1, "{icon}");
+    assert_eq!(icon[0]["title"], "Real result");
+    assert_eq!(icon[0]["url"], "https://search.brave.com/go/v1#real");
+
+    let article = &cases["controlThenArticle"]["results"];
+    assert_eq!(article.as_array().unwrap().len(), 1, "{article}");
+    assert_eq!(article[0]["title"], "Docs");
+    assert_eq!(article[0]["url"], "https://example.com/docs");
+
+    let title = &cases["titleNotSitelink"]["results"];
+    assert_eq!(title.as_array().unwrap().len(), 1, "{title}");
+    assert_eq!(title[0]["url"], "https://example.com/docs");
+
+    let long = &cases["longTitle"]["results"];
+    assert_eq!(long.as_array().unwrap().len(), 1, "{long}");
+    assert_eq!(long[0]["title"].as_str().unwrap().chars().count(), 180);
+
+    let capped = cases["capped"]["results"].as_array().unwrap();
+    assert_eq!(capped.len(), 8);
+    assert_eq!(capped[7]["url"], "https://example.com/r7");
+
+    let duplicate = &cases["duplicateSkipsSitelink"]["results"];
+    assert_eq!(duplicate.as_array().unwrap().len(), 1, "{duplicate}");
+    assert_eq!(duplicate[0]["url"], "https://example.com/docs");
+
+    let current = cases["currentPage"]["results"].as_array().unwrap();
+    assert_eq!(current.len(), 2, "{current:?}");
+    assert_eq!(current[0]["title"], "Real result");
+    assert_eq!(current[0]["url"], "https://search.brave.com/go/v1#real");
+    assert_eq!(current[1]["title"], "Docs");
+    assert_eq!(current[1]["url"], "https://example.com/docs");
+}
+
+#[test]
 fn observation_waits_for_headers_agent_and_dom_but_not_images() {
     for method in ["status", "readPage", "find"] {
         let manager = SessionBrowserManager::default();
@@ -124,7 +423,7 @@ fn whole_page_observation_follows_navigation_without_replaying_actions() {
             .observe_document(
                 "chat",
                 "readPage",
-                Value::Null,
+                serde_json::json!({"maxDepth":4,"ref":null,"maxChars":null}),
                 |lease, snapshot, action, _| {
                     if action == redirect_during && !redirected {
                         redirected = true;
@@ -143,6 +442,43 @@ fn whole_page_observation_follows_navigation_without_replaying_actions() {
             .unwrap();
         assert!(redirected);
         assert_eq!(result["url"], "https://next.example/");
+    }
+}
+
+#[test]
+fn find_waits_for_a_match_or_reports_an_empty_deadline() {
+    for becomes_visible in [true, false] {
+        let manager = SessionBrowserManager::default();
+        manager
+            .inner
+            .lock()
+            .unwrap()
+            .insert("chat".into(), browser_slot("chat", false));
+        let mut finds = 0;
+        let mut probes = 0;
+        let result = manager
+            .observe_document(
+                "chat",
+                "find",
+                serde_json::json!({"query":"Saved","waitMs":200}),
+                |_, _, action, _| {
+                    if action == "status" {
+                        probes += 1;
+                        return Ok(serde_json::json!({"readyState":"interactive"}));
+                    }
+                    finds += 1;
+                    Ok(if becomes_visible && finds > 1 {
+                        serde_json::json!({"results":[{"ref":"fresh","name":"Saved"}]})
+                    } else {
+                        serde_json::json!({"results":[]})
+                    })
+                },
+            )
+            .unwrap();
+        assert_eq!(probes, 1);
+        assert!(finds > 1);
+        assert_eq!(result["timedOut"], !becomes_visible);
+        assert_eq!(result["results"][0]["ref"] == "fresh", becomes_visible);
     }
 }
 
@@ -962,7 +1298,6 @@ fn browser_slot(session_id: &str, background_only: bool) -> SessionBrowserSlot {
         )
         .unwrap()
         .state,
-        approved_origins: HashSet::new(),
         pointer_reference: None,
         console: VecDeque::new(),
         network: VecDeque::new(),
@@ -1069,6 +1404,43 @@ fn agent_browser_cannot_be_revealed_but_parent_browser_can() {
 }
 
 #[test]
+fn site_permissions_work_without_a_browser_and_revocation_is_project_scoped() {
+    let manager = SessionBrowserManager::default();
+    let site = "https://search.brave.com";
+    for (chat, project) in [
+        ("first", "project-a"),
+        ("second", "project-a"),
+        ("other", "project-b"),
+    ] {
+        manager.approve_origin(chat, project, site).unwrap();
+        assert!(manager.is_origin_approved(chat, project, site).unwrap());
+    }
+    assert!(!manager
+        .is_origin_approved("first", "project-b", site)
+        .unwrap());
+    manager
+        .approve_origin("first", "project-a", "https://example.com")
+        .unwrap();
+
+    manager
+        .forget_project_origins("project-a", &[site])
+        .unwrap();
+
+    assert!(!manager
+        .is_origin_approved("first", "project-a", site)
+        .unwrap());
+    assert!(!manager
+        .is_origin_approved("second", "project-a", site)
+        .unwrap());
+    assert!(manager
+        .is_origin_approved("other", "project-b", site)
+        .unwrap());
+    assert!(manager
+        .is_origin_approved("first", "project-a", "https://example.com")
+        .unwrap());
+}
+
+#[test]
 fn agent_browsers_keep_resources_page_state_and_grants_independent() {
     let manager = SessionBrowserManager::default();
     for (id, private) in [("parent", false), ("agent-a", true), ("agent-b", true)] {
@@ -1083,7 +1455,7 @@ fn agent_browsers_keep_resources_page_state_and_grants_independent() {
         .unwrap();
     manager.set_title("agent-a", "Research").unwrap();
     manager
-        .approve_origin("agent-a", "https://example.com")
+        .approve_origin("agent-a", "shared-workspace", "https://example.com")
         .unwrap();
     manager
         .push_console(
@@ -1115,7 +1487,7 @@ fn agent_browsers_keep_resources_page_state_and_grants_independent() {
         assert_eq!(other.url, "https://example.com/");
         assert!(other.title.is_empty());
         assert!(!manager
-            .is_origin_approved(id, "https://example.com")
+            .is_origin_approved(id, "shared-workspace", "https://example.com")
             .unwrap());
         assert!(manager.console_entries(id, 10).unwrap().is_empty());
         assert!(manager.pointer_reference(id, "capture-a").is_err());
@@ -1295,4 +1667,24 @@ fn check_reads_require_unchanged_values_without_disabling_browser_redaction() {
     // Ordinary browser tooling retains its existing privacy filtering.
     let ordinary = sanitize_agent_result("readPage", serde_json::json!({"tree":token})).unwrap();
     assert_eq!(ordinary["tree"], "[REDACTED]");
+}
+
+#[test]
+fn page_privacy_filter_preserves_whitespace_and_unicode_boundaries() {
+    let token = "sk-abcdefghijklmnopqrstuvwxyz123456";
+    let prefix = " \n";
+    let value = serde_json::json!({
+        "tree": {
+            "children": [
+                {"type":"text", "text":format!("  {token}\t")},
+                {"type":"text", "text":format!("{prefix}{}suffix", "🦀".repeat(MAX_ENTRY_CHARS))}
+            ]
+        }
+    });
+    let observed = sanitize_agent_result("readPage", value).unwrap();
+    assert_eq!(observed["tree"]["children"][0]["text"], "  [REDACTED]\t");
+    assert_eq!(
+        observed["tree"]["children"][1]["text"],
+        format!("{prefix}{}", "🦀".repeat(MAX_ENTRY_CHARS - 2))
+    );
 }

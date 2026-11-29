@@ -32,6 +32,8 @@ use std::{
 use uuid::Uuid;
 
 struct CliRunnerHost {
+    run_model: Option<String>,
+    run_provider: String,
     paths: GyroPaths,
     session: Session,
     profile: CommandProfile,
@@ -593,12 +595,8 @@ impl RunnerHost for CliRunnerHost {
                 claude.interrupt();
             }
             claude.tokens()
-        } else if request.provider_id == "antigravity" {
-            gyro_core::provider_runtime::runners::antigravity::antigravity_accounted_usage(
-                &outcome.stdout,
-                self.resumed,
-            )
         } else {
+            // Antigravity usage comes from the ACP runner, not print-mode frames.
             None
         };
         if let Some(tokens) = tokens {
@@ -756,7 +754,7 @@ pub(super) fn execute(
         _ => ChatMode::Normal,
     };
     let mut request: ProviderChatRequest = serde_json::from_value(
-        json!({"sessionId":session.id,"turnId":turn,"providerId":provider,"providerLabel":profile.display_name,"modelId":model,"modelLabel":model,"message":prompt,"workspacePath":session.workspace_path,"mode":chat_mode,"requireCommandApproval":config.require_command_approval&&!(approved&&provider=="antigravity"),"requireFileEditApproval":config.require_file_edit_approval&&!(approved&&provider=="antigravity"),"fullAccess":config.full_access,"suggestTitle":false}),
+        json!({"sessionId":session.id,"turnId":turn,"providerId":provider,"providerLabel":profile.display_name,"modelId":model,"modelLabel":model,"message":prompt,"workspacePath":session.workspace_path,"mode":chat_mode,"requireCommandApproval":config.require_command_approval,"requireFileEditApproval":config.require_file_edit_approval,"fullAccess":config.full_access,"suggestTitle":false}),
     )?;
     request.project_memory = Some(gyro_core::project_memory::prepare_memory_context(
         store,
@@ -769,6 +767,8 @@ pub(super) fn execute(
     )?);
     let had_history = !super::cli_ollama_history(store, session.id)?.is_empty();
     let host = CliRunnerHost {
+        run_model: request.model_id.clone(),
+        run_provider: request.provider_id.clone(),
         paths: store.paths().clone(),
         session: session.clone(),
         profile: profile.clone(),

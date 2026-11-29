@@ -358,7 +358,7 @@ const loadPaneDiff = callback("loadInlineChangeDiff", {
     return { files: [] };
   },
   isTauriRuntime: () => true,
-  invoke: async (_command, args) => { diffRequests.push(args.request); return { stdout: "diff" }; },
+  invoke: async (_command, args) => { diffRequests.push(args.request); return { status: "done", stdout: "diff", stderr: "" }; },
 });
 assert.equal(await loadPaneDiff("src/shared-name.ts", foreign.workspacePath), "diff");
 assert.equal(diffRequests[0].workspacePath, foreign.workspacePath, "background diff reads its own folder");

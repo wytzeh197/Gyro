@@ -42,37 +42,11 @@ function stringFromRecord(
   return typeof candidate === "string" ? candidate : undefined;
 }
 
-function latestTurnEvents(events: SessionEvent[]) {
-  let latestUserIndex = -1;
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    if (events[index]?.kind === "user-message") {
-      latestUserIndex = index;
-      break;
-    }
-  }
-  return latestUserIndex >= 0 ? events.slice(latestUserIndex) : events;
-}
-
-function chatJobStatus(events: SessionEvent[]): MenuBarJob["status"] {
-  const turnEvents = latestTurnEvents(events);
-  const lastEvent = turnEvents.at(-1);
-  const payload = recordFromUnknown(lastEvent?.payload);
-  const payloadStatus = stringFromRecord(payload, "status");
-  if (
-    pendingSessionApprovals(events).length > 0 ||
-    payloadStatus === "waiting" ||
-    payloadStatus === "blocked"
-  ) {
-    return "waiting";
-  }
-  return "running";
-}
-
 /** The pending provider approval the latest turn is blocked on, if any.
     Capability approvals are left out: they need the turn context the chat
     view resolves them with, so the popover only offers to open those. */
-function pendingApproval(events: SessionEvent[]): MenuBarApproval | undefined {
-  const lastEvent = pendingSessionApprovals(events).find(
+function pendingApproval(approvals: SessionEvent[]): MenuBarApproval | undefined {
+  const lastEvent = approvals.find(
     (event) =>
       stringFromRecord(recordFromUnknown(event.payload), "kind") ===
       "provider-tool-approval",
@@ -95,17 +69,24 @@ function pendingApproval(events: SessionEvent[]): MenuBarApproval | undefined {
 }
 
 function chatJobDetail(events: SessionEvent[], session: Session) {
-  const lastEvent = latestTurnEvents(events).at(-1);
-  if (lastEvent?.message.trim()) return lastEvent.message.trim();
+  const lastEvent = events.at(-1);
+  const message = lastEvent?.message.trim();
+  if (message) {
+    // The menu row is a preview. Sending an entire growing reply to the native
+    // tray and popover on every token also wakes both after the row looks identical.
+    if (lastEvent?.kind === "assistant-message" && message.length > 240) {
+      const preview = message.slice(0, 240).replace(/[\uD800-\uDBFF]$/, "");
+      return `${preview.trimEnd()}…`;
+    }
+    return message;
+  }
   return session.providerLabel
     ? `${session.providerLabel} is working`
     : "Gyro is working";
 }
 
 function chatJobStart(events: SessionEvent[], session: Session) {
-  const latestUserEvent = [...events]
-    .reverse()
-    .find((event) => event.kind === "user-message");
+  const latestUserEvent = events.findLast((event) => event.kind === "user-message");
   return latestUserEvent?.createdAt ?? session.updatedAt ?? session.createdAt;
 }
 
@@ -139,9 +120,10 @@ export function deriveMenuBarJobs({
     const approvals = pendingSessionApprovals(events);
     if (!isSending && !question && !approvals.length) continue;
     if (question || approvals.length) waitingForReplies.add(sessionId);
-    const status =
-      question || approvals.length ? "waiting" : chatJobStatus(events);
-    const approval = status === "waiting" ? pendingApproval(events) : undefined;
+    const lastStatus = recordFromUnknown(events.at(-1)?.payload)?.status;
+    const status = question || approvals.length || lastStatus === "waiting" || lastStatus === "blocked"
+      ? "waiting" : "running";
+    const approval = approvals.length ? pendingApproval(approvals) : undefined;
     jobs.push({
       id: `chat:${sessionId}`,
       kind: "chat",
@@ -227,53 +209,55 @@ export function deriveMenuBarJobs({
   );
 }
 
+// Streaming replaces the live row while completed history keeps its event
+// objects. Parse each terminal timestamp once, and release it with the history.
+const finishedTimes = new WeakMap<SessionEvent, number>();
+
 function providerOutcome(
   sessions: Session[],
   sessionEventsById: Record<string, SessionEvent[]>,
 ): MenuBarOutcome | undefined {
   const sessionById = new Map(sessions.map((session) => [session.id, session]));
   let latest: MenuBarOutcome | undefined;
+  let latestTime = -Infinity;
   for (const [sessionId, events] of Object.entries(sessionEventsById)) {
     const session = sessionById.get(sessionId);
-    // Child runs are represented by their parent. A reply asking a question
-    // is waiting for input rather than a completion notification.
-    if (session?.parentSessionId || pendingSessionQuestions(events)) continue;
+    if (session?.parentSessionId) continue;
+    let candidate: SessionEvent | undefined;
+    let candidateTime = latestTime;
     for (const event of events) {
       if (event.kind !== "system-event") continue;
       const payload = recordFromUnknown(event.payload);
-      if (stringFromRecord(payload, "kind") !== "provider-status") continue;
-      const status = stringFromRecord(payload, "status");
-      if (!status || !["done", "failed", "cancelled"].includes(status)) {
-        continue;
+      if (payload?.kind !== "provider-status") continue;
+      const status = payload.status;
+      if (status !== "done" && status !== "failed" && status !== "cancelled") continue;
+      let time = finishedTimes.get(event);
+      if (time === undefined) {
+        time = Date.parse(stringFromRecord(payload, "completedAt") ?? event.createdAt);
+        finishedTimes.set(event, time);
       }
-      const finishedAt =
-        stringFromRecord(payload, "completedAt") ?? event.createdAt;
-      const outcome: MenuBarOutcome = {
-        id: `chat:${sessionId}:${event.turnId || event.id}`,
-        kind: "chat",
-        targetId: sessionId,
-        title: session?.title || "Gyro chat",
-        detail: event.message,
-        status:
-          status === "done"
-            ? "succeeded"
-            : status === "cancelled"
-              ? "stopped"
-              : "failed",
-        finishedAt,
-        providerId: session?.providerId,
-        providerLabel: session?.providerLabel,
-        modelId: session?.modelId,
-        modelLabel: session?.modelLabel,
-      };
-      if (
-        !latest ||
-        new Date(outcome.finishedAt).getTime() >
-          new Date(latest.finishedAt).getTime()
-      ) {
-        latest = outcome;
+      if ((!candidate && !latest) || time > candidateTime) {
+        candidate = event;
+        candidateTime = time;
       }
     }
+    // A completed reply asking a question is waiting for a response.
+    if (!candidate || pendingSessionQuestions(events)) continue;
+    const payload = recordFromUnknown(candidate.payload);
+    latestTime = candidateTime;
+    latest = {
+      id: `chat:${sessionId}:${candidate.turnId || candidate.id}`,
+      kind: "chat",
+      targetId: sessionId,
+      title: session?.title || "Gyro chat",
+      detail: candidate.message,
+      status: payload?.status === "done" ? "succeeded" : payload?.status === "cancelled" ? "stopped" : "failed",
+      finishedAt: stringFromRecord(payload, "completedAt") ?? candidate.createdAt,
+      providerId: session?.providerId,
+      providerLabel: session?.providerLabel,
+      modelId: session?.modelId,
+      modelLabel: session?.modelLabel,
+    };
   }
   return latest;
 }

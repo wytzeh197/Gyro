@@ -28,6 +28,15 @@ pub enum Operation {
     PairStatus,
     Hello,
     Projects,
+    WorkspaceCatalog,
+    FocusedSession,
+    ProjectTool {
+        session_id: String,
+        tool: ProjectTool,
+        action: String,
+        root_id: Option<String>,
+        payload: Option<Value>,
+    },
     RequestStatus {
         request_id: Uuid,
     },
@@ -43,6 +52,9 @@ pub enum Operation {
     RenameSession {
         session_id: String,
         title: String,
+    },
+    DeleteSession {
+        session_id: String,
     },
     SetModel {
         session_id: String,
@@ -202,6 +214,7 @@ pub enum GitAction {
 pub enum TerminalAction {
     List,
     Create,
+    CreateShared,
     Read,
     Input,
     Resize,
@@ -217,13 +230,56 @@ pub struct AttachmentRef {
     pub content_hash: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectTool {
+    Memory,
+    Reviews,
+    Artifacts,
+    Browser,
+    AppPreview,
+    Tasks,
+    Automations,
+    Agents,
+}
+impl ProjectTool {
+    pub fn read_only(&self, action: &str) -> bool {
+        match self {
+            Self::Memory => matches!(action, "list" | "receipts" | "candidates"),
+            Self::Reviews => matches!(
+                action,
+                "list"
+                    | "get"
+                    | "input"
+                    | "file"
+                    | "raw"
+                    | "preview"
+                    | "turn-progress"
+                    | "reviewers"
+                    | "fix-draft"
+            ),
+            Self::Browser => matches!(action, "status" | "capture"),
+            Self::AppPreview => matches!(
+                action,
+                "status" | "capture" | "targets" | "schemes" | "frame" | "crop"
+            ),
+            Self::Artifacts => matches!(action, "list" | "read"),
+            Self::Agents => action == "list",
+            Self::Tasks => matches!(action, "list" | "result" | "test-result"),
+            Self::Automations => action == "list",
+        }
+    }
+}
+
 impl Operation {
     /// Labels are a fixed allowlist, never derived from request payload text.
     pub fn audit_action(&self) -> Option<String> {
         let label = match self {
+            Self::ProjectTool { tool, .. } => return Some(format!("project:{tool:?}")),
             Self::Pair { .. } => "pair",
             Self::CreateSession { .. } => "createSession",
             Self::RenameSession { .. } => "renameSession",
+            Self::DeleteSession { .. } => "deleteSession",
             Self::SetModel { .. } => "setModel",
             Self::UploadAttachment { complete: true, .. } => "uploadAttachment",
             Self::AttachWorkspaceFile { .. } => "attachWorkspaceFile",
@@ -250,7 +306,9 @@ impl Operation {
 
     pub fn session_id(&self) -> Option<&str> {
         match self {
-            Self::RenameSession { session_id, .. }
+            Self::ProjectTool { session_id, .. }
+            | Self::RenameSession { session_id, .. }
+            | Self::DeleteSession { session_id }
             | Self::SetModel { session_id, .. }
             | Self::UploadAttachment { session_id, .. }
             | Self::AttachWorkspaceFile { session_id, .. }
@@ -278,8 +336,10 @@ impl Operation {
     }
     pub fn mutates(&self) -> bool {
         match self {
+            Self::ProjectTool { tool, action, .. } => !tool.read_only(action),
             Self::CreateSession { .. }
             | Self::RenameSession { .. }
+            | Self::DeleteSession { .. }
             | Self::SetModel { .. }
             | Self::UploadAttachment { .. }
             | Self::AttachWorkspaceFile { .. }
@@ -369,5 +429,14 @@ mod snapshot_tests {
         .unwrap();
         assert_eq!(catchup.session_id(), Some("s"));
         assert!(!catchup.mutates());
+    }
+    #[test]
+    fn delete_session_is_a_scoped_audited_mutation() {
+        let raw = serde_json::json!({"op":"deleteSession","sessionId":"s1"});
+        let operation: Operation = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&operation).unwrap(), raw);
+        assert_eq!(operation.session_id(), Some("s1"));
+        assert!(operation.mutates());
+        assert_eq!(operation.audit_action().as_deref(), Some("deleteSession"));
     }
 }

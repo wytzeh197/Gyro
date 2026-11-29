@@ -11,14 +11,20 @@ use crate::{
         },
         provider_run::BoundProviderCapabilityContext,
     },
-    terminal::types::{TerminalPaneSnapshot, TerminalProcessManager},
+    terminal::types::{TerminalOutputCursor, TerminalPaneSnapshot, TerminalProcessManager},
     terminal_wait,
 };
 use gyro_core::{
-    timing, CapabilityId, CapabilityRequest, CapabilityResourceRef, WorkspaceContextSnapshot,
+    efficiency::compaction::serialized_json_bytes, timing, CapabilityId, CapabilityRequest,
+    CapabilityResourceRef, WorkspaceContextSnapshot,
 };
 use serde_json::{json, Value};
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::Manager;
 
 const RETAINED_OUTPUT_COUNT: usize = 16;
@@ -29,7 +35,7 @@ struct RetainedOutput {
     session_id: String,
     id: String,
     bytes: usize,
-    data: Value,
+    data: Arc<Value>,
 }
 
 #[derive(Default)]
@@ -38,11 +44,11 @@ pub(super) struct RetainedTaskOutputs {
 }
 
 impl RetainedTaskOutputs {
-    pub(super) fn remember(&self, workspace: &str, session_id: &str, data: Value) {
+    pub(super) fn remember(&self, workspace: &str, session_id: &str, data: Arc<Value>) {
         let Some(id) = data["id"].as_str().map(str::to_owned) else {
             return;
         };
-        let Ok(bytes) = serde_json::to_vec(&data).map(|encoded| encoded.len()) else {
+        let Ok(bytes) = serialized_json_bytes(data.as_ref()) else {
             return;
         };
         if bytes > RETAINED_OUTPUT_BYTES {
@@ -68,7 +74,12 @@ impl RetainedTaskOutputs {
         });
     }
 
-    pub(super) fn get(&self, workspace: &str, session_id: Option<&str>, id: &str) -> Option<Value> {
+    pub(super) fn get(
+        &self,
+        workspace: &str,
+        session_id: Option<&str>,
+        id: &str,
+    ) -> Option<Arc<Value>> {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -93,16 +104,14 @@ impl RetainedTaskOutputs {
     }
 }
 
-pub(super) fn live_output_result(
+pub(super) fn retained_output(
     app: &tauri::AppHandle,
     bound: &BoundProviderCapabilityContext,
     id: &str,
-    fallback: &Value,
-) -> Value {
+) -> Option<Arc<Value>> {
     app.state::<CapabilityIdeEvidenceManager>()
         .task_outputs
         .get(&bound.workspace_key, Some(&bound.session_id), id)
-        .unwrap_or_else(|| fallback.clone())
 }
 
 pub(super) fn read_workspace_output(
@@ -114,10 +123,39 @@ pub(super) fn read_workspace_output(
     let manager = app.state::<CapabilityIdeEvidenceManager>();
     let output = if arguments.get("outputId").is_some() {
         let id = capability_argument_string(arguments, "outputId")?;
-        manager
-            .task_outputs
-            .get(&bound.workspace_key, Some(&bound.session_id), id)
-            .ok_or_else(|| anyhow::anyhow!("Requested output is not retained for this chat"))?
+        let Some(output) =
+            manager
+                .task_outputs
+                .get(&bound.workspace_key, Some(&bound.session_id), id)
+        else {
+            capability_output_budget::offset(arguments, "stdoutOffset")?;
+            capability_output_budget::offset(arguments, "stderrOffset")?;
+            let store = crate::stores::open_store().map_err(anyhow::Error::msg)?;
+            let session_id = uuid::Uuid::parse_str(&bound.session_id)?;
+            let (receipt, observed_at) = store
+                .read_workspace_output_receipt(session_id, &bound.workspace_key, id)?
+                .ok_or_else(|| anyhow::anyhow!("Requested output is not retained for this chat"))?;
+            let mut data = json!({
+                "id": id,
+                "status": receipt.outcome["status"],
+                "exitCode": receipt.outcome["exitCode"],
+                "taskId": receipt.outcome["taskId"],
+                "capabilityId": receipt.outcome["capabilityId"],
+                "observedAt": observed_at,
+                "outputAvailable": false,
+                "historical": true,
+            });
+            if store.has_applied_workspace_edit_after(
+                session_id,
+                &bound.workspace_key,
+                observed_at,
+            )? {
+                data["workspaceEditedAfterRun"] = true.into();
+                data["nextStep"] = "This chat applied a Workspace edit after the saved result. Run the relevant check again if you need to verify current behavior.".into();
+            }
+            return Ok(("Read saved Workspace exit status".into(), data, None));
+        };
+        output
     } else {
         // Only the active output channel is needed, so borrow the snapshot
         // instead of copying every open buffer out of the cache.
@@ -132,9 +170,15 @@ pub(super) fn read_workspace_output(
         .ok_or_else(|| anyhow::anyhow!("Workspace has no active task or test output"))?
     };
     let data = if output["lines"].is_array() {
-        capability_output_budget::array_page(output, "lines", arguments, 20, 1000)?
+        capability_output_budget::array_page(
+            Arc::unwrap_or_clone(output),
+            "lines",
+            arguments,
+            20,
+            1000,
+        )?
     } else {
-        bound_command_result(output, arguments)?
+        retained_command_result(&output, arguments)?
     };
     Ok(("Read Workspace output".into(), data, None))
 }
@@ -207,7 +251,15 @@ pub(super) fn execute(
     let arguments = &request.arguments;
     workspace_result_byte_limit(arguments)?;
     capability_output_budget::offset(arguments, "outputOffset")?;
-    let known_revision = if arguments.get("outputOffset").is_some() {
+    let known_cursor: Option<TerminalOutputCursor> = match request.capability_id {
+        CapabilityId::TerminalRead | CapabilityId::TerminalWait => arguments
+            .get("knownOutputCursor")
+            .map(|cursor| serde_json::from_value(cursor.clone()))
+            .transpose()
+            .map_err(|_| anyhow::anyhow!("knownOutputCursor must be a pane.outputCursor from a previous terminal read or wait"))?,
+        _ => None,
+    };
+    let known_revision = if known_cursor.is_some() || arguments.get("outputOffset").is_some() {
         None
     } else {
         capability_output_budget::offset(arguments, "knownOutputRevision")?
@@ -248,7 +300,7 @@ pub(super) fn execute(
             pane.execution_policy != "unrestricted"
                 || (bound.policy.mode == gyro_core::CapabilityRunMode::Normal
                     && config.full_access),
-            "This terminal has Full access. Open a bounded terminal for this turn."
+            "This terminal has Full Access. Open a bounded terminal for this turn."
         );
         let input = terminal_input_bytes(arguments)?;
         let wait = terminal_wait::initial_timeout(arguments)?;
@@ -272,11 +324,33 @@ pub(super) fn execute(
     if known_revision == Some(snapshot.output_revision) {
         snapshot.output = None;
     }
+    let output_delta = known_cursor.as_ref().map(|cursor| {
+        retain_appended_output(&mut snapshot.output, &mut snapshot.output_cursor, cursor)
+    });
     let resource = CapabilityResourceRef {
         id: owned.resource_id,
         kind: "terminal".into(),
         label: snapshot.title.clone(),
     };
+    let mut data = json!({
+        "completed": snapshot.status != "running",
+        "exitCode": snapshot.exit_code,
+        "pane": snapshot,
+        "stoppedBy": if request.capability_id == CapabilityId::TerminalStop {
+            Some("model")
+        } else {
+            None
+        },
+        "owner": {
+            "kind": "model",
+            "sessionId": owned.session_id,
+            "turnId": owned.turn_id,
+            "callId": owned.call_id,
+        }
+    });
+    if let Some(delta) = output_delta {
+        data["outputDelta"] = json!(delta);
+    }
     Ok((
         if request.capability_id == CapabilityId::TerminalWait {
             if snapshot.status == "running" {
@@ -305,27 +379,45 @@ pub(super) fn execute(
         } else {
             "Stopped model terminal".into()
         },
-        bound_terminal_result(
-            serde_json::json!({
-                "completed": snapshot.status != "running",
-                "exitCode": snapshot.exit_code,
-                "pane": snapshot,
-                "stoppedBy": if request.capability_id == CapabilityId::TerminalStop {
-                    serde_json::Value::from("model")
-                } else {
-                    serde_json::Value::Null
-                },
-                "owner": {
-                    "kind": "model",
-                    "sessionId": owned.session_id,
-                    "turnId": owned.turn_id,
-                    "callId": owned.call_id,
-                }
-            }),
-            arguments,
-        )?,
+        bound_terminal_result(data, arguments)?,
         Some(resource),
     ))
+}
+
+/// Offsets refer to the retained UTF-8 stream before model-facing redaction.
+/// When a secret needs masking, keep the whole window for the usual redactor
+/// so trimming its prefix cannot expose a credential split at the cursor.
+fn retain_appended_output(
+    output: &mut Option<String>,
+    retained: &mut TerminalOutputCursor,
+    known: &TerminalOutputCursor,
+) -> bool {
+    let Some(text) = output.as_mut() else {
+        return false;
+    };
+    let Some(offset) = known
+        .end
+        .checked_sub(retained.start)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+    else {
+        return false;
+    };
+    if known.generation != retained.generation
+        || known.start > known.end
+        || retained.end.checked_sub(retained.start) != Some(text.len() as u64)
+        || !text.is_char_boundary(offset)
+    {
+        return false;
+    }
+    if offset != 0
+        && offset != text.len()
+        && matches!(gyro_core::security::redact_secrets_cow(text), Cow::Owned(_))
+    {
+        return false;
+    }
+    text.drain(..offset);
+    retained.start = known.end;
+    true
 }
 
 /// Control keys a model may send. Named keys keep escape sequences out of the
@@ -382,10 +474,14 @@ fn terminal_input_bytes(arguments: &serde_json::Value) -> anyhow::Result<String>
         }
     };
     if text.is_empty() && key.is_none() {
-        anyhow::bail!("pass text, key, or both");
+        anyhow::bail!(
+            "pass text, key, or both. Nothing was typed. End text with a newline to press Enter, or pass key such as ctrl-c."
+        );
     }
     if text.contains('\0') {
-        anyhow::bail!("terminal input cannot contain NUL");
+        anyhow::bail!(
+            "terminal input cannot contain NUL. Nothing was typed. Remove the NUL and retry."
+        );
     }
     if text.len() > MAX_TERMINAL_INPUT_BYTES {
         anyhow::bail!("terminal input is limited to {MAX_TERMINAL_INPUT_BYTES} bytes per call");
@@ -422,48 +518,88 @@ pub(super) fn bound_terminal_result(
 }
 
 pub(super) fn bound_command_result(
-    mut data: serde_json::Value,
+    output: &serde_json::Value,
     arguments: &serde_json::Value,
 ) -> anyhow::Result<serde_json::Value> {
+    let mut data = capability_output_budget::command_output_metadata(output);
+    let mut stdout = output["stdout"].as_str();
+    let stderr = output["stderr"].as_str();
     if efficiency::config().policies() && efficiency::config().structured_evidence {
         let _measure =
             timing::EfficiencyTimer::start(timing::EfficiencyComponent::StructuredEvidence);
         if let Some(evidence) = gyro_core::efficiency::evidence::parse(
-            data["stdout"].as_str().unwrap_or_default(),
-            data["stderr"].as_str().unwrap_or_default(),
+            stdout.unwrap_or_default(),
+            stderr.unwrap_or_default(),
             data["exitCode"].as_i64(),
         ) {
             let summary = serde_json::to_value(&evidence)?;
             // Preserve the existing byte contract and fall back to raw windows for large/partial summaries.
-            if serde_json::to_vec(&summary)?.len() < workspace_result_byte_limit(arguments)? / 2 {
+            if serialized_json_bytes(&summary)? < workspace_result_byte_limit(arguments)? / 2 {
                 data["evidenceSummary"] = summary;
                 if evidence.coverage == "complete"
                     && !data["sourceTruncated"].as_bool().unwrap_or(false)
                     && arguments.get("stdoutOffset").is_none()
                     && arguments.get("stderrOffset").is_none()
                 {
-                    let total_chars = data["stdout"].as_str().unwrap_or_default().chars().count();
+                    let total_chars = stdout.unwrap_or_default().chars().count();
+                    stdout = Some("");
                     data["stdout"] = json!("");
                     data["rawOutput"] = json!({"available":true,"outputId":data["id"],"stdoutChars":total_chars,"retrieve":"Use read_output with outputId and stdoutOffset: 0"});
                 }
             }
         }
     }
-    capability_output_budget::text_result(
+    page_command_text(data, stdout, stderr, arguments)
+}
+
+fn retained_command_result(output: &Value, arguments: &Value) -> anyhow::Result<Value> {
+    let stdout_requested = capability_output_budget::offset(arguments, "stdoutOffset")?.is_some();
+    let stderr_requested = capability_output_budget::offset(arguments, "stderrOffset")?.is_some();
+    if !stdout_requested && !stderr_requested {
+        return bound_command_result(output, arguments);
+    }
+
+    // Give the requested log pages the byte budget. Rebuilding the structured
+    // summary or replaying the other stream's tail can force more page reads.
+    let mut data = capability_output_budget::command_output_metadata(output);
+    let mut stdout = output["stdout"].as_str();
+    let mut stderr = output["stderr"].as_str();
+    if !stdout_requested && stdout.take().is_some_and(|text| !text.is_empty()) {
+        data["stdoutOmitted"] = true.into();
+    }
+    if !stderr_requested && stderr.take().is_some_and(|text| !text.is_empty()) {
+        data["stderrOmitted"] = true.into();
+    }
+    page_command_text(data, stdout, stderr, arguments)
+}
+
+fn page_command_text(
+    data: Value,
+    stdout: Option<&str>,
+    stderr: Option<&str>,
+    arguments: &Value,
+) -> anyhow::Result<Value> {
+    capability_output_budget::borrowed_text_result(
         data,
         &[
-            capability_output_budget::TextField {
-                pointer: "/stdout",
-                window: "stdoutWindow",
-                offset: "stdoutOffset",
-                tail: true,
-            },
-            capability_output_budget::TextField {
-                pointer: "/stderr",
-                window: "stderrWindow",
-                offset: "stderrOffset",
-                tail: true,
-            },
+            (
+                capability_output_budget::TextField {
+                    pointer: "/stdout",
+                    window: "stdoutWindow",
+                    offset: "stdoutOffset",
+                    tail: true,
+                },
+                stdout,
+            ),
+            (
+                capability_output_budget::TextField {
+                    pointer: "/stderr",
+                    window: "stderrWindow",
+                    offset: "stderrOffset",
+                    tail: true,
+                },
+                stderr,
+            ),
         ],
         arguments,
     )
@@ -471,7 +607,197 @@ pub(super) fn bound_command_result(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn harness_feedback_crosses_api_and_mcp_without_replacing_the_terminal() {
+        use gyro_core::{CapabilityResponse, CapabilityResult, GyroPaths};
+        let mut response = CapabilityResponse::completed(
+            "test",
+            CapabilityResult {
+                call_id: uuid::Uuid::nil(),
+                capability_id: gyro_core::CapabilityId::TerminalOpen,
+                summary: "Running".into(),
+                data: serde_json::json!({"pane": {"status": "running", "outputCursor": {"start": 0, "end": 5, "generation": "a"}}}),
+                resource: Some(gyro_core::CapabilityResourceRef {
+                    id: "terminal:owned".into(),
+                    kind: "terminal".into(),
+                    label: "Build".into(),
+                }),
+            },
+        );
+        gyro_core::provider_runtime::tool_batch::add_recovery_feedback(&mut response);
+        let api: serde_json::Value = serde_json::from_str(
+            &gyro_core::provider_runtime::tool_batch::model_response_text(&response).unwrap(),
+        )
+        .unwrap();
+        let paths =
+            GyroPaths::from_base_dir(std::env::temp_dir().join("gyro-harness-feedback-test"));
+        let mcp = crate::capabilities::mcp_server::capability_mcp_response(&paths, response, false)
+            .unwrap();
+        let tool: serde_json::Value =
+            serde_json::from_str(mcp["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(api["result"]["resource"], tool["resource"]);
+        assert_eq!(api["result"]["data"], tool["data"]);
+        assert_eq!(api["result"]["summary"], tool["summary"]);
+        assert!(tool["summary"]
+            .as_str()
+            .unwrap()
+            .contains("gyro_terminal_wait"));
+    }
     use super::*;
+
+    #[test]
+    fn terminal_cursor_sends_only_new_evidence_through_api_and_mcp() {
+        use gyro_core::{CapabilityResponse, CapabilityResult, GyroPaths};
+        let paths =
+            GyroPaths::from_base_dir(std::env::temp_dir().join("gyro-terminal-cursor-test"));
+        let previous = "compile cache hit\n".repeat(380);
+        let appended = "FAILED: final check 🦀\n";
+        let known = TerminalOutputCursor {
+            generation: "same-command".into(),
+            start: 0,
+            end: previous.len() as u64,
+        };
+        let full = format!("{previous}{appended}");
+        let full_cursor = TerminalOutputCursor {
+            end: full.len() as u64,
+            ..known.clone()
+        };
+        let mut output = Some(full.clone());
+        let mut cursor = full_cursor.clone();
+        assert!(retain_appended_output(&mut output, &mut cursor, &known));
+        assert_eq!(output.as_deref(), Some(appended));
+        assert_eq!(cursor.start, known.end);
+        assert_eq!(cursor.end, full_cursor.end);
+        let observation = |output: Option<String>, cursor: &TerminalOutputCursor| {
+            json!({"completed": true, "exitCode": 1,
+                "pane": {"output": output, "outputRevision": 2, "outputCursor": cursor, "status":"failed","outputComplete":true}})
+        };
+        let entire =
+            bound_terminal_result(observation(Some(full), &full_cursor), &json!({})).unwrap();
+        let mut data = observation(output, &cursor);
+        data["outputDelta"] = json!(true);
+        let delta = bound_terminal_result(data, &json!({})).unwrap();
+        for id in [CapabilityId::TerminalRead, CapabilityId::TerminalWait] {
+            let (properties, _) = capability_output_budget::schema(id).unwrap();
+            assert!(properties["knownOutputCursor"].is_object());
+            let response = |data| {
+                CapabilityResponse::completed(
+                    "test",
+                    CapabilityResult {
+                        call_id: uuid::Uuid::nil(),
+                        capability_id: id,
+                        summary: "Terminal observation".into(),
+                        data,
+                        resource: None,
+                    },
+                )
+            };
+            let api_full = gyro_core::provider_runtime::tool_batch::model_response_text(&response(
+                entire.clone(),
+            ))
+            .unwrap();
+            let api = gyro_core::provider_runtime::tool_batch::model_response_text(&response(
+                delta.clone(),
+            ))
+            .unwrap();
+            let mcp_full = crate::capabilities::mcp_server::capability_mcp_response(
+                &paths,
+                response(entire.clone()),
+                false,
+            )
+            .unwrap();
+            let mcp = crate::capabilities::mcp_server::capability_mcp_response(
+                &paths,
+                response(delta.clone()),
+                false,
+            )
+            .unwrap();
+            let mcp = mcp["content"][0]["text"].as_str().unwrap();
+            let mcp_full = mcp_full["content"][0]["text"].as_str().unwrap();
+            println!(
+                "{id}: API {} -> {} bytes, MCP {} -> {} bytes",
+                api_full.len(),
+                api.len(),
+                mcp_full.len(),
+                mcp.len()
+            );
+            assert!(api.len() * 5 < api_full.len());
+            assert!(mcp.len() * 5 < mcp_full.len());
+            let api = serde_json::from_str::<Value>(&api).unwrap();
+            let mcp = serde_json::from_str::<Value>(mcp).unwrap();
+            for data in [&api["result"]["data"], &mcp["data"]] {
+                assert_eq!(data["outputDelta"], true);
+                assert_eq!(data["pane"]["output"], appended);
+                assert_eq!(data["pane"]["outputCursor"]["start"], known.end);
+                assert_eq!(data["pane"]["outputRevision"], 2);
+                assert_eq!(data["pane"]["outputComplete"], true);
+                assert_eq!(data["exitCode"], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_cursor_falls_back_for_stale_positions_or_credentials_crossing_it() {
+        let text = "🦀 fresh output";
+        let retained = TerminalOutputCursor {
+            generation: "command".into(),
+            start: 50,
+            end: 50 + text.len() as u64,
+        };
+        for invalid in [
+            TerminalOutputCursor {
+                generation: "old-command".into(),
+                ..retained.clone()
+            },
+            TerminalOutputCursor {
+                start: 0,
+                end: 49,
+                ..retained.clone()
+            },
+            TerminalOutputCursor {
+                end: 51,
+                ..retained.clone()
+            },
+            TerminalOutputCursor {
+                end: retained.end + 1,
+                ..retained.clone()
+            },
+        ] {
+            let mut output = Some(text.into());
+            let mut cursor = retained.clone();
+            assert!(!retain_appended_output(&mut output, &mut cursor, &invalid));
+            assert_eq!(output.as_deref(), Some(text));
+            assert_eq!(cursor.start, retained.start);
+        }
+        let mut output = Some(text.into());
+        let mut cursor = retained.clone();
+        assert!(retain_appended_output(&mut output, &mut cursor, &retained));
+        assert_eq!(output.as_deref(), Some(""));
+        assert_eq!(cursor.start, retained.end);
+
+        let prefix = "{\"token\":\"";
+        let suffix = "test-only-terminal-value\"}\n";
+        assert!(matches!(
+            gyro_core::security::redact_secrets_cow(suffix),
+            Cow::Borrowed(_)
+        ));
+        let full = format!("{prefix}{suffix}");
+        let mut output = Some(full.clone());
+        let mut retained = TerminalOutputCursor {
+            generation: "command".into(),
+            start: 0,
+            end: full.len() as u64,
+        };
+        let known = TerminalOutputCursor {
+            end: prefix.len() as u64,
+            ..retained.clone()
+        };
+        assert!(!retain_appended_output(&mut output, &mut retained, &known));
+        let bounded = bound_terminal_result(json!({"pane":{"output":output}}), &json!({})).unwrap();
+        let text = bounded["pane"]["output"].as_str().unwrap();
+        assert!(text.contains("[REDACTED]"));
+        assert!(!text.contains("test-only-terminal-value"));
+    }
 
     #[test]
     fn terminal_replies_are_compact_on_api_and_mcp_for_every_operation() {
@@ -623,34 +949,102 @@ mod tests {
     #[test]
     fn clipped_ui_refresh_keeps_full_output_and_other_channels_untouched() {
         let cache = RetainedTaskOutputs::default();
-        let full = json!({"id":"output:owner:test","taskId":"test","status":"failed","stdout":"🦀 exact line\n".repeat(20_000),"stderr":"FINAL FAILURE"});
+        let full = Arc::new(
+            json!({"id":"output:owner:test","taskId":"test","status":"failed","stdout":"🦀 exact line\n".repeat(20_000),"stderr":"FINAL FAILURE"}),
+        );
         cache.remember("workspace", "owner", full.clone());
         let mut context = WorkspaceContextSnapshot::empty("workspace");
-        context.active_output = Some(
+        context.active_output = Some(Arc::new(
             json!({"id":"output:owner:test","lines":["🦀 clipped preview"],"label":"Test output"}),
-        );
+        ));
         cache.restore_context("workspace", &mut context);
-        assert_eq!(context.active_output.as_ref().unwrap(), &full);
-        let page = bound_command_result(
-            context.active_output.clone().unwrap(),
-            &json!({"stdoutOffset":0}),
-        )
-        .unwrap();
+        let active = context.active_output.as_ref().unwrap();
+        assert!(Arc::ptr_eq(active, &full));
+        let page = bound_command_result(active, &json!({"stdoutOffset":0})).unwrap();
         assert!(page["stdoutWindow"]["nextOffset"].as_u64().unwrap() > 0);
-        assert_eq!(
-            cache.get("workspace", Some("owner"), "output:owner:test"),
-            Some(full)
-        );
+        let retained = cache
+            .get("workspace", Some("owner"), "output:owner:test")
+            .unwrap();
+        assert!(Arc::ptr_eq(&retained, &full));
         assert!(cache
             .get("workspace", Some("another-session"), "output:owner:test")
             .is_none());
         assert!(cache
             .get("another-workspace", Some("owner"), "output:owner:test")
             .is_none());
-        let other = json!({"id":"user-selected-channel","lines":["Other output"]});
+        let other = Arc::new(json!({"id":"user-selected-channel","lines":["Other output"]}));
         context.active_output = Some(other.clone());
         cache.restore_context("workspace", &mut context);
         assert_eq!(context.active_output, Some(other));
+    }
+
+    #[test]
+    fn retained_command_pages_keep_selected_logs_and_the_exit_status() {
+        let stdout = "stdout 🦀 \"quoted\"\n".repeat(200);
+        let stderr = "stderr é: detail\n".repeat(100);
+        let output = json!({
+            "id": "output:chat:call",
+            "status": "failed",
+            "exitCode": 7,
+            "stdout": stdout,
+            "stderr": stderr
+        });
+        let preview = retained_command_result(&output, &json!({"maxBytes": 1024})).unwrap();
+        assert_eq!(
+            preview,
+            bound_command_result(&output, &json!({"maxBytes": 1024})).unwrap()
+        );
+        assert!(preview["stdout"].as_str().unwrap().contains("stdout"));
+        assert!(preview["stderr"].as_str().unwrap().contains("stderr"));
+        for (stream, offset, window, omitted, expected) in [
+            (
+                "stdout",
+                "stdoutOffset",
+                "stdoutWindow",
+                "stderrOmitted",
+                &stdout,
+            ),
+            (
+                "stderr",
+                "stderrOffset",
+                "stderrWindow",
+                "stdoutOmitted",
+                &stderr,
+            ),
+        ] {
+            let mut position = 0;
+            let mut reconstructed = String::new();
+            loop {
+                let page = retained_command_result(
+                    &output,
+                    &json!({"maxBytes": 1024, (offset): position}),
+                )
+                .unwrap();
+                assert_eq!(page["exitCode"], 7);
+                assert_eq!(page["status"], "failed");
+                assert_eq!(page["id"], output["id"]);
+                assert_eq!(page[omitted], true);
+                assert!(page.get("evidenceSummary").is_none());
+                assert_eq!(page[window]["requestedOffset"], position);
+                reconstructed.push_str(page[stream].as_str().unwrap());
+                let Some(next) = page[window]["nextOffset"].as_u64() else {
+                    break;
+                };
+                assert!(next > position);
+                position = next;
+            }
+            assert_eq!(&reconstructed, expected);
+        }
+
+        let both = retained_command_result(
+            &output,
+            &json!({"maxBytes": 1024, "stdoutOffset": 2, "stderrOffset": 3}),
+        )
+        .unwrap();
+        assert!(stdout[2..].starts_with(both["stdout"].as_str().unwrap()));
+        assert!(stderr[3..].starts_with(both["stderr"].as_str().unwrap()));
+        assert!(both["stdoutOmitted"].is_null() && both["stderrOmitted"].is_null());
+        assert!(retained_command_result(&output, &json!({"stdoutOffset": -1})).is_err());
     }
 
     #[test]
@@ -660,7 +1054,7 @@ mod tests {
             cache.remember(
                 "workspace",
                 "owner",
-                json!({"id":format!("output-{index}"),"stdout":"done"}),
+                Arc::new(json!({"id":format!("output-{index}"),"stdout":"done"})),
             );
         }
         assert!(cache.get("workspace", Some("owner"), "output-0").is_none());
@@ -670,7 +1064,7 @@ mod tests {
             cache.remember(
                 "workspace",
                 "owner",
-                json!({"id":format!("large-{index}"),"stdout":"x".repeat(RETAINED_OUTPUT_BYTES/2)}),
+                Arc::new(json!({"id":format!("large-{index}"),"stdout":"x".repeat(RETAINED_OUTPUT_BYTES/2)})),
             );
         }
         assert!(cache.get("workspace", Some("owner"), "large-0").is_none());

@@ -356,9 +356,8 @@ export const providerCatalog: ProviderCatalogEntry[] = [
       supportsApprovals: true,
       supportsImages: true,
       supportsResume: true,
-      // Plan windows read from the Kimi account endpoint behind the CLI's own
-      // usage view, using the sign-in the CLI already holds.
-      supportsUsage: true,
+      // Plan limits are not read from the Kimi CLI credential file.
+      supportsUsage: false,
       visibility: "standard",
     },
     models: [
@@ -464,17 +463,18 @@ export const providerCatalog: ProviderCatalogEntry[] = [
     capabilities: {
       executionKind: "antigravity-cli",
       executable: true,
-      supportsApprovals: false,
+      supportsApprovals: true,
       supportsImages: false,
       supportsResume: true,
-      supportsUsage: false,
+      // Plan windows come from `agy -p /usage --output-format json`.
+      supportsUsage: true,
       visibility: "standard",
     },
     models: [
       {
         id: "antigravity-default",
         displayName: "Automatic",
-        description: "Uses the model configured in Google Antigravity. Connect to discover available models.",
+        description: "Gyro runs Gemini models through Antigravity. Connect to discover them, then pick a Gemini model.",
       },
     ],
     effort: "medium",
@@ -1109,21 +1109,20 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
     const models = [
       ...catalogProvider.models
         .filter((model) => !isPickerHiddenModel(catalogProvider.id, model.id))
-        .map((model) => ({
-        ...model,
-        ...(model.catalogManaged ? {} : savedModels.get(model.id)),
-        contextWindowTokens: liveModelContextTokens(
-          { liveContextWindow: getLiveModelContext(
-            catalogProvider.id, model.id, savedProvider?.baseUrl ?? catalogProvider.baseUrl,
-          ) ?? liveModels.get(model.id)?.liveContextWindow },
-          Date.now(), savedProvider?.baseUrl ?? catalogProvider.baseUrl ?? null,
-        ) ?? model.contextWindowTokens,
-        liveContextWindow: getLiveModelContext(
-          catalogProvider.id, model.id, savedProvider?.baseUrl ?? catalogProvider.baseUrl,
-        ) ?? liveModels.get(model.id)?.liveContextWindow,
-        defaultReasoningEffort: model.defaultReasoningEffort,
-        supportedReasoningEfforts: model.supportedReasoningEfforts,
-      })),
+        .map((model) => {
+          const baseUrl = savedProvider?.baseUrl ?? catalogProvider.baseUrl;
+          const liveContextWindow = getLiveModelContext(catalogProvider.id, model.id, baseUrl)
+            ?? liveModels.get(model.id)?.liveContextWindow;
+          return {
+            ...model,
+            ...(model.catalogManaged ? {} : savedModels.get(model.id)),
+            contextWindowTokens: liveModelContextTokens({ liveContextWindow }, Date.now(), baseUrl ?? null)
+              ?? model.contextWindowTokens,
+            liveContextWindow,
+            defaultReasoningEffort: model.defaultReasoningEffort,
+            supportedReasoningEfforts: model.supportedReasoningEfforts,
+          };
+        }),
       ...retainedModels
         .filter(
           (model) =>

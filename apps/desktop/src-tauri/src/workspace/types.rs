@@ -6,12 +6,19 @@ use crate::{
 };
 use gyro_core::{MutationProposal, SessionEvent};
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WorkspaceFile {
     pub(crate) path: String,
     pub(crate) kind: String,
     pub(crate) depth: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceTreeUpdate {
+    pub(crate) generation: u64,
+    pub(crate) files: Vec<WorkspaceFile>,
 }
 
 #[derive(Clone, Debug, Serialize)]

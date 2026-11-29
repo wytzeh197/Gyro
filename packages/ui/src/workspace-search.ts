@@ -67,6 +67,20 @@ export function workspaceSearchFlags(
   };
 }
 
+/** Identity of results in the Search panel, independent of pagination and object identity. */
+export function workspaceSearchKey(
+  query: WorkspaceSearchQuery | undefined,
+): string {
+  const flags = workspaceSearchFlags(query);
+  return JSON.stringify([
+    query?.query ?? "",
+    query?.globs ?? [],
+    flags.matchCase,
+    flags.wholeWord,
+    flags.useRegex,
+  ]);
+}
+
 /**
  * The fields `search_workspace` reads for the Search view toggles. Match Case
  * is off by default, as in VS Code, so the view sends `caseSensitive: false`.
@@ -80,12 +94,11 @@ export function workspaceSearchRequestFlags(query: WorkspaceSearchFlags) {
   };
 }
 
-const WORD_CHARACTER = "[\\p{L}\\p{N}_]";
+const WORD_CHARACTER = "[\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\p{Join_Control}]";
 
 /**
- * A global RegExp with the same matching rules the backend search used, so
- * Replace changes exactly what the results showed. Returns undefined for an
- * empty query or a regex the browser cannot compile.
+ * JavaScript matcher for browser previews. The desktop applies replacements
+ * with ripgrep, which also handles the workspace search regex dialect.
  */
 export function workspaceSearchMatcher(
   query: WorkspaceSearchQuery,
@@ -116,10 +129,29 @@ export function replaceWorkspaceSearchMatches(
 ): { content: string; occurrences: number } | undefined {
   const matcher = workspaceSearchMatcher(query);
   if (!matcher) return undefined;
-  const occurrences = [...content.matchAll(matcher)].length;
-  if (occurrences === 0) return { content, occurrences };
-  const next = workspaceSearchFlags(query).useRegex
-    ? content.replace(matcher, replacement)
-    : content.replace(matcher, () => replacement);
+  let occurrences = 0;
+  if (!query.useRegex) {
+    const next = content.replace(matcher, () => {
+      occurrences++;
+      return replacement;
+    });
+    return { content: next, occurrences };
+  }
+  // Ripgrep searches one line at a time. Keep the original line endings and
+  // never manufacture an extra match on the empty tail after a final newline.
+  const next = content.replace(/[^\n]*(?:\n|$)/g, (record) => {
+    if (!record) return record;
+    const ending = record.endsWith("\r\n")
+      ? "\r\n"
+      : record.endsWith("\n")
+        ? "\n"
+        : "";
+    const line = record.slice(0, record.length - ending.length);
+    let count = 0;
+    for (const _match of line.matchAll(matcher)) count++;
+    if (!count) return record;
+    occurrences += count;
+    return line.replace(matcher, replacement) + ending;
+  });
   return { content: next, occurrences };
 }

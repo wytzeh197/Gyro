@@ -14,10 +14,33 @@ use crate::{
     },
 };
 use gyro_core::CapabilityResourceRef;
-use std::path::PathBuf;
 #[cfg(target_os = "macos")]
-use std::{process::Command, time::Duration};
-use tauri::Manager;
+use std::process::Command;
+use std::{path::PathBuf, time::Duration};
+use tauri::{Emitter, Manager};
+
+pub(crate) fn publish_terminal_updates(app: tauri::AppHandle) {
+    let mut receiver = crate::terminal_process::output_changes().subscribe();
+    tauri::async_runtime::spawn(async move {
+        let mut next_emit = tokio::time::Instant::now();
+        loop {
+            let first = receiver.recv().await;
+            // Forward the first output after a quiet interval immediately.
+            // Under sustained output, group wakeups at the old poll cadence.
+            tokio::time::sleep_until(next_emit).await;
+            let Some(changes) =
+                crate::terminal_process::collect_output_changes(&mut receiver, first)
+            else {
+                break;
+            };
+            // A lagged receiver tells the main webview to refresh all its live
+            // panes. Output and permissions still go through read_terminal_output.
+            let panes = (!changes.missed).then_some(changes.panes);
+            let _ = app.emit_to("main", "gyro://terminal-output-changed", panes);
+            next_emit = tokio::time::Instant::now() + Duration::from_millis(100);
+        }
+    });
+}
 
 #[tauri::command]
 pub(crate) async fn create_terminal_pane(
@@ -191,7 +214,9 @@ pub(crate) async fn resize_terminal_pane(
     cols: u16,
     rows: u16,
 ) -> Result<TerminalPaneSnapshot, String> {
-    crate::features::remote_access::require_local_terminal_control(&app, &pane_id)?;
+    if !crate::features::remote_access::can_resize_local_terminal(&app, &pane_id)? {
+        return manager.observe(&pane_id, false).map_err(to_string);
+    }
     let manager = manager.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         manager.resize(&pane_id, cols, rows).map_err(to_string)

@@ -46,7 +46,11 @@ async function verifyAsymmetric(env, header, parts) {
     if (typeof header.kid !== "string") return false;
     const jwksUrl = new URL(env.OIDC_JWKS_URL);
     if (jwksUrl.protocol !== "https:") return false;
-    const response = await fetch(jwksUrl.href, { redirect: "manual", cf: { cacheTtl: 60, cacheEverything: true } });
+    const response = await fetch(jwksUrl.href, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+      cf: { cacheTtl: 60, cacheEverything: true },
+    });
     if (!response.ok) { console.warn("Gyro Cloud JWKS response", response.status); return false; }
     const { keys } = await response.json();
     const jwk = keys.find(key => key.kid === header.kid && key.kty === "EC" && key.crv === "P-256" &&
@@ -64,10 +68,11 @@ async function verifyAsymmetric(env, header, parts) {
 async function verifyWithIssuer(env, bearer, subject) {
   // The issuer can validate legacy symmetric tokens and tokens that cannot
   // be verified with the currently cached JWKS.
-  const url = new URL(env.OIDC_ISSUER + "/user");
+  const url = new URL(env.OIDC_ISSUER.replace(/\/+$/, "") + "/user");
   if (url.protocol !== "https:" || !env.SUPABASE_PUBLISHABLE_KEY) return false;
   const response = await fetch(url.href, {
     redirect: "manual",
+    signal: AbortSignal.timeout(10_000),
     cf: { cacheTtl: 0, cacheEverything: false },
     headers: { Authorization: bearer, apikey: env.SUPABASE_PUBLISHABLE_KEY },
   });
@@ -94,20 +99,34 @@ function entry(object) {
 
 async function readBody(request, size) {
   if (!request.body) return null;
-  const body = new Uint8Array(size);
+  // Accumulate received chunks incrementally instead of pre-allocating
+  // `new Uint8Array(size)` from an untrusted Content-Length header.
   const reader = request.body.getReader();
-  let offset = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (offset + value.length > size) {
-      await reader.cancel();
-      return null;
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (total + value.length > size) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+      total += value.length;
     }
-    body.set(value, offset);
-    offset += value.length;
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
   }
-  return offset === size ? body : null;
+  if (total !== size) return null;
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return body;
 }
 
 async function route(request, env, account) {
@@ -144,7 +163,11 @@ async function route(request, env, account) {
   if (request.method === "HEAD") {
     const object = await bucket.head(key);
     if (!object) return empty(404);
-    return new Response(null, { headers: { ...privateHeaders, ETag: object.httpEtag, "X-Gyro-Digest": object.customMetadata.digest } });
+    const headers = { ...privateHeaders, ETag: object.httpEtag };
+    if (object.customMetadata?.digest) {
+      headers["X-Gyro-Digest"] = object.customMetadata.digest;
+    }
+    return new Response(null, { headers });
   }
   if (request.method === "GET") {
     const object = await bucket.get(key);
@@ -196,7 +219,8 @@ export default {
       } else {
         response = await route(request, env, account);
       }
-    } catch {
+    } catch (error) {
+      console.error(JSON.stringify({ event: "gyro_cloud_error", error: error?.name ?? "Error" }));
       response = empty(503);
     }
     console.info(JSON.stringify({

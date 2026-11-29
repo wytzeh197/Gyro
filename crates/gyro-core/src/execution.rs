@@ -12,9 +12,53 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Recognize direct test invocations for batch ordering and test receipts.
+pub fn is_foreground_test_command<'a>(
+    program: &str,
+    mut arguments: impl Iterator<Item = &'a str>,
+) -> bool {
+    let program = program
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    let first = arguments.next().unwrap_or_default();
+    let second = arguments.next().unwrap_or_default();
+    let runs_tests = match program {
+        "node" => first == "--test",
+        "pytest" => true,
+        "python" | "python3" => first == "-m" && matches!(second, "pytest" | "unittest"),
+        "npm" | "pnpm" | "yarn" => first == "test" || (first == "run" && second == "test"),
+        "bun" | "cargo" | "deno" | "dotnet" | "go" => first == "test",
+        _ => false,
+    };
+    runs_tests
+        && ![first, second]
+            .into_iter()
+            .chain(arguments)
+            .any(|argument| {
+                matches!(
+                    argument,
+                    "-h" | "--help" | "--version" | "--list" | "--collect-only" | "--co"
+                )
+            })
+}
+
+/// Identify the exact foreground test invocation used by a workspace receipt.
+pub fn foreground_test_identity(program: &str, args: &[String], cwd: &std::path::Path) -> String {
+    let invocation = serde_json::json!([program, args, cwd.to_string_lossy()]);
+    format!(
+        "command:{}",
+        crate::mutations::content_hash(invocation.to_string().as_bytes())
+    )
+}
+
 const EXECUTION_CHANNEL_CAPACITY: usize = 128;
 const EXECUTION_READ_CHUNK_BYTES: usize = 8 * 1024;
 const EXECUTION_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const EXECUTION_CLOSED_PIPE_INITIAL_WAIT: Duration = Duration::from_micros(250);
+const EXECUTION_CLOSED_PIPE_MAX_WAIT: Duration = Duration::from_millis(2);
 const EXECUTION_TERMINATION_GRACE: Duration = Duration::from_millis(250);
 /// How often a terminating process group is checked for having exited, so a
 /// group that dies on SIGTERM is not held for the whole grace period.
@@ -177,6 +221,10 @@ impl CancellationToken {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    pub fn same_token(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+
     pub(crate) async fn wait_cancelled(&self) {
         let notified = self.wake.notified();
         tokio::pin!(notified);
@@ -280,6 +328,20 @@ impl ExecutionOutcome {
 pub fn run_command<F>(
     request: ExecutionRequest,
     cancellation: CancellationToken,
+    on_chunk: F,
+) -> Result<ExecutionOutcome>
+where
+    F: FnMut(&ExecutionChunk),
+{
+    run_command_with_stdin(request, cancellation, None, on_chunk)
+}
+
+/// Pass ownership of an already-open input (e.g. an anonymous tempfile).
+/// Existing callers may supply a path through the request instead.
+pub fn run_command_with_stdin<F>(
+    request: ExecutionRequest,
+    cancellation: CancellationToken,
+    stdin: Option<std::fs::File>,
     mut on_chunk: F,
 ) -> Result<ExecutionOutcome>
 where
@@ -298,9 +360,12 @@ where
     let mut command = Command::new(&request.program);
     command
         .args(&request.args)
-        .stdin(match request.stdin_file.as_ref() {
-            Some(path) => Stdio::from(std::fs::File::open(path).context("open execution input")?),
-            None => Stdio::null(),
+        .stdin(match (stdin, &request.stdin_file) {
+            (Some(file), _) => Stdio::from(file),
+            (_, Some(path)) => {
+                Stdio::from(std::fs::File::open(path).context("open execution input")?)
+            }
+            _ => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -343,6 +408,9 @@ where
 
     let started_at = Instant::now();
     let mut last_activity_at = Instant::now();
+    let mut closed_pipe_wait = EXECUTION_CLOSED_PIPE_INITIAL_WAIT;
+    #[cfg(target_os = "macos")]
+    let mut exit_watch = None;
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
     let mut stdout_chars = 0usize;
@@ -407,25 +475,51 @@ where
                 return Err(error).context("poll execution process");
             }
         }
-        if let Ok(chunk) = receiver.recv_timeout(EXECUTION_POLL_INTERVAL) {
-            last_activity_at = Instant::now();
-            handle_chunk(
-                chunk,
-                &mut on_chunk,
-                &mut stdout_text,
-                &mut stderr_text,
-                &mut stdout_chars,
-                &mut stderr_chars,
-                request.max_stdout_chars,
-                request.max_stderr_chars,
-                &mut stdout_truncated,
-                &mut stderr_truncated,
-                &mut output_budget,
-            );
-            if output_budget.exceeded {
-                child.terminate();
-                break ExecutionTermination::OutputLimit;
+        let mut wait =
+            EXECUTION_POLL_INTERVAL.min(request.timeout.saturating_sub(started_at.elapsed()));
+        if let Some(timeout) = request.inactivity_timeout {
+            wait = wait.min(timeout.saturating_sub(last_activity_at.elapsed()));
+        }
+        let chunk = match receiver.recv_timeout(wait) {
+            Ok(chunk) => chunk,
+            // A child may close or redirect its output long before it exits.
+            // The disconnected receiver returns immediately. Back off without
+            // delaying exit by the longer poll used while output can wake us.
+            Err(RecvTimeoutError::Disconnected) => {
+                #[cfg(target_os = "macos")]
+                {
+                    if let Some(watch) = exit_watch.get_or_insert_with(|| {
+                        crate::process_guard::ChildExitWatch::new(child.child.id()).ok()
+                    }) {
+                        if watch.wait(wait).is_ok() {
+                            continue;
+                        }
+                        exit_watch = Some(None);
+                    }
+                }
+                thread::sleep(wait.min(closed_pipe_wait));
+                closed_pipe_wait = (closed_pipe_wait * 2).min(EXECUTION_CLOSED_PIPE_MAX_WAIT);
+                continue;
             }
+            Err(RecvTimeoutError::Timeout) => continue,
+        };
+        last_activity_at = Instant::now();
+        handle_chunk(
+            chunk,
+            &mut on_chunk,
+            &mut stdout_text,
+            &mut stderr_text,
+            &mut stdout_chars,
+            &mut stderr_chars,
+            request.max_stdout_chars,
+            request.max_stderr_chars,
+            &mut stdout_truncated,
+            &mut stderr_truncated,
+            &mut output_budget,
+        );
+        if output_budget.exceeded {
+            child.terminate();
+            break ExecutionTermination::OutputLimit;
         }
     };
 
@@ -471,6 +565,14 @@ where
         }
     }
 
+    // The last buffered chunk can cross the budget after try_wait has
+    // already reported exit. A partial result must retain its limit status.
+    let termination = match termination {
+        ExecutionTermination::Exited { .. } if output_budget.exceeded => {
+            ExecutionTermination::OutputLimit
+        }
+        other => other,
+    };
     Ok(ExecutionOutcome {
         termination,
         stdout: stdout_text,
@@ -938,6 +1040,27 @@ mod tests {
         assert!(streamed_bytes <= 20 * EXECUTION_READ_CHUNK_BYTES);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn output_limit_applies_to_output_written_during_exit_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut request = ExecutionRequest::new("/bin/sh");
+        request.current_dir = Some(temp.path().to_path_buf());
+        request.timeout = Duration::from_secs(3);
+        // The helper writes only when the executor has reaped the successful
+        // parent and signalled the remaining process group to finish.
+        request.args = vec![
+            "-c".into(),
+            "(trap 'printf final-output; exit 0' TERM; : > ready; sleep 2) & \
+             while [ ! -f ready ]; do sleep 0.01; done"
+                .into(),
+        ];
+        request.max_total_output_bytes = 1;
+        let outcome = run_command(request, CancellationToken::default(), |_| {}).unwrap();
+        assert_eq!(outcome.termination, ExecutionTermination::OutputLimit);
+        assert!(outcome.stdout.len() + outcome.stderr.len() <= 1);
+    }
+
     #[test]
     fn cancellation_stops_the_process_group_and_preserves_partial_output() {
         let mut request = ExecutionRequest::new("/bin/sh");
@@ -1040,6 +1163,39 @@ mod tests {
 
         assert_eq!(outcome.termination, ExecutionTermination::Cancelled);
         assert_eq!(outcome.duration_ms, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_output_does_not_end_a_running_command() {
+        let mut request = ExecutionRequest::new("/bin/sh");
+        request.args = vec![
+            "-c".into(),
+            "printf 'last output\\n'; exec 1>&- 2>&-; sleep 0.05; exit 7".into(),
+        ];
+        request.timeout = Duration::from_secs(3);
+
+        let outcome = run_command(request, CancellationToken::default(), |_| {}).unwrap();
+
+        assert_eq!(outcome.exit_code(), Some(7));
+        assert_eq!(outcome.stdout, "last output\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_output_still_allows_the_inactivity_deadline_to_stop_the_command() {
+        let mut request = ExecutionRequest::new("/bin/sh");
+        request.args = vec![
+            "-c".into(),
+            "printf 'last output\\n'; exec 1>&- 2>&-; exec sleep 10".into(),
+        ];
+        request.timeout = Duration::from_secs(3);
+        request.inactivity_timeout = Some(Duration::from_millis(80));
+
+        let outcome = run_command(request, CancellationToken::default(), |_| {}).unwrap();
+
+        assert_eq!(outcome.termination, ExecutionTermination::Inactive);
+        assert_eq!(outcome.stdout, "last output\n");
     }
 
     #[test]

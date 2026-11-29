@@ -1,6 +1,7 @@
 //! Provider execution contracts shared by desktop and terminal hosts.
 use crate::{UsageTokens, WorkspaceCheckReport, WorkspaceContextSnapshot};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderChatRequest {
@@ -12,6 +13,8 @@ pub struct ProviderChatRequest {
     pub model_id: Option<String>,
     pub model_label: Option<String>,
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
     #[serde(default = "default_true")]
     pub require_command_approval: bool,
     #[serde(default = "default_true")]
@@ -28,7 +31,7 @@ pub struct ProviderChatRequest {
     #[serde(default)]
     pub attachments: Vec<ChatAttachmentRequest>,
     #[serde(default)]
-    pub workspace_context: Option<WorkspaceContextSnapshot>,
+    pub workspace_context: Option<Arc<WorkspaceContextSnapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_check: Option<WorkspaceCheckReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,7 +56,9 @@ pub struct ProviderChatRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InternalRequestPurpose {
     CodeReview,
+    BrowserTrace,
     WorkflowExtraction,
+    Advisor,
     ChangeSummary,
     ContextSummary,
     SessionTitle,
@@ -63,7 +68,9 @@ impl InternalRequestPurpose {
     pub fn label(self) -> &'static str {
         match self {
             Self::CodeReview => "code review",
+            Self::BrowserTrace => "browser trace",
             Self::WorkflowExtraction => "workflow extraction",
+            Self::Advisor => "advisor consultation",
             Self::ChangeSummary => "file-change summary",
             Self::ContextSummary => "conversation checkpoint summary",
             Self::SessionTitle => "chat title",
@@ -203,7 +210,7 @@ pub enum ProviderAdapterKind {
     OpenAiCodex,
     AnthropicClaude,
     KimiAcp,
-    /// Google Antigravity's official CLI (`agy`) in headless stream-json mode.
+    /// Google Antigravity's official ACP server (`agy acp`), Gemini models only.
     AntigravityCli,
     Ollama,
     /// Straight HTTPS to an OpenAI-compatible endpoint: the providers Gyro

@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 ROOT = Path("/run/gyro")
@@ -30,10 +31,19 @@ def redact(value):
 
 def atomic(name, value):
     ROOT.mkdir(parents=True, exist_ok=True)
-    temp = ROOT / (name + ".tmp")
-    temp.write_text(json.dumps(value))
-    os.chmod(temp, 0o600)
-    temp.replace(ROOT / name)
+    try:
+        os.chmod(ROOT, 0o700)
+    except OSError:
+        pass
+    temp = ROOT / f"{name}.{os.getpid()}.{time.monotonic_ns()}.tmp"
+    payload = json.dumps(value).encode("utf-8")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temp, ROOT / name)
 
 def read(name, default=None):
     try:
@@ -79,36 +89,92 @@ def as_user(argv):
             "--reuid=1000", "--regid=1000", "--clear-groups", "--"] + argv
 
 def git(*args):
-    return ["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never"] + list(args)
+    return [
+        "git",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "core.fsmonitor=false",
+        "-c", "core.attributesFile=/dev/null",
+        "-c", "gc.auto=0",
+        "-c", "credential.helper=",
+        "-c", "protocol.file.allow=never",
+        "-c", "protocol.ext.allow=never",
+    ] + list(args)
+
+def sanitize_repo_git_config():
+    git_dir = REPO / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        raise RuntimeError("repository .git directory is missing or invalid")
+    config_path = git_dir / "config"
+    if config_path.is_symlink():
+        config_path.unlink()
+    minimal = (
+        "[core]\n"
+        "\trepositoryformatversion = 0\n"
+        "\tfilemode = true\n"
+        "\tbare = false\n"
+        "\tlogallrefupdates = true\n"
+        "\tfsmonitor = false\n"
+    ).encode("utf-8")
+    temp = git_dir / f"config.{os.getpid()}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        os.write(fd, minimal)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        os.chown(temp, 0, 0)
+    os.replace(temp, config_path)
 
 def kill_users():
-    subprocess.run(["pkill", "-KILL", "-u", "1000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    for _ in range(5):
+        subprocess.run(["pkill", "-KILL", "-u", "1000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        probe = subprocess.run(["pgrep", "-u", "1000"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if probe.returncode != 0:
+            break
+        time.sleep(0.05)
 
 class Runner:
     def __init__(self, config):
         self.config = config
         self.cursor = read("cursor", 0)
+        self.history = deque(read("logs", []), maxlen=512)
+        self._logs_dirty = False
+        self._last_log_flush = 0.0
         self.last_output = time.monotonic()
         self.deadline = float(config["deadline_epoch"])
         self.stop = None
         signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "stop", "waiting"))
         atomic("pid", {"pid": os.getpid(), "boot": BOOT_ID.read_text().strip()})
 
+    def flush_logs(self, force=False):
+        if not self._logs_dirty:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_log_flush < 0.25:
+            return
+        atomic("logs", list(self.history))
+        atomic("cursor", self.cursor)
+        self._logs_dirty = False
+        self._last_log_flush = now
+
     def log(self, text):
         text = redact(text)
         self.cursor += 1
-        history = read("logs", [])
-        history.append({"id": self.cursor, "at": int(time.time() * 1000), "text": text[:4096]})
-        atomic("logs", history[-512:])
-        atomic("cursor", self.cursor)
+        self.history.append({"id": self.cursor, "at": int(time.time() * 1000), "text": text[:4096]})
+        self._logs_dirty = True
+        self.flush_logs(force=False)
 
     def state(self, status, reason=None):
+        self.flush_logs(force=True)
         atomic("status", {"status": status, "reason": reason})
 
     def execute(self, argv, cwd, provider=None):
         self.last_output = time.monotonic()
-        proc = subprocess.Popen(as_user(argv), cwd=cwd, env=env_for(provider), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+        # Codex appends piped stdin to its prompt. The agent never gets the
+        # runner's config stream.
+        proc = subprocess.Popen(as_user(argv), cwd=cwd, env=env_for(provider), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         selector = selectors.DefaultSelector()
         selector.register(proc.stdout, selectors.EVENT_READ)
         pending = b""
@@ -143,6 +209,7 @@ class Runner:
                 self.log(pending.decode("utf-8", "replace"))
             return proc.wait(timeout=5)
         finally:
+            self.flush_logs(force=True)
             selector.close()
             kill_users()
             proc.stdout.close()
@@ -150,13 +217,18 @@ class Runner:
     def run(self):
         try:
             self.state("preparing")
-            if not self.config.get("restored"):
+            repo_ready = bool(read("repo_ready", False))
+            if not (self.config.get("restored") and repo_ready):
+                if REPO.exists():
+                    import shutil
+                    shutil.rmtree(REPO, ignore_errors=True)
                 code = self.execute(git("clone", "--single-branch", "--branch", self.config["branch"], "--", self.config["repo"], str(REPO)), "/workspace")
                 if code != 0:
                     self.state(self.stop or "failed"); return
                 code = self.execute(git("-C", str(REPO), "checkout", "-b", self.config["result_branch"]), "/workspace")
                 if code != 0:
                     self.state(self.stop or "failed"); return
+                atomic("repo_ready", True)
             self.state("running")
             code = self.execute(agent_command(self.config), str(REPO), self.config["provider"])
             self.state(self.stop or ("ready_to_push" if code == 0 else "failed"))
@@ -167,6 +239,10 @@ class Runner:
     def publish(self):
         try:
             self.state("publishing")
+            # Untrusted agent code had write access to /workspace/repo/.git/config
+            # during running. Reset it to a minimal trusted config before running
+            # git add/commit/push while git-receive-pack is unlocked.
+            sanitize_repo_git_config()
             # The explicit URL and refspec override any agent-modified remote.
             # GitHub's receive-pack request is also checked in the Worker.
             for command in [git("add", "-A"), git("-c", "user.name=Gyro Cloud prototype", "-c", "user.email=cloud-prototype@localhost", "commit", "--allow-empty", "-m", "Gyro Cloud prototype result"),
@@ -178,18 +254,31 @@ class Runner:
             kill_users()
             self.state("failed", "push_failed")
 
+def _pid_is_runner(pid):
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    if not cmdline.exists():
+        return True
+    try:
+        return b"runner.py" in cmdline.read_bytes()
+    except OSError:
+        return False
+
 def quiesce():
     pid = read("pid")
-    if pid and pid["boot"] == BOOT_ID.read_text().strip():
+    supervisor_alive = False
+    if pid and pid["boot"] == BOOT_ID.read_text().strip() and _pid_is_runner(pid["pid"]):
         try:
             os.kill(pid["pid"], signal.SIGUSR1)
+            supervisor_alive = True
         except ProcessLookupError:
-            pass
+            supervisor_alive = False
     kill_users()
     # Wait for the supervisor to finish writing status/logs before a snapshot.
     for _ in range(40):
         if read("status", {}).get("status") not in ("running", "preparing", "publishing"):
             return
+        if not supervisor_alive:
+            break
         time.sleep(0.1)
     raise RuntimeError("quiesce timeout")
 

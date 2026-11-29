@@ -398,6 +398,124 @@ fn private_keychain_reader_rejects_external_pipe_invocation() {
 }
 
 #[test]
+fn real_binary_uses_antigravity_terminal_status_and_keeps_the_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let provider = write_script(
+        temp.path(),
+        r#"
+conv=7f8c1f92-8195-46c7-a982-aaf32a040b61
+loaded=""
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"'"$conv"'"}}' ;;
+    *'"method":"session/load"'*)
+      case "$line" in *"$conv"*) loaded="$conv" ;; *) exit 9 ;; esac
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"'"$conv"'"}}' ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*|*'"method":"session/set_mode"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{}}' ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *follow-up*)
+          test "$loaded" = "$conv" || exit 9
+          printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"error":{"code":-32000,"message":"Antigravity fixture model unavailable"}}' ;;
+        *)
+          printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Explain what \"please sign in\" means."}}}}'
+          printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
+      esac ;;
+    *) printf '%s\n' 'Unexpected ACP fixture request' >&2; exit 1 ;;
+  esac
+done
+"#,
+    );
+    write_provider_config(&home, &provider, false, "antigravity");
+    let first = gyro_command(&home, &workspace)
+        .args([
+            "run",
+            "--profile",
+            "test-provider",
+            "--model",
+            "gemini-3.8-flash",
+            "--no-open",
+            "--json",
+            "inspect",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let value: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(
+        value["run"]["response"],
+        "Explain what \"please sign in\" means."
+    );
+    let latest = SessionStore::open(GyroPaths::from_base_dir(data_base(&home)))
+        .unwrap()
+        .latest_session()
+        .unwrap()
+        .unwrap();
+    let followup = gyro_command(&home, &workspace)
+        .args([
+            "resume",
+            &latest.id.to_string(),
+            "--profile",
+            "test-provider",
+            "--model",
+            "gemini-3.8-flash",
+            "--message",
+            "follow-up",
+            "--no-open",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_failure(&followup, 5, "execution-failed");
+    let value: Value = serde_json::from_slice(&followup.stderr).unwrap();
+    assert_eq!(
+        value["error"]["message"],
+        "Antigravity fixture model unavailable"
+    );
+}
+
+#[test]
+fn real_binary_rejects_claude_terminal_error_after_text_even_on_zero_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&workspace).unwrap();
+    let provider = write_script(
+        temp.path(),
+        r#"printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Draft answer"}]}}' '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["Claude fixture inference failed"]}'"#,
+    );
+    write_provider_config(&home, &provider, false, "anthropic");
+    let output = gyro_command(&home, &workspace)
+        .args([
+            "run",
+            "--profile",
+            "test-provider",
+            "--no-open",
+            "--json",
+            "inspect",
+        ])
+        .output()
+        .unwrap();
+    assert_failure(&output, 5, "execution-failed");
+    let value: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(value["error"]["message"], "Claude fixture inference failed");
+}
+
+#[test]
 fn real_binary_rejects_a_zero_exit_claude_subscription_refusal() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");

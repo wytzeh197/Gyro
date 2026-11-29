@@ -6,14 +6,13 @@ use crate::{
         TaskDefinitionResult, TestTreeItemResult,
     },
     workspace::files::{
-        assert_workspace_path, atomic_write_workspace_file, read_bounded_regular_file,
-        read_workspace_bytes, workspace_root,
+        assert_workspace_path, atomic_write_workspace_file, read_workspace_bytes, workspace_root,
     },
 };
 use anyhow::Context;
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
+    fmt::Write,
     fs,
     path::{Path, PathBuf},
 };
@@ -150,8 +149,10 @@ pub(crate) fn push_named_task(
     ));
 }
 
-pub(crate) fn read_manifest_text(path: &Path, label: &str) -> Option<String> {
-    let (bytes, _) = read_bounded_regular_file(path, MAX_MANIFEST_SCAN_BYTES, label).ok()?;
+pub(crate) fn read_manifest_text(root: &Path, path: &Path, label: &str) -> Option<String> {
+    // Resolve directory aliases inside the project, then pin the parents for the read.
+    let path = gyro_core::security::assert_entry_inside_workspace(root, path).ok()?;
+    let (bytes, _) = read_workspace_bytes(root, &path, MAX_MANIFEST_SCAN_BYTES, label).ok()?;
     if bytes.len() > MAX_MANIFEST_SCAN_BYTES {
         return None;
     }
@@ -178,7 +179,7 @@ pub(crate) fn discover_package_script_tasks(
     if !package_json.exists() {
         return Ok(());
     }
-    let (package, _) = read_bounded_regular_file(&package_json, 1024 * 1024, "package manifest")?;
+    let (package, _) = read_workspace_bytes(root, &package_json, 1024 * 1024, "package manifest")?;
     if package.len() > 1024 * 1024 {
         anyhow::bail!("package manifest exceeds the 1 MiB size limit");
     }
@@ -204,7 +205,8 @@ pub(crate) fn discover_package_script_tasks(
 }
 
 pub(crate) fn discover_node_members(root: &Path, tasks: &mut Vec<TaskDefinitionResult>) {
-    let Some(source) = read_manifest_text(&root.join("package.json"), "package manifest") else {
+    let Some(source) = read_manifest_text(root, &root.join("package.json"), "package manifest")
+    else {
         return;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&source) else {
@@ -217,40 +219,65 @@ pub(crate) fn discover_node_members(root: &Path, tasks: &mut Vec<TaskDefinitionR
 /// directories. A pattern with `**` or more than one `*` is left unresolved.
 pub(crate) fn expand_member_glob(root: &Path, pattern: &str, manifest_name: &str) -> Vec<PathBuf> {
     let pattern = pattern.trim().trim_matches(['"', '\'']);
-    if pattern.is_empty() || pattern.contains("**") || pattern.matches('*').count() > 1 {
+    let pattern_path = Path::new(pattern);
+    if pattern.is_empty()
+        || (pattern_path.is_absolute() && !pattern_path.starts_with(root))
+        || pattern.contains("**")
+        || pattern.matches('*').count() > 1
+    {
         return Vec::new();
     }
+    let has_manifest = |member: &Path| {
+        gyro_core::security::assert_entry_inside_workspace(root, &member.join(manifest_name))
+            .ok()
+            .and_then(|path| path.symlink_metadata().ok())
+            .is_some_and(|metadata| metadata.is_file())
+    };
     if let Some(dir) = pattern.strip_suffix("/*") {
         if dir.contains('*') {
             return Vec::new();
         }
-        let Ok(entries) = fs::read_dir(root.join(dir)) else {
+        let Ok(directory) = assert_workspace_path(root, dir) else {
             return Vec::new();
         };
-        let mut found = Vec::new();
+        let Ok(entries) = fs::read_dir(directory) else {
+            return Vec::new();
+        };
+        let mut found = BTreeSet::new();
         for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
+            if !entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
+            {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
                 continue;
             };
             if name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist") {
                 continue;
             }
-            if path.join(manifest_name).is_file() {
-                found.push(path);
+            let path = root.join(dir).join(name);
+            // Keep the first members in the same sorted order as the catalog.
+            if found.len() == MAX_WORKSPACE_MEMBERS && found.last().is_some_and(|last| &path > last)
+            {
+                continue;
+            }
+            if has_manifest(&path) {
+                found.insert(path);
+                if found.len() > MAX_WORKSPACE_MEMBERS {
+                    found.pop_last();
+                }
             }
         }
-        found.sort();
-        return found;
+        return found.into_iter().collect();
     }
     if pattern.contains('*') {
         return Vec::new();
     }
     let path = root.join(pattern);
-    if path.join(manifest_name).is_file() {
+    if has_manifest(&path) {
         vec![path]
     } else {
         Vec::new()
@@ -271,6 +298,52 @@ pub(crate) fn capped_members(root: &Path, globs: &[String], manifest_name: &str)
         }
     }
     found
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn workspace_member_catalog_keeps_only_contained_manifests() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("workspace");
+    let members = root.join("members");
+    let local = root.join("sources/local");
+    let sibling = root.parent().unwrap().join("sibling");
+    fs::create_dir_all(&members).unwrap();
+    for dir in [&local, &sibling] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"fixture","scripts":{"test":"fixture"}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"fixture\"\n").unwrap();
+    }
+    symlink(&local, members.join("local")).unwrap();
+    symlink(&sibling, members.join("other")).unwrap();
+    symlink(&sibling, root.join("other-root")).unwrap();
+    fs::write(
+        root.join("package.json"),
+        r#"{"workspaces":["members/*","../sibling","other-root"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"members/*\", \"../sibling\", \"other-root\"]\n",
+    )
+    .unwrap();
+
+    let catalog = task_discover_impl(root.to_str().unwrap()).unwrap();
+    let packages: HashSet<_> = catalog
+        .iter()
+        .filter_map(|task| task.package_path.as_deref())
+        .collect();
+    assert_eq!(packages, HashSet::from(["members/local"]));
+    for id in ["package:members/local:test", "cargo:members/local:test"] {
+        assert!(catalog.iter().any(|task| task.id == id));
+    }
+    assert!(read_manifest_text(&root, &root.join("other-root/package.json"), "manifest").is_none());
 }
 
 pub(crate) fn relative_member_path(root: &Path, member: &Path) -> Option<String> {
@@ -345,7 +418,7 @@ pub(crate) fn package_json_workspace_globs(value: &serde_json::Value) -> Vec<Str
 
 pub(crate) fn node_member_globs(root: &Path, package: &serde_json::Value) -> Vec<String> {
     for name in ["pnpm-workspace.yaml", "pnpm-workspace.yml"] {
-        if let Some(source) = read_manifest_text(&root.join(name), "pnpm workspace") {
+        if let Some(source) = read_manifest_text(root, &root.join(name), "pnpm workspace") {
             let globs = pnpm_workspace_globs(&source);
             if !globs.is_empty() {
                 return globs;
@@ -395,7 +468,8 @@ pub(crate) fn discover_node_member_tasks(
         let Some(relative) = relative_member_path(root, &member) else {
             continue;
         };
-        let Some(source) = read_manifest_text(&member.join("package.json"), "package manifest")
+        let Some(source) =
+            read_manifest_text(root, &member.join("package.json"), "package manifest")
         else {
             continue;
         };
@@ -562,7 +636,7 @@ pub(crate) fn discover_cargo_tasks(root: &Path, tasks: &mut Vec<TaskDefinitionRe
     if !manifest.is_file() {
         return;
     }
-    let source = read_manifest_text(&manifest, "cargo manifest").unwrap_or_default();
+    let source = read_manifest_text(root, &manifest, "cargo manifest").unwrap_or_default();
     let workspace = cargo_is_workspace(&source);
     push_cargo_task(tasks, "cargo:build", vec!["build".into()], "build", None);
     let mut test_args = vec!["test".into()];
@@ -592,7 +666,7 @@ pub(crate) fn discover_cargo_tasks(root: &Path, tasks: &mut Vec<TaskDefinitionRe
 }
 
 pub(crate) fn discover_cargo_members(root: &Path, tasks: &mut Vec<TaskDefinitionResult>) {
-    let Some(source) = read_manifest_text(&root.join("Cargo.toml"), "cargo manifest") else {
+    let Some(source) = read_manifest_text(root, &root.join("Cargo.toml"), "cargo manifest") else {
         return;
     };
     if !cargo_is_workspace(&source) {
@@ -602,7 +676,7 @@ pub(crate) fn discover_cargo_members(root: &Path, tasks: &mut Vec<TaskDefinition
         let Some(relative) = relative_member_path(root, &member) else {
             continue;
         };
-        let Some(manifest) = read_manifest_text(&member.join("Cargo.toml"), "cargo manifest")
+        let Some(manifest) = read_manifest_text(root, &member.join("Cargo.toml"), "cargo manifest")
         else {
             continue;
         };
@@ -673,7 +747,7 @@ pub(crate) fn discover_makefile_tasks(root: &Path, tasks: &mut Vec<TaskDefinitio
     else {
         return;
     };
-    let Some(source) = read_manifest_text(&makefile, "makefile") else {
+    let Some(source) = read_manifest_text(root, &makefile, "makefile") else {
         return;
     };
     for target in makefile_targets(&source) {
@@ -735,7 +809,7 @@ pub(crate) fn discover_justfile_tasks(root: &Path, tasks: &mut Vec<TaskDefinitio
     else {
         return;
     };
-    let Some(source) = read_manifest_text(&justfile, "justfile") else {
+    let Some(source) = read_manifest_text(root, &justfile, "justfile") else {
         return;
     };
     for recipe in justfile_recipes(&source) {
@@ -761,7 +835,7 @@ pub(crate) fn discover_python_tasks(root: &Path, tasks: &mut Vec<TaskDefinitionR
         return;
     }
     let uses_uv = root.join("uv.lock").is_file();
-    let manifest = read_manifest_text(&pyproject, "python manifest");
+    let manifest = read_manifest_text(root, &pyproject, "python manifest");
     let uses_poetry = manifest
         .as_deref()
         .is_some_and(|source| source.contains("[tool.poetry"));
@@ -839,7 +913,7 @@ pub(crate) fn discover_deno_tasks(root: &Path, tasks: &mut Vec<TaskDefinitionRes
     if !deno_json.is_file() {
         return;
     }
-    let Some(source) = read_manifest_text(&deno_json, "deno manifest") else {
+    let Some(source) = read_manifest_text(root, &deno_json, "deno manifest") else {
         return;
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&source) else {
@@ -1166,6 +1240,22 @@ pub(crate) fn test_tree_from_tasks(tasks: &[TaskDefinitionResult]) -> Vec<TestTr
 }
 
 pub(crate) fn content_hash(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut hex = String::with_capacity(digest.as_ref().len() * 2);
+    for byte in digest.as_ref() {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
+}
+
+#[test]
+fn workspace_hash_matches_existing_sha256_receipts() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = b"workspace source \"quote\" \0\xf0\x9f\xa7\xaa".repeat(8192);
+    for size in [0, 1, 55, 56, 63, 64, 65, 4096, bytes.len()] {
+        let input = &bytes[..size];
+        let previous = format!("{:x}", Sha256::digest(input));
+        assert_eq!(content_hash(input), previous);
+    }
 }

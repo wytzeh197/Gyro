@@ -88,7 +88,7 @@ import {
 import { normalizeProjectPath } from "./session-listing";
 import {
   readBoundedLocalStorage,
-  readStoredAppearance,
+  readInitialAppearance,
   safeSetLocalStorage,
   saveAppearancePreferences,
 } from "./ui-storage";
@@ -379,8 +379,6 @@ export const WORKBENCH_PERSIST_DEBOUNCE_MS = 500;
 
 export const WORKBENCH_PERSIST_IDLE_TIMEOUT_MS = 1_500;
 
-export const TERMINAL_POLL_INTERVAL_MS = 100;
-
 export type BrowserPreviewCheck = {
   reachable: boolean;
   statusCode?: number;
@@ -400,8 +398,6 @@ export type OllamaDiscovery = {
     supportsTools: boolean;
   }>;
 };
-
-export const TERMINAL_CHAT_BUSY_POLL_INTERVAL_MS = 100;
 
 export const MAX_PERSISTED_TERMINAL_OUTPUT_CHARS = 8_000;
 
@@ -502,7 +498,7 @@ export function loadInitialWorkbenchState(): WorkbenchState {
   return applyLaunchView(
     recoverDurableEditRecovery(recoverWorkspaceBuffers({
       ...stored,
-      preferences: { ...stored.preferences, ...readStoredAppearance() },
+      preferences: { ...stored.preferences, ...readInitialAppearance() },
     })),
   );
 }
@@ -696,6 +692,7 @@ export function normalizeStoredDestination(
     destination === "tools" ||
     destination === "settings" ||
     destination === "automations" ||
+    destination === "artifacts" ||
     destination === "providers" ||
     destination === "onboarding"
   ) {
@@ -2240,36 +2237,47 @@ export function providerLabelForId(
   );
 }
 
+const APPROVAL_PROVIDER_NAMES: Record<string, string> = {
+  openai: "Codex",
+  anthropic: "Claude",
+  kimi: "Kimi",
+  xai: "Grok",
+  cursor: "Cursor",
+  gemini: "Gemini",
+  antigravity: "Google Antigravity",
+  opencode: "OpenCode",
+  ollama: "Ollama",
+  deepseek: "DeepSeek",
+  mistral: "Mistral",
+  openrouter: "OpenRouter",
+};
+
 export function approvalNotificationCopy(
   config: GyroConfig,
   mode: "auto" | "direct" | "gated",
 ) {
+  const providerId = config.selectedProviderId ?? "";
   const providerName =
-    config.selectedProviderId === "anthropic"
-      ? "Claude"
-      : config.selectedProviderId === "kimi"
-        ? "Kimi"
-        : config.selectedProviderId === "xai"
-          ? "Grok"
-          : config.selectedProviderId === "antigravity"
-            ? "Google Antigravity"
-            : "Codex";
+    APPROVAL_PROVIDER_NAMES[providerId] ??
+    config.modelProviders.find((provider) => provider.id === providerId)
+      ?.displayName ??
+    "The agent";
   if (mode === "gated") {
     return {
-      title: "Ask for approval",
+      title: "Ask for Approval",
       detail: `${providerName} will ask before commands and file edits.`,
     };
   }
 
   if (mode === "auto") {
     return {
-      title: "Approve for me",
-      detail: `${providerName} can work without prompts inside the workspace boundary.`,
+      title: "Approve for Me",
+      detail: `${providerName} can do routine work without prompts. Riskier actions still ask.`,
     };
   }
 
   return {
-    title: "Full access",
+    title: "Full Access",
     detail: `${providerName} can run commands and apply edits without prompts.`,
   };
 }

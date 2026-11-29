@@ -131,6 +131,12 @@ fn secure_transaction_at<T>(
     account: &str,
     body: impl FnOnce(Option<&str>) -> Result<T>,
 ) -> Result<T> {
+    if matches!(
+        fs::symlink_metadata(dir.join(FILE_NAME)),
+        Err(ref error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return body(None);
+    }
     with_store(dir, true, |store| {
         let result = body(store.entries.get(account).map(String::as_str))?;
         store.entries.remove(account);
@@ -143,6 +149,15 @@ fn with_store<T>(
     write_back: bool,
     body: impl FnOnce(&mut Store) -> Result<T>,
 ) -> Result<T> {
+    let path = dir.join(FILE_NAME);
+    if !write_back
+        && matches!(
+            fs::symlink_metadata(&path),
+            Err(ref error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    {
+        return body(&mut Store::default());
+    }
     crate::paths::ensure_private_directory(dir)?;
     let lock_path = dir.join(LOCK_NAME);
     let lock = OpenOptions::new()
@@ -222,8 +237,14 @@ fn lock_exclusive(file: &File) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            bail!("could not lock saved secrets");
+        loop {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                bail!("could not lock saved secrets");
+            }
         }
     }
     #[cfg(not(unix))]

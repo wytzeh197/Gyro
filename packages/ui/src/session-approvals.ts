@@ -22,22 +22,64 @@ function turnId(event: SessionEvent) {
 }
 
 function latestNativeTurnEvents(events: SessionEvent[]) {
-  events = events.filter(Boolean);
-  const start = events.findLastIndex((event) => event.kind === "user-message");
+  const start = events.findLastIndex((event) => event?.kind === "user-message");
   if (start < 0 || payloadOf(events[start]!).historical === true) return [];
   const currentTurnId = turnId(events[start]!) ?? events[start]!.id;
-  return events
-    .slice(start)
-    .filter(
-      (event) =>
-        payloadOf(event).historical !== true &&
-        (!turnId(event) || turnId(event) === currentTurnId),
-    );
+  const currentTurn: SessionEvent[] = [];
+  for (let index = start; index < events.length; index++) {
+    const event = events[index];
+    if (!event || payloadOf(event).historical === true) continue;
+    const owner = turnId(event);
+    if (!owner || owner === currentTurnId) currentTurn.push(event);
+  }
+  return currentTurn;
+}
+
+/** Provider requests expire with the run that was interrupted. File proposals stay reviewable. */
+export function reconcileInterruptedProviderApprovals(events: SessionEvent[]) {
+  const interruptedTurns = new Set<string>();
+  for (const event of events) {
+    const payload = payloadOf(event);
+    const turn = turnId(event);
+    if (
+      turn &&
+      event.kind === "system-event" &&
+      payload.kind === "provider-status" &&
+      payload.status === "failed" &&
+      payload.recoveryKind === "interrupted" &&
+      payload.historical !== true
+    ) {
+      interruptedTurns.add(`${event.sessionId}:${turn}`);
+    }
+  }
+  if (!interruptedTurns.size) return events;
+  return events.map((event) => {
+    if (event.kind !== "approval-requested") return event;
+    const payload = payloadOf(event);
+    if (
+      !interruptedTurns.has(`${event.sessionId}:${turnId(event)}`) ||
+      payload.historical === true ||
+      (payload.kind !== "provider-tool-approval" && payload.kind !== "capability-approval") ||
+      !["pending", "waiting", "requested"].includes(String(payload.status ?? "pending"))
+    ) {
+      return event;
+    }
+    return {
+      ...event,
+      payload: {
+        ...payload,
+        status: "cancelled",
+        error: "This turn ended before the approval was decided.",
+      },
+    };
+  });
 }
 
 /** Navigation reflects the latest turn's reconciled approvals, never imported history. */
 export function pendingSessionApprovals(events: SessionEvent[]) {
-  return pendingSubagentApprovals(latestNativeTurnEvents(events));
+  const turn = latestNativeTurnEvents(events);
+  if (!turn.some((event) => event.kind === "approval-requested")) return [];
+  return pendingSubagentApprovals(reconcileInterruptedProviderApprovals(turn));
 }
 
 export function sessionApprovalCounts(

@@ -4,7 +4,7 @@ use crate::{
     stores::{open_store, parse_uuid, to_string},
 };
 use gyro_core::mutation_approval_payload;
-use gyro_core::{SessionEvent, SessionEventKind, SessionStore};
+use gyro_core::{measure_proposal_line_counts, SessionEvent, SessionEventKind, SessionStore};
 use serde::Serialize;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -35,9 +35,12 @@ pub(super) fn read_session_events_blocking(
         .clamp(1, MAX_DESKTOP_SESSION_EVENTS_READ);
     if let Some(before_event_id) = before_event_id {
         let before = parse_uuid(&before_event_id)?;
-        let page = store
+        let mut page = store
             .read_events_before(session_id, before, page_limit)
             .map_err(to_string)?;
+        // Older pages can still hold a pending edit. Measure it the same way
+        // the recent page does, and only in memory.
+        annotate_pending_line_counts(&store, &mut page.events);
         return Ok(SessionEventsReadResult {
             events: page.events,
             context_events: Vec::new(),
@@ -106,6 +109,7 @@ fn read_session_events_from_store(
         .count();
     let has_more_before = content_events >= max_recent_events;
     recover_pending_approvals(store, session_id, &mut events)?;
+    annotate_pending_line_counts(store, &mut events);
     Ok(SessionEventsReadResult {
         events,
         context_events,
@@ -147,6 +151,52 @@ fn recover_pending_approvals(
         events.push(recovered);
     }
     Ok(())
+}
+
+/// Fill line counts onto pending approvals that were stored before measurement.
+///
+/// The numbers stay on the in-memory page. A proposal whose base has moved is
+/// left unmeasured rather than labeled with another chat's working tree.
+fn annotate_pending_line_counts(store: &SessionStore, events: &mut [SessionEvent]) {
+    for event in events {
+        if event.kind != SessionEventKind::ApprovalRequested {
+            continue;
+        }
+        let Some(proposal_id) = pending_unmeasured_proposal_id(&event.payload) else {
+            continue;
+        };
+        let Ok(Some(proposal)) = store.get_mutation_proposal(proposal_id) else {
+            continue;
+        };
+        let Some((additions, deletions)) = measure_proposal_line_counts(&proposal) else {
+            continue;
+        };
+        let Some(object) = event.payload.as_object_mut() else {
+            continue;
+        };
+        object.insert(
+            "fileChanges".into(),
+            serde_json::json!([{
+                "path": proposal.path,
+                "additions": additions,
+                "deletions": deletions,
+            }]),
+        );
+    }
+}
+
+fn pending_unmeasured_proposal_id(payload: &serde_json::Value) -> Option<Uuid> {
+    let object = payload.as_object()?;
+    if object.get("kind")?.as_str()? != "mutation-approval" {
+        return None;
+    }
+    if object.get("status").and_then(serde_json::Value::as_str) != Some("pending") {
+        return None;
+    }
+    if object.get("fileChanges").is_some() {
+        return None;
+    }
+    Uuid::parse_str(object.get("proposalId")?.as_str()?).ok()
 }
 
 fn event_mutation_proposal_id(event: &SessionEvent) -> Option<Uuid> {

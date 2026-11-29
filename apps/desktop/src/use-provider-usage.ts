@@ -1,3 +1,4 @@
+import { routineRefresh } from "./mac-resources";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -199,7 +200,7 @@ export function useProviderUsage(options: {
       }
     };
     refreshInBackground();
-    const interval = window.setInterval(
+    const stop = routineRefresh(
       refreshInBackground,
       PROVIDER_USAGE_REFRESH_INTERVAL_MS,
     );
@@ -207,7 +208,7 @@ export function useProviderUsage(options: {
     window.addEventListener("online", refreshInBackground);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      window.clearInterval(interval);
+      stop();
       window.removeEventListener("focus", refreshInBackground);
       window.removeEventListener("online", refreshInBackground);
       document.removeEventListener("visibilitychange", refreshWhenVisible);

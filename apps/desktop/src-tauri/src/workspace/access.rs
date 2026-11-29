@@ -63,18 +63,22 @@ pub(crate) fn open_root(app: &tauri::AppHandle, path: &str) -> Result<(), String
     if !root.is_dir() {
         return Err("Workspace root is not a directory".into());
     }
-    let mut access = access()?;
-    if access.grants.as_ref().unwrap().allows(&root) {
-        return Ok(());
-    }
     let picked = app.asset_protocol_scope().is_allowed(&root);
-    if !picked {
-        if access.declined.contains(&root) {
+    {
+        let access = access()?;
+        if access.grants.as_ref().unwrap().allows(&root) {
+            return Ok(());
+        }
+        if !picked && access.declined.contains(&root) {
             return Err(
                 "Folder access was cancelled. Choose the folder with Open Folder to grant access."
                     .into(),
             );
         }
+    }
+    if !picked {
+        // Never hold the global ACCESS mutex across a blocking OS modal dialog,
+        // or every unrelated workspace read/write stalls until the user clicks.
         let allowed = app
             .dialog()
             .message(format!(
@@ -88,9 +92,14 @@ pub(crate) fn open_root(app: &tauri::AppHandle, path: &str) -> Result<(), String
             ))
             .blocking_show();
         if !allowed {
+            let mut access = access()?;
             access.declined.insert(root);
             return Err("Folder access was cancelled".into());
         }
+    }
+    let mut access = access()?;
+    if access.grants.as_ref().unwrap().allows(&root) {
+        return Ok(());
     }
     // Commit before publishing authority, so a failed write cannot silently
     // turn a one-time prompt into a grant that disappears on restart.
@@ -110,11 +119,12 @@ pub(crate) fn open_root(app: &tauri::AppHandle, path: &str) -> Result<(), String
     Ok(())
 }
 
-pub(crate) fn require_root(app: &tauri::AppHandle, root: &str) -> Result<(), String> {
+pub(crate) fn require_root(app: &tauri::AppHandle, root: &str) -> Result<PathBuf, String> {
     let path = Path::new(root)
         .canonicalize()
         .map_err(crate::stores::to_string)?;
-    require_resolved(app, &path)
+    require_resolved(app, &path)?;
+    Ok(path)
 }
 
 pub(crate) fn require_path(

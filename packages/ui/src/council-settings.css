@@ -116,8 +116,8 @@
 .gyro-council-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
   border: 0;
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-muted);
@@ -175,7 +175,42 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 24px;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  max-width: min(100%, 540px);
+}
+.gyro-role-target-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gyro-role-target-picker > .gyro-council-seat-pick {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.gyro-role-fast-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-sm);
+  color: var(--gyro-muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--gyro-font-caption);
+  font-weight: 500;
+  cursor: pointer;
+}
+.gyro-role-fast-toggle:hover {
+  color: var(--gyro-text);
+  border-color: var(--gyro-border);
+}
+.gyro-role-fast-toggle.is-active {
+  color: var(--gyro-accent);
+  border-color: var(--gyro-accent);
+  background: color-mix(in srgb, var(--gyro-accent) 12%, transparent);
 }
 .gyro-council-seat-row select {
   width: 100%;
@@ -194,15 +229,24 @@
 .gyro-council-button {
   display: inline-flex;
   align-items: center;
-  min-height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--gyro-border-strong);
-  border-radius: var(--gyro-radius-sm);
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--gyro-border);
+  border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   background: var(--gyro-control-bg);
   font: inherit;
   font-size: var(--gyro-font-caption);
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color var(--gyro-motion-fast) var(--gyro-ease),
+    border-color var(--gyro-motion-fast) var(--gyro-ease),
+    color var(--gyro-motion-fast) var(--gyro-ease);
+}
+.gyro-council-button:hover:not(:disabled) {
+  background: var(--gyro-control-hover);
+  border-color: var(--gyro-border-heavy);
 }
 .gyro-council-button.is-quiet {
   border-color: transparent;
@@ -269,43 +313,48 @@
 .gyro-council-roles {
   display: grid;
   gap: 0;
-  margin: 2px 0 6px;
-  border: 1px solid var(--gyro-border-soft);
-  border-radius: var(--gyro-radius-md);
+  margin: var(--gyro-space-standard) 0 var(--gyro-space-card);
+  border: 1px solid var(--gyro-border);
+  border-radius: var(--gyro-radius-lg);
+  background: color-mix(in srgb, var(--gyro-text) 2.2%, transparent);
   overflow: hidden;
 }
 .gyro-council-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 2px;
-  padding: 4px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--gyro-border-soft);
 }
 .gyro-council-tab {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 24px;
-  padding: 0 9px;
+  min-height: 26px;
+  padding: 0 10px;
   border: 0;
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-muted);
   background: transparent;
   font: inherit;
   font-size: var(--gyro-font-caption);
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color var(--gyro-motion-fast) var(--gyro-ease),
+    color var(--gyro-motion-fast) var(--gyro-ease);
 }
 .gyro-council-tab:hover {
   color: var(--gyro-text);
-  background: var(--gyro-control-hover);
+  background: var(--gyro-quiet-hover);
 }
 .gyro-council-tab[aria-selected="true"] {
   color: var(--gyro-text);
-  background: var(--gyro-control-bg);
-  box-shadow: inset 0 0 0 1px var(--gyro-border-strong);
+  background: var(--gyro-quiet-active);
+  box-shadow: none;
 }
 .gyro-council-tab:focus-visible {
-  outline: 2px solid var(--gyro-focus-ring, var(--gyro-accent));
+  outline: 2px solid var(--gyro-focus-ring);
   outline-offset: -2px;
 }
 .gyro-council-tab.is-add {
@@ -314,11 +363,12 @@
 .gyro-council-tab-dot {
   width: 5px;
   height: 5px;
-  border-radius: 50%;
+  border-radius: var(--gyro-radius-pill);
   background: var(--gyro-accent);
 }
 .gyro-council-roles .gyro-council-editor {
-  padding: 10px 12px 12px;
+  gap: 12px;
+  padding: 14px 16px 16px;
   background: transparent;
 }
 .gyro-council-description {
@@ -355,9 +405,11 @@
   gap: 7px;
   min-width: 0;
 }
-.gyro-council-seat-pick > :last-child {
+.gyro-council-seat-pick > :last-child,
+.gyro-council-seat-pick > .gyro-settings-choice {
   flex: 1;
   min-width: 0;
+  width: 100%;
 }
 :is(.gyro-council-seat-pick, .gyro-council-preflight-model, .gyro-council-seat-label) .gyro-provider-logo {
   flex: none;

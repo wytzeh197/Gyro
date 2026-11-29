@@ -206,10 +206,15 @@ assert.ok(
 // A subscription catches up before delivering frames that raced the snapshot.
 let finishCatchup;
 let catchupWatch;
+let rejectWatchListener = false;
 const catchupListeners = new Set();
+const stoppedWatches = [];
 const catchupPorts = {
   async invoke(command, args) {
-    if (command === "remote_host_watch") catchupWatch = args?.watchId;
+    if (command === "remote_host_watch") {
+      if (args.sessionId) catchupWatch = args.watchId;
+      else stoppedWatches.push(args.watchId);
+    }
     if (args?.request?.operation.op === "hello")
       return { capabilities: ["liveCatchup"] };
     if (args?.request?.operation.op === "snapshot")
@@ -219,6 +224,7 @@ const catchupPorts = {
     return {};
   },
   async listen(_event, handler) {
+    if (rejectWatchListener) throw new Error("listener unavailable");
     catchupListeners.add(handler);
     return () => catchupListeners.delete(handler);
   },
@@ -230,18 +236,21 @@ const opening = catchup.subscribe("running-chat", (event) =>
   caught.push(event.payload.sequence),
 );
 await new Promise((resolve) => setTimeout(resolve, 0));
-for (const handler of catchupListeners)
-  handler({
-    payload: {
-      hostId: "catchup-host",
-      watchId: catchupWatch,
-      event: {
-        sessionId: "running-chat",
-        topic: "provider",
-        payload: { sequence: 12 },
+const emitCatchupFrame = (sequence) => {
+  for (const handler of catchupListeners)
+    handler({
+      payload: {
+        hostId: "catchup-host",
+        watchId: catchupWatch,
+        event: {
+          sessionId: "running-chat",
+          topic: "provider",
+          payload: { sequence },
+        },
       },
-    },
-  });
+    });
+};
+emitCatchupFrame(12);
 assert.deepEqual(caught, [], "live frames wait while catch-up is in flight");
 finishCatchup({ liveEvents: [{ sequence: 10 }, { sequence: 11 }] });
 const closeCatchup = await opening;
@@ -251,6 +260,19 @@ assert.deepEqual(
   "catch-up is delivered before newer live frames",
 );
 closeCatchup();
+const resynced = [];
+const overflowing = catchup.subscribe("running-chat", (event) =>
+  resynced.push(event.topic),
+);
+await new Promise((resolve) => setTimeout(resolve, 0));
+for (let sequence = 0; sequence < 600; sequence++) emitCatchupFrame(sequence);
+finishCatchup({ liveEvents: [{ sequence: 10 }] });
+await overflowing;
+assert.deepEqual(resynced, ["provider", "resync"], "overflow requests a fresh snapshot");
+const activeWatch = catchupWatch;
+rejectWatchListener = true;
+await assert.rejects(catchup.subscribe("next-chat", () => {}), /listener unavailable/);
+assert.ok(stoppedWatches.includes(activeWatch), "replacing a listener stops the old host watch even if the replacement fails");
 catchup.dispose();
 assert.equal(
   catchupListeners.size,

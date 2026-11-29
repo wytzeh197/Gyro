@@ -165,21 +165,20 @@ fn spawn_message_reader(
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         loop {
-            let message = match read_protocol_frame(
+            let message = match with_protocol_frame(
                 &mut reader,
                 options.max_frame_bytes,
                 options.wire_format,
+                |line| serde_json::from_slice(line),
             ) {
-                Ok(Some(line)) => {
-                    serde_json::from_slice(&line).map_err(|error| match options.wire_format {
-                        CodexWireFormat::Desktop => {
-                            format!("Codex app server returned invalid JSON: {error}")
-                        }
-                        CodexWireFormat::Cli => {
-                            format!("Codex app-server returned invalid JSON: {error}")
-                        }
-                    })
-                }
+                Ok(Some(parsed)) => parsed.map_err(|error| match options.wire_format {
+                    CodexWireFormat::Desktop => {
+                        format!("Codex app server returned invalid JSON: {error}")
+                    }
+                    CodexWireFormat::Cli => {
+                        format!("Codex app-server returned invalid JSON: {error}")
+                    }
+                }),
                 Ok(None) => Err(match options.wire_format {
                     CodexWireFormat::Desktop => {
                         let tail = stderr_tail
@@ -218,7 +217,18 @@ pub fn read_protocol_frame<R: BufRead>(
     max_bytes: usize,
     wire: CodexWireFormat,
 ) -> Result<Option<Vec<u8>>, String> {
-    let mut line = Vec::with_capacity(max_bytes.min(8 * 1024));
+    with_protocol_frame(reader, max_bytes, wire, |line| line.to_vec())
+}
+
+/// Most token frames fit in the pipe reader's existing buffer. Only a frame
+/// that spans multiple reads needs a separate allocation before decoding.
+fn with_protocol_frame<R: BufRead, T>(
+    reader: &mut R,
+    max_bytes: usize,
+    wire: CodexWireFormat,
+    decode: impl FnOnce(&[u8]) -> T,
+) -> Result<Option<T>, String> {
+    let mut line = Vec::new();
     loop {
         let available = reader.fill_buf().map_err(|error| match wire {
             CodexWireFormat::Desktop => format!("could not read protocol data: {error}"),
@@ -240,7 +250,7 @@ pub fn read_protocol_frame<R: BufRead>(
                 })
             };
         }
-        let newline = available.iter().position(|byte| *byte == b'\n');
+        let newline = memchr::memchr(b'\n', available);
         let consumed = newline.map_or(available.len(), |index| index + 1);
         let payload_len = newline.unwrap_or(consumed);
         if line
@@ -257,14 +267,19 @@ pub fn read_protocol_frame<R: BufRead>(
                 }
             });
         }
+        if newline.is_some() {
+            let frame = if line.is_empty() {
+                &available[..payload_len]
+            } else {
+                line.extend_from_slice(&available[..payload_len]);
+                &line[..]
+            };
+            let value = decode(frame.strip_suffix(b"\r").unwrap_or(frame));
+            reader.consume(consumed);
+            return Ok(Some(value));
+        }
         line.extend_from_slice(&available[..payload_len]);
         reader.consume(consumed);
-        if newline.is_some() {
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            return Ok(Some(line));
-        }
     }
 }
 
@@ -413,6 +428,10 @@ pub struct CodexClient {
     pub stderr_output: std::sync::Arc<std::sync::Mutex<String>>,
 }
 impl CodexClient {
+    pub(super) fn process(&mut self) -> &mut crate::process_guard::GuardedChild {
+        &mut self.child.child
+    }
+
     pub fn spawn(
         command: std::process::Command,
         options: CodexClientOptions,
@@ -586,6 +605,18 @@ mod client_tests {
                 .contains("limit"));
             let mut partial = std::io::Cursor::new(b"{}");
             assert!(read_protocol_frame(&mut partial, 4, wire).is_err());
+            // Exercise both the borrowed-buffer and multi-read paths, including
+            // a CRLF split across reads and multiple frames in one buffer.
+            for capacity in 1..=12 {
+                let mut input = BufReader::with_capacity(capacity, &b"{}\r\n[12]\n\n"[..]);
+                for expected in [&b"{}"[..], &b"[12]"[..], &b""[..]] {
+                    assert_eq!(
+                        read_protocol_frame(&mut input, 4, wire).unwrap().as_deref(),
+                        Some(expected)
+                    );
+                }
+                assert!(read_protocol_frame(&mut input, 4, wire).unwrap().is_none());
+            }
         }
     }
 

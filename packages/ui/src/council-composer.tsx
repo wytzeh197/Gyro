@@ -1,4 +1,4 @@
-import { Check, Users, X } from "lucide-react";
+import { Check, Users, X } from "./icons";
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
   normalizedCouncilConfig,
@@ -96,7 +96,7 @@ export function CouncilPreflight({
     </span>
   );
   const models = resolution.seats.map((seat, index) => (
-    <span key={seat.providerId}>
+    <span key={`${seat.providerId}-${seat.modelId ?? ""}-${index}`}>
       {index > 0 ? ", " : null}
       {named(seat.providerId, seat.modelLabel ?? seat.providerLabel ?? seat.providerId)}
     </span>

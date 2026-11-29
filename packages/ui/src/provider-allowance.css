@@ -1,44 +1,33 @@
 .gyro-connected-provider-strip {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 20px;
-  padding: 20px 24px;
+  gap: var(--gyro-space-panel);
+  padding: var(--gyro-space-panel) var(--gyro-space-section);
   background: var(--gyro-settings-card, var(--gyro-pane));
-  border: 1px solid var(--gyro-border-soft);
+  border: var(--gyro-hairline) solid var(--gyro-border-heavy);
   border-radius: var(--gyro-radius-lg);
 }
-.gyro-connected-provider-copy > div {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
+.gyro-connected-provider-strip + .gyro-provider-table {
+  margin-top: var(--gyro-space-section);
 }
 .gyro-connected-provider-copy h2 {
   margin: 0;
   font-size: var(--gyro-font-chrome);
-  font-weight: 600;
+  font-weight: var(--gyro-weight-semibold);
   line-height: 1.4;
 }
-.gyro-connected-provider-copy > div > span {
-  border: 1px solid var(--gyro-border-soft);
-  border-radius: var(--gyro-radius-pill);
-  padding: 3px 9px;
-  color: var(--gyro-muted);
-  font-size: var(--gyro-font-caption);
-  white-space: nowrap;
-}
 .gyro-connected-provider-copy p {
-  margin: 6px 0 0;
-  color: var(--gyro-muted);
+  margin: var(--gyro-space-compact) 0 0;
+  color: var(--gyro-text-secondary);
   font-size: var(--gyro-font-micro);
   line-height: 1.5;
 }
 .gyro-connected-provider-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: var(--gyro-space-panel);
   list-style: none;
   padding: 0;
   margin: 0;
@@ -51,11 +40,13 @@
   display: flex;
   align-items: center;
   flex-direction: column;
-  gap: 7px;
-  min-width: 80px;
+  gap: var(--gyro-space-standard);
+  min-width: calc(var(--gyro-space-panel) * 5);
   border-radius: var(--gyro-radius-lg);
-  outline-offset: 5px;
-  --allowance-color: var(--gyro-success);
+  outline-offset: var(--gyro-space-compact);
+  /* A normal quota is a meter, not a success. Warning and critical keep
+     the status colors. */
+  --allowance-color: var(--gyro-text);
 }
 .gyro-provider-allowance.is-warning {
   --allowance-color: var(--gyro-warn);
@@ -70,8 +61,8 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: calc(64px * var(--gyro-ui-scale, 1));
-  height: calc(64px * var(--gyro-ui-scale, 1));
+  width: calc(var(--gyro-space-panel) * 4);
+  height: calc(var(--gyro-space-panel) * 4);
 }
 .gyro-provider-allowance-meter {
   position: absolute;
@@ -79,74 +70,82 @@
   width: 100%;
   height: 100%;
   fill: none;
-  stroke-width: 5;
+  stroke-width: calc(var(--gyro-space-compact) * var(--gyro-ui-scale, 1));
 }
 .gyro-provider-allowance-track {
-  stroke: var(--gyro-border-soft);
+  stroke: var(--gyro-border-heavy);
 }
 .gyro-provider-allowance-value {
   stroke: var(--allowance-color);
   stroke-linecap: round;
 }
 .gyro-provider-allowance-ring .gyro-provider-logo {
-  width: calc(30px * var(--gyro-ui-scale, 1));
-  height: calc(30px * var(--gyro-ui-scale, 1));
+  width: calc(var(--gyro-space-section) + var(--gyro-space-group));
+  height: calc(var(--gyro-space-section) + var(--gyro-space-group));
   font-size: var(--gyro-font-heading);
 }
 .gyro-provider-allowance-ring .gyro-provider-logo svg {
-  width: calc(30px * var(--gyro-ui-scale, 1));
-  height: calc(30px * var(--gyro-ui-scale, 1));
+  width: calc(var(--gyro-space-section) + var(--gyro-space-group));
+  height: calc(var(--gyro-space-section) + var(--gyro-space-group));
 }
 .gyro-provider-allowance-label {
-  color: var(--gyro-text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  color: var(--gyro-text-secondary);
   font-size: var(--gyro-font-caption);
-  line-height: 1.4;
-  font-weight: 500;
+  line-height: 1.3;
+  font-weight: var(--gyro-weight-medium);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+.gyro-provider-allowance-name {
+  color: var(--gyro-text-primary);
+  font-weight: var(--gyro-weight-semibold);
+}
 .gyro-provider-allowance > small {
   font-size: var(--gyro-font-tiny);
-  color: var(--gyro-muted);
+  color: var(--gyro-text-secondary);
 }
 .gyro-provider-allowance-tooltip {
-  --gyro-allowance-tooltip-duration: calc(var(--gyro-premium-motion-fast) * var(--gyro-exit-motion-factor));
+  --gyro-allowance-tooltip-duration: calc(var(--gyro-motion-fast) * var(--gyro-exit-motion-factor));
   position: absolute;
   z-index: 30;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + var(--gyro-space-group));
   left: 0;
   /* display (not visibility) while closed: a hidden box still widens the
      card's scroll area. allow-discrete keeps the fade. */
   display: none;
   opacity: 0;
-  transition: opacity var(--gyro-allowance-tooltip-duration) var(--gyro-premium-ease),
+  transition: opacity var(--gyro-allowance-tooltip-duration) var(--gyro-ease),
     display var(--gyro-allowance-tooltip-duration) allow-discrete;
   box-sizing: border-box;
-  width: 200px;
-  max-width: calc(100vw - 24px);
+  width: calc(var(--gyro-space-section) * 10);
+  max-width: calc(100vw - var(--gyro-space-section));
   overflow-wrap: anywhere;
-  border: 1px solid var(--gyro-border);
+  border: var(--gyro-hairline) solid var(--gyro-border);
   border-radius: var(--gyro-radius-lg);
-  padding: 8px 10px;
-  background: var(--gyro-pane);
-  box-shadow: 0 5px 18px #0003;
+  padding: var(--gyro-space-standard) var(--gyro-space-group);
+  background: var(--gyro-elevated);
+  box-shadow: var(--gyro-shadow-popover);
   font-size: var(--gyro-font-micro);
   line-height: 1.5;
   pointer-events: none;
 }
 .gyro-provider-allowance-tooltip strong {
   display: block;
-  font-weight: 600;
+  font-weight: var(--gyro-weight-semibold);
 }
 .gyro-provider-allowance-tooltip > span {
   display: block;
   color: var(--gyro-muted);
   white-space: pre-line;
-  margin-top: 3px;
+  margin-top: var(--gyro-space-compact);
 }
 .gyro-provider-allowance:is(:hover, :focus-visible)
   .gyro-provider-allowance-tooltip {
-  --gyro-allowance-tooltip-duration: var(--gyro-premium-motion-fast);
+  --gyro-allowance-tooltip-duration: var(--gyro-motion-fast);
   display: block;
   opacity: 1;
   @starting-style {
@@ -155,11 +154,11 @@
 }
 @media (max-width: 720px) {
   .gyro-connected-provider-strip {
-    padding: 16px;
-    gap: 16px;
+    padding: var(--gyro-space-panel);
+    gap: var(--gyro-space-panel);
   }
   .gyro-connected-provider-list {
-    gap: 12px;
+    gap: var(--gyro-space-card);
   }
 }
 

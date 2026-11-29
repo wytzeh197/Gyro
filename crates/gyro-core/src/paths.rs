@@ -9,6 +9,7 @@ pub struct GyroPaths {
     pub logs_dir: PathBuf,
     pub mutation_journals_dir: PathBuf,
     pub browser_captures_dir: PathBuf,
+    pub artifacts_dir: PathBuf,
     pub database_path: PathBuf,
     pub config_path: PathBuf,
     pub socket_path: PathBuf,
@@ -35,6 +36,7 @@ impl GyroPaths {
         let logs_dir = base_dir.join("logs");
         let mutation_journals_dir = base_dir.join("mutation-journals");
         let browser_captures_dir = base_dir.join("browser-captures");
+        let artifacts_dir = base_dir.join("artifacts");
         Self {
             database_path: base_dir.join("gyro.sqlite3"),
             config_path: base_dir.join("config.json"),
@@ -44,6 +46,7 @@ impl GyroPaths {
             logs_dir,
             mutation_journals_dir,
             browser_captures_dir,
+            artifacts_dir,
             base_dir,
         }
     }
@@ -56,6 +59,7 @@ impl GyroPaths {
             &self.logs_dir,
             &self.mutation_journals_dir,
             &self.browser_captures_dir,
+            &self.artifacts_dir,
         ] {
             ensure_private_directory(directory)?;
         }
@@ -211,6 +215,10 @@ mod tests {
             paths.browser_captures_dir,
             PathBuf::from("/tmp/GyroTest/browser-captures")
         );
+        assert_eq!(
+            paths.artifacts_dir,
+            PathBuf::from("/tmp/GyroTest/artifacts")
+        );
     }
 
     #[test]
@@ -302,6 +310,7 @@ mod tests {
                 &paths.logs_dir,
                 &paths.mutation_journals_dir,
                 &paths.browser_captures_dir,
+                &paths.artifacts_dir,
             ] {
                 assert_eq!(
                     std::fs::metadata(directory).unwrap().permissions().mode() & 0o777,

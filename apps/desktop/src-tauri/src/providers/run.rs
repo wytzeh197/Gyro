@@ -1,12 +1,12 @@
 use crate::{
     app::config::load_config_blocking,
     capabilities::bridge::active_provider_capability_context,
-    context_compaction, delegated_agents, efficiency, goal_runner, live_model_context,
+    context_compaction, delegated_agents, efficiency, live_model_context,
     project_import_continuation,
-    provider_accounting::provider_turn_tokens,
+    provider_accounting::{provider_turn_tokens, record_provider_usage},
     provider_context::provider_context_usage_with_window,
     provider_run_cleanup::ProviderTurnFinalizer,
-    provider_timeline,
+    provider_spend_guard, provider_timeline,
     providers::{
         binding::{
             bind_provider_capability_context, bind_provider_chat_request, validate_chat_context,
@@ -15,17 +15,16 @@ use crate::{
             normal_chat_requests_plan, ChatMode, ProviderChatRequest, ProviderChatResponse,
             ProviderContextCompactionResponse,
         },
-        compaction::compact_local_provider_chat,
+        compaction::{compact_local_provider_chat, compaction_usage_context},
         events::{
             append_provider_diagnostics_event, append_provider_status_event,
             emit_provider_activity_event, emit_provider_chat_event, kimi_acp_plan_payload,
             provider_activity_event_entry, provider_chat_status_message,
-            provider_turn_has_unfinished_attempt,
         },
         markers::{
             completed_chat_artifacts, completed_plan_updates, derive_session_summary,
-            publish_streamed_session_title, strip_hidden_control_markers, suggested_title_for_turn,
-            ChatArtifactExtraction, SessionTitleExtraction,
+            strip_hidden_control_markers, suggested_title_for_turn, ChatArtifactExtraction,
+            SessionTitleExtraction,
         },
         process::provider_adapter_for,
         retry::run_provider_chat_with_retry,
@@ -47,11 +46,12 @@ use crate::{
     },
     stores::{open_store, parse_uuid, to_string},
     text::{chat_message_preview, validate_chat_message},
-    usage::guard::UsageContext,
+    usage::guard::{usage_guard_block, UsageContext},
 };
 use gyro_core::{
     timing, timing::Stage as TimingStage, GyroConfig, GyroPaths, HarnessRunStatus,
-    ProviderRunPayload, SessionEvent, SessionEventKind, UsageOrigin, WorkspaceContextSnapshot,
+    ProviderRunPayload, SessionEvent, SessionEventKind, UsageOrigin, UsageOutcome,
+    WorkspaceContextSnapshot,
 };
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
@@ -101,7 +101,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     let paths = GyroPaths::for_current_user().map_err(to_string)?;
     let config = GyroConfig::load(&paths).map_err(to_string)?;
     let requested_full_access = request.full_access;
-    bind_provider_chat_request(&mut request, &session, &config, store.paths())?;
+    bind_provider_chat_request(&mut request, &session, &config, &store)?;
     request.project_memory = Some(gyro_core::project_memory::PreparedMemoryContext {
         suggest_candidates: origin == UsageOrigin::Chat && session.parent_session_id.is_none(),
         ..Default::default()
@@ -109,13 +109,14 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     delegated_agents::restrict_request(&app, &mut request);
     // The stored goal outranks the window's copy, which may predate a clear or
     // a completion made elsewhere; the window's copy covers a failed save.
-    let events = store.read_context_events(session_id).map_err(to_string)?;
-    request.goal = session_goal::stored_or_unsaved_goal(&events, request.goal.take());
+    let goal_events = store.read_goal_events(session_id).map_err(to_string)?;
+    request.goal = session_goal::stored_or_unsaved_goal(&goal_events, request.goal.take());
     request.message = validate_chat_message(&request.message)?;
     // Automatic title ownership survives omitted markers, failed first turns,
     // retries, model switches and app restarts. Generic names start naming;
     // durable ownership decides whether it is finished. A retry may have lost
     // the window's first-send flag before initialization ever ran.
+    let mut opened_title_task = false;
     if is_generic_session_title(&session.title) {
         let fallback =
             session_title_from_message(&request.message).unwrap_or_else(|| session.title.clone());
@@ -123,6 +124,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             .begin_session_title(session_id, &session.title, &fallback, &request.message)
             .map_err(to_string)?
         {
+            opened_title_task = true;
             let _ = app.emit("gyro://session-title-updated", renamed);
         }
     }
@@ -131,6 +133,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     let _title_task = session_title_stream::TaskScope::start(
         &request.session_id,
         pending_title.as_ref().map(|(_, task)| task.as_str()),
+        opened_title_task.then_some(request.message.as_str()),
     );
     let title_before_turn = pending_title
         .as_ref()
@@ -162,18 +165,14 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         // as the composer mode. Do this before binding tool authority.
         request.mode = ChatMode::Plan;
     }
-    if requested_full_access
-        && origin == UsageOrigin::Chat
-        && session.parent_session_id.is_none()
-        && request.mode == ChatMode::Normal
-        && request.goal.is_none()
-        && request.workflow_run_id.is_none()
-        && crate::chat_permissions::permits(&app, &session, store.paths())
-    {
-        request.full_access = true;
-        request.require_command_approval = false;
-        request.require_file_edit_approval = false;
-    }
+    crate::chat_permissions::bind_execution_access(
+        &app,
+        &session,
+        store.paths(),
+        origin,
+        requested_full_access,
+        &mut request,
+    )?;
     validate_chat_context(&request)?;
     let turn_id = request.turn_id.as_deref().map(parse_uuid).transpose()?;
     let run_id = turn_id.unwrap_or_else(Uuid::new_v4);
@@ -182,10 +181,10 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     // and scanning the workspace, binding a capability context, and persisting
     // a snapshot for it are all wasted. Running the check first also means a
     // refused send no longer leaves a bound capability context behind it.
-    let turn_status = store
-        .latest_provider_status_for_turn(session_id, run_id)
+    let (turn_status, unfinished) = store
+        .provider_turn_status_for_dispatch(session_id, run_id)
         .map_err(to_string)?;
-    if provider_turn_has_unfinished_attempt(&store, session_id, run_id).map_err(to_string)? {
+    if unfinished {
         return Err(
             "this turn has an unfinished provider attempt; start a new turn to avoid replaying tools"
                 .into(),
@@ -226,15 +225,24 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     }
     let load_persisted_context = turn_status.is_some();
     timing::mark(TimingStage::WorkspaceStart);
-    if let Some(control) = app
+    let control = app
         .state::<ProviderCancellationManager>()
         .flags
         .lock()
         .map_err(to_string)?
         .get(&request.session_id)
-        .cloned()
-    {
+        .cloned();
+    if let Some(control) = control {
         *control.request.lock().map_err(to_string)? = Some(request.clone());
+        if control.live_full_access.get().is_some() {
+            crate::chat_permissions::enforce_native_mode(&control, &load_config_blocking()?)?;
+            if control.cancellation.is_cancelled() {
+                return Err(crate::providers::streaming::provider_stop_message(
+                    &app,
+                    &request.session_id,
+                ));
+            }
+        }
     }
     let _agent_scope = delegated_agents::ParentRunScope::new(&app, &request.session_id, run_id);
     // The session row read at turn start is this turn's authority for the
@@ -309,7 +317,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
                 serde_json::json!({
                     "kind": "workspace-context",
                     "schema": WorkspaceContextSnapshot::SCHEMA,
-                    "snapshot": workspace_context,
+                    "snapshot": workspace_context.as_ref(),
                     "check": bound_context.workspace_check,
                 }),
                 Some(run_id),
@@ -399,12 +407,6 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             return Err(error);
         }
     };
-    publish_streamed_session_title(&app, &request, &runner_output.response, true);
-    // Some models omit the naming instruction entirely. Repair the title with
-    // the selected model under deny-all authority, without replaying the task.
-    // Failure leaves durable pending state for a later send instead of failing
-    // a successful user response.
-    session_title_stream::repair_missing(&store, &app, &request);
     // One pass removes every GYRO_* control marker (including ones glued
     // mid-line after multi-block streams) and returns title, plan, and
     // artifacts together. Chaining the per-marker helpers would drop later
@@ -419,9 +421,34 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         #[cfg(test)]
         message: control_markers.message.clone(),
     };
+    if let Some(tokens) = session_title_stream::repair_missing(
+        &store,
+        &app,
+        &request,
+        title_extraction.title.as_deref(),
+    ) {
+        runner_output.accounted_usage = Some(tokens);
+    }
     let mut plan_payloads =
         completed_plan_updates(&runner_output.activities, control_markers.plan_updates);
     let questions = control_markers.questions;
+    let goal_update = control_markers.goal_update.and_then(|update| {
+        request
+            .goal
+            .as_ref()
+            .filter(|goal| goal.status == "active")?;
+        Some(session_goal::checked_goal_update(
+            &store,
+            session_id,
+            run_id,
+            &goal_events,
+            update,
+            questions.is_some(),
+            runner_output.answer_cut_off
+                || runner_output.paused_at_tool_budget
+                || provider_chat_cancelled(&app, &request.session_id),
+        ))
+    });
     let artifact_extraction = ChatArtifactExtraction {
         // Intermediate previews remain attached to the final reply; emitting
         // one no longer closes the turn or discards it when the answer arrives.
@@ -509,6 +536,25 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             object.insert("segments".into(), segments);
         }
         if !artifact_extraction.items.is_empty() {
+            let workspace_str = session.workspace_path.to_string_lossy();
+            let turn_id_str = turn_id.map(|id| id.to_string());
+            if let Ok(applied) = store.sync_marker_artifacts(
+                session_id,
+                &workspace_str,
+                turn_id_str.as_deref(),
+                &artifact_extraction.items,
+            ) {
+                for (artifact_id, action) in applied {
+                    crate::features::artifacts::emit_artifacts_updated(
+                        &app,
+                        session_id,
+                        &workspace_str,
+                        &artifact_id,
+                        &action,
+                        action != "deleted",
+                    );
+                }
+            }
             object.insert(
                 "artifacts".into(),
                 serde_json::Value::Array(artifact_extraction.items.clone()),
@@ -523,12 +569,8 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         if let Some(update) = control_markers.agent_update.as_ref() {
             object.insert("agentUpdate".into(), update.clone());
         }
-        if let Some(update) = control_markers
-            .goal_update
-            .as_ref()
-            .and_then(goal_runner::normalize_update)
-        {
-            object.insert("goalUpdate".into(), update);
+        if let Some(update) = goal_update.as_ref() {
+            object.insert("goalUpdate".into(), update.clone());
         }
         object.insert(
             "turnTokens".into(),
@@ -722,8 +764,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
 
     // The model may report that it met the goal, never that the goal changed:
     // the text stays the user's, only the status moves.
-    let goal_event = control_markers
-        .goal_update
+    let goal_event = goal_update
         .as_ref()
         .filter(|update| {
             update.get("status").and_then(serde_json::Value::as_str) == Some("complete")
@@ -733,10 +774,13 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             goal.status == "active"
                 && !goal.text.trim().is_empty()
                 && !provider_chat_cancelled(&app, &request.session_id)
-                && session_goal::stored_session_goal(
-                    &store.read_context_events(session_id).unwrap_or_default(),
-                )
-                .is_some_and(|current| current.status == "active" && current.text == goal.text)
+                && store.read_goal_events(session_id).is_ok_and(|current| {
+                    session_goal::goal_revision(&current)
+                        == session_goal::goal_revision(&goal_events)
+                        && session_goal::stored_session_goal(&current).is_some_and(|current| {
+                            current.status == "active" && current.text == goal.text
+                        })
+                })
         })
         .and_then(|goal| {
             let text = goal.text.trim();
@@ -750,13 +794,12 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
                         "text": text,
                         "status": "complete",
                         "source": "model",
-                        "goalVersion": session_goal::goal_revision(&events),
+                        "goalVersion": session_goal::goal_revision(&goal_events),
                     }),
                     Some(run_id),
                 )
                 .ok()
         });
-    publish_streamed_session_title(&app, &request, &runner_output.response, true);
     let renamed_session = store.get_session(session_id).ok().flatten();
     let session_summary = derive_session_summary(&assistant_event.message);
     let session = session_summary
@@ -803,9 +846,8 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     if let Some(goal_event) = goal_event {
         activity_events.push(goal_event);
     }
-    // Every adapter reaches this boundary with a durable reply and no active
-    // tool writes. Native CLIs cannot have their private context rewritten by
-    // an API loop, so compact here as well as before the next prompt.
+    // Finish queued /compact requests once the reply is durable and tool
+    // writes have ended. Check the automatic threshold on the next prompt.
     // Close request admission under the same registry lock used by /compact.
     // A click after this point waits for release and compacts independently.
     if let Ok(flags) = app.state::<ProviderCancellationManager>().flags.lock() {
@@ -816,21 +858,19 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         }
     }
     if !provider_chat_cancelled(&app, &request.session_id) {
-        let binding = store
-            .get_provider_session_binding(session_id, &request.provider_id)
-            .map_err(to_string)?;
         match super::retry::auto_compact_owned_session(
             &store,
             &app,
             &request,
-            binding,
+            None,
             UsageContext::new(origin),
+            super::retry::CompactionPoint::AfterReply,
         ) {
-            Ok((binding, compacted)) => {
-                if !compacted.is_empty() && binding.is_none() {
+            Ok(compacted) => {
+                if !compacted.activity_events.is_empty() && compacted.binding.is_none() {
                     runner_output.resume_cursor = None;
                 }
-                activity_events.extend(compacted);
+                activity_events.extend(compacted.activity_events);
             }
             Err(error) => {
                 // The answer is already saved. Keep it; a failed compaction
@@ -943,6 +983,7 @@ pub(crate) fn compact_provider_chat_blocking(
         model_id: session.model_id.clone(),
         model_label: session.model_label.clone(),
         reasoning_effort: session.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -959,7 +1000,7 @@ pub(crate) fn compact_provider_chat_blocking(
         project_memory: None,
         internal_purpose: None,
     };
-    bind_provider_chat_request(&mut request, &session, &config, store.paths())?;
+    bind_provider_chat_request(&mut request, &session, &config, &store)?;
     if request.provider_id != "openai" {
         return compact_local_provider_chat(&app, &store, &request, session_uuid, run_id);
     }
@@ -975,16 +1016,44 @@ pub(crate) fn compact_provider_chat_blocking(
     let Some(resume_cursor) = resume_cursor else {
         return compact_local_provider_chat(&app, &store, &request, session_uuid, run_id);
     };
+    let usage_context = compaction_usage_context(&store, session_uuid)?;
+    if let Some(reason) = usage_guard_block(&store, usage_context.origin, &request.provider_id) {
+        return Err(reason);
+    }
+    provider_spend_guard::prepare_call(&app, &request, &store).map_err(to_string)?;
     let activity_params = serde_json::json!({ "turnId": format!("{run_id}:{}", Uuid::new_v4()) });
     let running =
         context_compaction::codex_context_compaction_activity(&activity_params, "running");
     emit_provider_activity_event(&app, &request, &running, Some(0));
 
-    let Some(compacted) = runner_for(ProviderAdapterKind::OpenAiCodex).compact(
-        &super::tauri_host::TauriRunnerHost::new(&app),
-        &request,
-        &resume_cursor,
-    ) else {
+    let compacted = {
+        let _observations = gyro_core::provider_observation::Scope::start();
+        let started = std::time::Instant::now();
+        let compacted = runner_for(ProviderAdapterKind::OpenAiCodex).compact(
+            &super::tauri_host::TauriRunnerHost::new(&app),
+            &request,
+            &resume_cursor,
+        );
+        if gyro_core::provider_observation::snapshot()
+            .is_some_and(|summary| summary.provider_attempts > 0)
+        {
+            let outcome = match &compacted {
+                Some(Ok(_)) => UsageOutcome::Done,
+                _ if provider_chat_cancelled(&app, &request.session_id) => UsageOutcome::Cancelled,
+                _ => UsageOutcome::Failed,
+            };
+            record_provider_usage(
+                &store,
+                &request,
+                usage_context,
+                None,
+                outcome,
+                started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            );
+        }
+        compacted
+    };
+    let Some(compacted) = compacted else {
         return compact_local_provider_chat(&app, &store, &request, session_uuid, run_id);
     };
     let (completed, context_usage) = match compacted {

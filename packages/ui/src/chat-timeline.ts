@@ -175,6 +175,15 @@ export function isDurableAssistantResponse(event: SessionEvent): boolean {
   );
 }
 
+/** Some providers finish with a rich artifact and no accompanying prose. */
+export function hasResponseArtifact(event: SessionEvent | undefined): boolean {
+  if (!event || !isDurableAssistantResponse(event)) return false;
+  const artifacts = eventPayload(event)?.artifacts;
+  return Array.isArray(artifacts) && artifacts.some(item =>
+    item && ["artifact", "canvas", "diagram", "table"].includes(item.kind),
+  );
+}
+
 /**
  * A provider streams every text block of a turn into one assistant event, so
  * the preamble it spoke before running tools and the answer it ended with share
@@ -297,7 +306,7 @@ export function expandAssistantMessageSegments(events: SessionEvent[]) {
       const message = stripHiddenControlMarkers(event.message);
       const trimmed = message.trim();
       if (
-        !trimmed ||
+        (!trimmed && !hasResponseArtifact(event)) ||
         (!isDurableAssistantResponse(event) &&
           isOrphanAssistantFragment(trimmed))
       ) {

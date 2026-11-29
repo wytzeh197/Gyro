@@ -11,12 +11,14 @@ import {
 } from "../packages/ui/src/chat-commentary.ts";
 import {
   buildRunModel,
+  displayCommand,
   failureDetail,
   formatRunDuration,
   groupRunSteps,
   isGenericProviderToolLabel,
   isRunPhaseLive,
   liveWindow,
+  minimalCommand,
   partitionSegmentCalls,
   runCallText,
   runHeaderLabel,
@@ -25,7 +27,6 @@ import {
   segmentLineStats,
   segmentRunSteps,
   splitToolName,
-  splitSegmentSummary,
   summarizeSegment,
   workItemFromEvent,
 } from "../packages/ui/src/chat-run.ts";
@@ -1449,6 +1450,11 @@ const capabilityCall = (capabilityId, extra = {}, minutes = 0) =>
     },
     minutes,
   );
+for (const [status, label] of [["running", "Creating artifact"], ["completed", "Create artifact"]]) {
+  const item = workItemFromEvent(capabilityCall("artifact-create", { status }));
+  assert.equal(item.kind, "tool");
+  assert.equal(runRowText({ kind: "work", item }).label, label);
+}
 // Failure evidence survives rendering and a later identical successful attempt.
 const editFailure = "oldString was not found in src/app.ts; re-read the file";
 const failedEditItem = workItemFromEvent(capabilityCall("workspace-edit", {
@@ -1470,6 +1476,15 @@ const commandFailure = "Exit code: 1\nError: Chromium executable was not found";
 const failedCommand = activity("command", "node scripts/check-theme.mjs", {
   status: "failed", note: commandFailure,
 });
+const failedGroup = activity("command", "git status\nls missing", {
+  status: "failed", note: "Exit code: 1",
+});
+const groupItem = workItemFromEvent(failedGroup);
+assert.equal(groupItem.grouped, true);
+assert.equal(runCallText({ kind: "work", item: groupItem }).label, "Shell command group");
+const emptySearch = workItemFromEvent(capabilityCall("workspace-search", { summary: "No matches" }));
+assert.equal(runCallText({ kind: "work", item: emptySearch }).label, "No matches");
+assert.equal(emptySearch.status, "done");
 const failedCommandItem = workItemFromEvent(failedCommand);
 assert.equal(failedCommandItem.error, commandFailure, "command diagnostics survive the event adapter");
 assert.equal(failedCommandItem.intent, undefined, "failure output is not command intent");
@@ -1487,9 +1502,10 @@ for (const events of [
   })],
 ]) {
   const work = buildRunModel(events).steps.filter(step => step.kind === "work");
-  assert.equal(work.length, 2, "separate failed attempts must not be folded away");
+  assert.equal(work.length, 2, "each attempt remains available in the details");
   assert.equal(work[0].item.status, "failed");
-  assert.equal(partitionSegmentCalls(work).visible[0].item.status, "failed");
+  assert.deepEqual(partitionSegmentCalls(work).summarized, work);
+  assert.deepEqual(partitionSegmentCalls(work).visible, []);
 }
 
 const page = {
@@ -1676,10 +1692,24 @@ const completedRead = call("completed-read", { kind: "read", path: "a.ts" });
 const pendingFirst = call("parallel-first", { kind: "command", command: "first", status: "running" });
 const failedCall = call("failed-call", { kind: "command", command: "failed", status: "failed" });
 const pendingSecond = call("parallel-second", { kind: "command", command: "second", status: "running" });
+const interruptedCall = call("interrupted-call", {
+  kind: "command",
+  command: "interrupted",
+  status: "interrupted",
+});
 assert.deepEqual(
-  partitionSegmentCalls([pendingFirst, completedRead, failedCall, pendingSecond]),
-  { completed: [completedRead], visible: [pendingFirst, failedCall, pendingSecond] },
-  "only confirmed history folds; every parallel running call and failure stays visible in order",
+  partitionSegmentCalls([
+    pendingFirst,
+    completedRead,
+    failedCall,
+    pendingSecond,
+    interruptedCall,
+  ]),
+  {
+    summarized: [completedRead, failedCall],
+    visible: [pendingFirst, pendingSecond, interruptedCall],
+  },
+  "failures fold with completed calls while running and interrupted calls stay visible in order",
 );
 const commentarySegments = segmentRunSteps([
   completedRead,
@@ -1688,7 +1718,7 @@ const commentarySegments = segmentRunSteps([
 ]);
 assert.deepEqual(commentarySegments.map(segment => segment.kind), ["work", "say", "work"],
   "folding work must not swallow or reorder the model's progress paragraph");
-assert.deepEqual(partitionSegmentCalls([]), { completed: [], visible: [] });
+assert.deepEqual(partitionSegmentCalls([]), { summarized: [], visible: [] });
 
 assert.deepEqual(
   segmentRunSteps([
@@ -1706,7 +1736,7 @@ assert.deepEqual(
   "narration should close a stretch; work and reasoning beats should share one",
 );
 
-assert.equal(
+assert.deepEqual(
   summarizeSegment([
     call("a", { kind: "command", command: "git remote -v" }),
     call("b", { kind: "read", path: "a.ts" }),
@@ -1714,10 +1744,10 @@ assert.equal(
     call("d", { kind: "read", path: "a.ts" }),
     call("e", { kind: "tool", name: "Skill" }),
   ]),
-  "Ran 3 commands, Read 1 file, 1 other tool call",
+  { lead: "Ran 3 commands · Read 1 file · 1 other tool call", failed: 0 },
   "kinds keep first-seen order, reads count distinct paths, repeats count calls",
 );
-assert.equal(
+assert.deepEqual(
   summarizeSegment([
     call("a", { kind: "command", command: "ls" }),
     call("b", { kind: "read", path: "a.ts" }),
@@ -1725,30 +1755,25 @@ assert.equal(
     call("d", { kind: "search", query: "todo" }),
     call("e", { kind: "tool", name: "Skill", status: "failed" }),
   ]),
-  "Ran 1 command, Read 1 file, Edited 1 file, 2 other tool calls, 1 failed",
-  "a fourth kind should fold into other calls and a failure should be named",
+  {
+    lead: "Ran 1 command · Read 1 file · Edited 1 file · 1 other tool call",
+    failed: 1,
+  },
+  "a fourth kind folds into other calls and failures only count toward the trailing total",
 );
-assert.equal(
+assert.deepEqual(
   summarizeSegment([call("a", { kind: "tool", name: "Skill" }, 2)]),
-  "Used 2 tools",
+  { lead: "Used 2 tools", failed: 0 },
   "a stretch of only unnamed tools should not read as 'other'",
 );
 assert.deepEqual(
-  splitSegmentSummary(
-    "Ran 14 commands, Ran 8 searches, Read 7 files, 55 other tool calls, 3 failed",
-  ),
-  {
-    lead: "Ran 14 commands, Ran 8 searches, Read 7 files, 55 other tool calls",
-    failed: "3 failed",
-  },
-  "only the failure clause of a summary should be separable for emphasis",
-);
-assert.deepEqual(
-  splitSegmentSummary("Ran 3 commands, Read 1 file, 1 other tool call"),
-  {
-    lead: "Ran 3 commands, Read 1 file, 1 other tool call",
-    failed: null,
-  },
+  summarizeSegment([
+    failedCall,
+    call("failed-read", { kind: "read", path: "missing.ts", status: "failed" }),
+    call("failed-search", { kind: "search", query: "retry", status: "failed" }),
+  ]),
+  { lead: "", failed: 3 },
+  "a failures-only stretch still reports all failed attempts",
 );
 
 assert.deepEqual(
@@ -1908,6 +1933,115 @@ assert.deepEqual(
   segmentLineStats(measuredEdit.steps),
   { additions: 26, deletions: 9 },
   "the folded edit line should total those counts, like +26 -9",
+);
+
+// A proposal is measurable before it is approved. That is what the live
+// composer lists, for every model, while the turn is still running.
+const pendingEdit = buildRunModel([
+  capabilityCall("workspace-edit", {
+    resource: { id: "p-live", kind: "proposal", label: "src/live.ts" },
+  }),
+  event(
+    "approval-requested",
+    "Review changes to src/live.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-live",
+      status: "pending",
+      path: "src/live.ts",
+      fileChanges: [{ path: "src/live.ts", additions: 4, deletions: 1 }],
+    },
+    1,
+  ),
+  event(
+    "approval-requested",
+    "Review changes to src/live.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-live",
+      status: "pending",
+      path: "src/live.ts",
+      fileChanges: [{ path: "src/live.ts", additions: 4, deletions: 1 }],
+    },
+    2,
+  ),
+]);
+assert.deepEqual(
+  pendingEdit.files.map(({ path, additions, deletions }) => ({
+    path,
+    additions,
+    deletions,
+  })),
+  [{ path: "src/live.ts", additions: 4, deletions: 1 }],
+  "a pending proposal shows its line counts once, before approval",
+);
+
+const settledEdit = buildRunModel([
+  capabilityCall("workspace-edit", {
+    resource: { id: "p-settled", kind: "proposal", label: "src/settled.ts" },
+  }),
+  event(
+    "approval-requested",
+    "Review changes to src/settled.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-settled",
+      status: "pending",
+      fileChanges: [{ path: "src/settled.ts", additions: 4, deletions: 1 }],
+    },
+    1,
+  ),
+  event(
+    "system-event",
+    "Applied src/settled.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-settled",
+      status: "applied",
+      fileChanges: [{ path: "src/settled.ts", additions: 4, deletions: 1 }],
+    },
+    2,
+  ),
+]);
+assert.equal(settledEdit.files[0].additions, 4, "an applied receipt replaces the pending count");
+assert.equal(settledEdit.files[0].deletions, 1);
+
+const rejectedEdit = buildRunModel([
+  capabilityCall("workspace-edit", {
+    resource: { id: "p-no", kind: "proposal", label: "src/rejected.ts" },
+  }),
+  event(
+    "approval-requested",
+    "Review changes to src/rejected.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-no",
+      status: "pending",
+      fileChanges: [{ path: "src/rejected.ts", additions: 9, deletions: 9 }],
+    },
+    1,
+  ),
+  event(
+    "system-event",
+    "Rejected src/rejected.ts",
+    {
+      schema: "gyro.mutation.v1",
+      kind: "mutation-approval",
+      proposalId: "p-no",
+      status: "rejected",
+    },
+    2,
+  ),
+]);
+assert.equal(
+  rejectedEdit.files[0].additions,
+  undefined,
+  "a rejected proposal does not keep its live line counts",
 );
 assert.equal(
   segmentLineStats([
@@ -2198,4 +2332,142 @@ for (const [capabilityId, inspection, expectedKind, expectedTarget] of [
   assert.equal(item.kind==="search" ? item.query : item.path,expectedTarget);
   assert.equal(item.error,error);
   assert.match(runCallText({kind:"work",id:"row",at:new Date(0).toISOString(),item}).label,/failed/);
+}
+
+// Command lines in the working process stay minimal and single-line, while
+// displayCommand preserves the full unwrapped command for hover/failure detail.
+assert.equal(
+  displayCommand("/bin/zsh -lc cd /Users/wytze/Gyro && git status --short"),
+  "git status --short",
+  "unquoted shell wrappers from joined argv should unwrap cleanly",
+);
+assert.equal(
+  workItemFromEvent(
+    activity("command", "Ran command", {
+      command: "/bin/zsh -lc cd /Users/wytze/Gyro && rg -n foo packages/ui/src",
+    }),
+  )?.kind,
+  "search",
+  "unquoted shell-wrapped ripgrep should reclassify as project search",
+);
+assert.equal(
+  workItemFromEvent(
+    activity("command", "Ran command", {
+      command:
+        "/bin/zsh -lc cd /Users/wytze/Gyro && sed -n '1,80p' packages/ui/src/chat-run.ts",
+    }),
+  )?.kind,
+  "read",
+  "unquoted shell-wrapped sed range read should reclassify as a file read",
+);
+assert.equal(
+  minimalCommand("python3 - <<'EOF'\nimport json\nprint(1)\nEOF"),
+  "python3",
+  "heredoc scripts should collapse to the interpreter name",
+);
+assert.equal(
+  minimalCommand(
+    'python3 -c "import json, pathlib; print(pathlib.Path(\'package.json\').read_text())"',
+  ),
+  "python3",
+  "inline interpreter scripts should not dump source code into the work rail",
+);
+assert.equal(
+  minimalCommand("git status\nls missing"),
+  "git status (+1)",
+  "chained shell commands should keep only the first command plus a count",
+);
+assert.equal(
+  minimalCommand("CI=1 FORCE_COLOR=0 pnpm test 2>&1 | tail -n 80"),
+  "pnpm test",
+  "env prefixes, redirects, and trailing pipe filters should drop out of the minimal line",
+);
+assert.equal(
+  minimalCommand("git -C /Users/wytze/Gyro status --short && git diff --stat"),
+  "git status --short (+1)",
+);
+{
+  const compact = minimalCommand(
+    "cargo test --manifest-path /Users/wytze/Gyro/Cargo.toml -p gyro-core -- --nocapture --test-threads=1",
+  );
+  assert.ok(
+    compact.length <= 56 && compact.endsWith("…") && !compact.includes("\n"),
+    `long commands should truncate to a compact single line, got: ${compact}`,
+  );
+}
+assert.ok(
+  !/\.gyro-run-call\.is-running\s+\.gyro-run-call-target\s*\{[^}]*white-space:\s*normal/.test(
+    stylesheet,
+  ),
+  "running command targets must remain single-line truncated instead of wrapping completely",
+);
+
+// Antigravity/Gemini ACP file edits with PascalCase JSON payloads recover clean
+// relative paths, missing replacement counts, and summed totals per file.
+{
+  const rawEdit1 = JSON.stringify({
+    Path: "/repo/packages/ui/src/surfaces.tsx",
+    Target: "line 1\nline 2",
+    Replacement: "line 1\nline 2\nline 3\nline 4",
+  });
+  const rawEdit2 = JSON.stringify({
+    Path: "/repo/packages/ui/src/early-shell.css",
+    Target: "a\nb",
+    Replacement: "a\nc",
+  });
+  const rawEdit3 = JSON.stringify({
+    Path: "/repo/packages/ui/src/early-shell.css",
+    Target: "x",
+    Replacement: "y\nz",
+  });
+  const geminiRun = buildRunModel([
+    activity("file", "File packages/ui/src/surfaces.tsx", {
+      activityId: "call_1",
+      path: rawEdit1,
+      detail: rawEdit1,
+      additions: null,
+      deletions: null,
+    }, 0),
+    activity("file", "File packages/ui/src/early-shell.css", {
+      activityId: "call_2",
+      path: rawEdit2,
+      detail: rawEdit2,
+      additions: 1,
+      deletions: 1,
+    }, 1),
+    activity("file", "File packages/ui/src/early-shell.css", {
+      activityId: "call_3",
+      path: rawEdit3,
+      detail: rawEdit3,
+      additions: 2,
+      deletions: 1,
+    }, 2),
+    activity("command", "pnpm typecheck", {
+      activityId: "call_4",
+      command: JSON.stringify({ CommandLine: "pnpm typecheck" }),
+      detail: JSON.stringify({ CommandLine: "pnpm typecheck" }),
+    }, 3),
+  ]);
+  assert.deepEqual(
+    geminiRun.files.map(({ path, additions, deletions }) => ({
+      path,
+      additions,
+      deletions,
+    })),
+    [
+      { path: "packages/ui/src/surfaces.tsx", additions: 2, deletions: 0 },
+      { path: "packages/ui/src/early-shell.css", additions: 3, deletions: 2 },
+    ],
+    "Gemini/Antigravity edits must deduplicate by clean path, recover missing Target/Replacement counts, and sum distinct edit calls",
+  );
+  const cmdStep = geminiRun.steps.find(
+    (step) => step.kind === "work" && step.item.kind === "command",
+  );
+  assert.equal(
+    cmdStep?.kind === "work" && cmdStep.item.kind === "command"
+      ? cmdStep.item.command
+      : undefined,
+    "pnpm typecheck",
+    "JSON-encoded CommandLine payloads should resolve to the plain shell command",
+  );
 }

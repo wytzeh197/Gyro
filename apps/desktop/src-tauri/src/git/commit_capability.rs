@@ -49,7 +49,9 @@ pub(crate) fn execute(workspace: &str, arguments: &Value) -> anyhow::Result<(Str
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if all && !paths.is_empty() {
-        anyhow::bail!("pass paths or all, not both");
+        anyhow::bail!(
+            "pass paths or all, not both. Nothing was committed. Retry with one of them."
+        );
     }
     let root = workspace_root(workspace)?;
     let repo_root = git_repo_root(&root)
@@ -87,7 +89,9 @@ pub(crate) fn execute(workspace: &str, arguments: &Value) -> anyhow::Result<(Str
         &["diff", "--cached", "--name-only", "--no-renames", "-z"],
     )?;
     if staged.is_empty() {
-        anyhow::bail!("nothing is staged to commit; pass paths or all to stage changes first");
+        anyhow::bail!(
+            "nothing is staged to commit. Nothing was committed. Pass paths or all to stage changes, then retry."
+        );
     }
     refuse_sensitive(&repo_root, &staged)?;
 

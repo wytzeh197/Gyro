@@ -41,31 +41,44 @@ impl LiveEvents {
                 ..Frames::default()
             };
         }
-        // Compact adjacent token deltas into a cumulative checkpoint segment.
-        // Keep the final sequence as the cursor; replay bypasses live ordering.
+        // Compact adjacent token deltas in place to avoid O(N^2) string cloning
+        // and full JSON re-serialization on every streamed token.
         if payload["phase"] == "delta" {
             if let Some((last, size)) = frames.events.back_mut() {
                 if last["phase"] == "delta"
                     && last["timelineOrder"] == payload["timelineOrder"]
                     && last["turnId"] == payload["turnId"]
                 {
-                    if let (Some(before), Some(delta)) =
-                        (last["textDelta"].as_str(), payload["textDelta"].as_str())
+                    let delta_opt = payload
+                        .get("textDelta")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if let (Some(Value::String(text)), Some(delta)) =
+                        (last.get_mut("textDelta"), delta_opt)
                     {
-                        let mut text = before.to_owned();
                         let remaining = (256 * 1024usize).saturating_sub(text.len());
                         let mut end = delta.len().min(remaining);
                         while !delta.is_char_boundary(end) {
                             end -= 1;
                         }
-                        text.push_str(&delta[..end]);
+                        let added = &delta[..end];
+                        let added_json_bytes = serde_json::to_string(added)
+                            .map(|s| s.len().saturating_sub(2))
+                            .unwrap_or(added.len());
+                        text.push_str(added);
                         frames.truncated |= end < delta.len();
-                        let mut merged = payload;
-                        merged["textDelta"] = Value::String(text);
-                        frames.bytes -= *size;
-                        *size = merged.to_string().len();
-                        frames.bytes += *size;
-                        *last = merged;
+                        // Advance cursor/metadata fields from the newer frame.
+                        if let (Some(last_map), Some(payload_map)) =
+                            (last.as_object_mut(), payload.as_object())
+                        {
+                            for (key, value) in payload_map {
+                                if key != "textDelta" {
+                                    last_map.insert(key.clone(), value.clone());
+                                }
+                            }
+                        }
+                        *size = size.saturating_add(added_json_bytes);
+                        frames.bytes = frames.bytes.saturating_add(added_json_bytes);
                         self.trim(session);
                         return;
                     }
@@ -93,6 +106,10 @@ impl LiveEvents {
         self.sessions
             .get(session)
             .is_some_and(|frames| frames.truncated)
+    }
+    pub fn remove(&mut self, session: &str) {
+        self.sessions.remove(session);
+        self.order.retain(|id| id != session);
     }
     pub fn snapshot(&self, session: &str) -> Vec<Value> {
         self.sessions

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   applyGoogleModelDiscovery,
@@ -20,7 +20,7 @@ export function useGoogleModels(
     new Map<string, Promise<GoogleModelDiscovery | undefined>>(),
   );
   const checked = useRef(new Set<string>());
-  const scopeKey = JSON.stringify(
+  const scopeKey = useMemo(() => JSON.stringify(
     providersForConfig(config)
       .filter(
         (provider) => provider.id === "antigravity",
@@ -31,7 +31,7 @@ export function useGoogleModels(
         provider.authStatus,
         provider.apiKeyRef,
       ]),
-  );
+  ), [config]);
 
   const refresh = useCallback(
     async (providerId: ProviderId, force = false) => {

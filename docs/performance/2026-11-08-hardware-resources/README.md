@@ -179,7 +179,7 @@ To measure a running native app, identify its main PID and describe the workload
 accurately. The sampler does not start a model turn, modify the app or upload data:
 
 ```sh
-python3 scripts/measure-native-resources.py --pid PID --seconds 60 \
+python3 ../Gyro-internal/scripts/simulations/measure-native-resources.py --pid PID --seconds 60 \
   --label 'Describe window state, open surfaces and actual running work' \
   --output /private/tmp/gyro-native-resources.json
 ```

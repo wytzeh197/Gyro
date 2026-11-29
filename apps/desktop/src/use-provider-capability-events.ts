@@ -43,7 +43,7 @@ import { isTauriRuntime } from "./tauri-runtime";
 
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
 type Bindings = {
-  flushProviderStreamBatches: () => void;
+  flushProviderStreamBatches: (sessionId: string) => void;
   optimisticEventsRef: MutableRefObject<Map<string, SessionEvent[]>>;
   setEventsForSession: (
     sessionId: string,
@@ -102,8 +102,8 @@ export function useProviderCapabilityEvents({
       if (!isMounted) return;
       // Paint earlier narration before placing a call from the separate
       // capability channel, just as we do for provider activity frames.
-      flushProviderStreamBatches();
       const capabilityEvent = event.payload;
+      flushProviderStreamBatches(capabilityEvent.sessionId);
       const mergeEvent = (items: SessionEvent[]) =>
         limitSessionEventsForUi(
           mergeLiveCapabilityEvent(items, capabilityEvent),

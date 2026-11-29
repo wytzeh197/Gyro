@@ -236,10 +236,19 @@ pub(crate) fn http_response<T>(
     cancellation: &CancellationToken,
     mut send: impl FnMut() -> Result<T, ureq::Error>,
 ) -> Result<T, ureq::Error> {
+    http_response_checked(cancellation, || Ok(send()), |error| error)
+}
+
+/// Local checks run after cooldown. Their errors bypass transport retries.
+pub(crate) fn http_response_checked<T, E>(
+    cancellation: &CancellationToken,
+    mut send: impl FnMut() -> Result<Result<T, ureq::Error>, E>,
+    map_error: impl Fn(ureq::Error) -> E,
+) -> Result<T, E> {
     let _budget = RetryScope::start();
     for attempt in 0..=DELAYS.len() {
         if cancellation.is_cancelled() {
-            return Err(cancelled());
+            return Err(map_error(cancelled()));
         }
         let waited = std::cell::Cell::new(false);
         crate::provider_cooldown::wait(
@@ -253,11 +262,11 @@ pub(crate) fn http_response<T>(
                 notify_wait(delay, true);
             },
         )
-        .map_err(|message| ureq::Error::from(std::io::Error::other(message)))?;
+        .map_err(|message| map_error(std::io::Error::other(message).into()))?;
         if waited.get() {
             notify_wait(Duration::ZERO, false);
         }
-        match send() {
+        match send()? {
             Ok(response) => return Ok(response),
             Err(error) => {
                 // Even an exhausted attempt can extend the shared quota gate.
@@ -269,13 +278,13 @@ pub(crate) fn http_response<T>(
                     .and_then(|delay| retry_delay(&error, jitter(*delay)))
                     .filter(|_| take_retry())
                 else {
-                    return Err(error);
+                    return Err(map_error(error));
                 };
                 notify_wait(delay, true);
                 let until = Instant::now() + delay;
                 while Instant::now() < until {
                     if cancellation.is_cancelled() {
-                        return Err(cancelled());
+                        return Err(map_error(cancelled()));
                     }
                     std::thread::sleep(
                         until

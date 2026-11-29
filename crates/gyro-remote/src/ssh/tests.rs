@@ -782,6 +782,58 @@ async fn explicit_disconnect_settles_pending_requests_immediately() {
     drop(server);
 }
 #[tokio::test]
+async fn split_chat_watches_receive_only_their_own_events() {
+    let dir = private_dir();
+    let path = dir.path().join("ssh.sock");
+    let handler: Handler =
+        Arc::new(|_, req| Box::pin(async move { Response::result(req.id, Ok(Value::Null)) }));
+    let (events, _) = broadcast::channel(8);
+    let _server = Server::bind(&path, handler, events.clone(), Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let client = client_at(&path).await;
+    let mut subscriptions = Vec::new();
+    let mut receivers = Vec::new();
+    for session in ["primary", "secondary"] {
+        let (tx, rx) = mpsc::unbounded_channel();
+        subscriptions.push(
+            client
+                .watch(
+                    request(Operation::Watch {
+                        session_id: session.into(),
+                    }),
+                    Arc::new(move |event| {
+                        let _ = tx.send(event);
+                    }),
+                )
+                .await
+                .unwrap(),
+        );
+        receivers.push(rx);
+    }
+    for session in ["secondary", "primary"] {
+        events
+            .send(RemoteEvent {
+                session_id: session.into(),
+                topic: "provider".into(),
+                payload: Value::Null,
+            })
+            .unwrap();
+    }
+    for (rx, expected) in receivers.iter_mut().zip(["primary", "secondary"]) {
+        let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.session_id, expected);
+    }
+    for subscription in subscriptions {
+        subscription.abort();
+    }
+    client.close();
+}
+
+#[tokio::test]
 async fn cancelling_an_old_watch_does_not_cancel_its_replacement() {
     let dir = private_dir();
     let path = dir.path().join("ssh.sock");

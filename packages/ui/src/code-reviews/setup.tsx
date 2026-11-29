@@ -1,11 +1,23 @@
 import { useId, useState } from "react";
+import { MAX_REVIEWER_ROLES } from "../model-roles";
 import type { CodeReviewScope, ReviewerSetup } from "./types";
+
+export type ExtraReviewSelection = {
+  providerId: string;
+  modelId: string;
+  reasoningEffort?: string;
+  fastMode?: boolean;
+};
+
 export type ReviewSetupValues = {
   rootId?: string;
   scopeKind: CodeReviewScope["kind"];
   base: string;
   providerId: string;
   modelId: string;
+  reasoningEffort?: string;
+  fastMode?: boolean;
+  extraReviewers?: ExtraReviewSelection[];
   brief: string;
   paths: string;
 };
@@ -30,13 +42,22 @@ export function ReviewSetupForm({
     base,
     providerId,
     modelId,
+    extraReviewers = [],
     brief,
     paths,
   } = value;
   const modelListId = useId();
   const [optionsOpen, setOptionsOpen] = useState(scopeKind === "branch");
   const provider = setup.reviewers.find((item) => item.id === providerId);
+  const availableReviewers = setup.reviewers.filter((item) => item.available);
   const root = setup.roots.find((item) => item.id === effectiveRoot);
+  const canAddReviewer =
+    1 + extraReviewers.length < MAX_REVIEWER_ROLES &&
+    availableReviewers.length > 0;
+  const allExtrasValid = extraReviewers.every((extra) => {
+    const p = setup.reviewers.find((item) => item.id === extra.providerId);
+    return Boolean(p?.available && extra.modelId.trim());
+  });
   const scopeLabel =
     scopeKind === "turn"
       ? "This task’s changes"
@@ -76,7 +97,7 @@ export function ReviewSetupForm({
       </label>
       {!setup.reviewers.some((item) => item.available) ? (
         <p className="gyro-review-hint">
-          Set up Claude Code, an API provider, or Ollama in Settings → Models &amp; accounts.
+          Set up OpenAI, Anthropic, xAI, an API provider, or Ollama in Settings → Models &amp; accounts.
         </p>
       ) : null}
       {provider ? (
@@ -98,9 +119,112 @@ export function ReviewSetupForm({
           <p className="gyro-review-hint">
             {provider.transport === "local"
               ? "Runs locally on your machine."
-              : provider.transport === "cli" ? "Uses your connected Claude Code account." : "Uses this provider’s API credentials and billing."}
+              : provider.transport === "cli" ? `Uses your connected ${provider.label} account.` : "Uses this provider’s API credentials and billing."}
           </p>
         </>
+      ) : null}
+      {extraReviewers.map((extra, index) => {
+        const extraProvider = setup.reviewers.find(
+          (item) => item.id === extra.providerId,
+        );
+        const listId = `${modelListId}-extra-${index}`;
+        return (
+          <div className="gyro-review-extra-row" key={index}>
+            <div className="gyro-review-extra-header">
+              <span>Parallel reviewer {index + 2}</span>
+              <button
+                className="gyro-review-extra-remove"
+                onClick={() =>
+                  onChange({
+                    ...value,
+                    extraReviewers: extraReviewers.filter((_, i) => i !== index),
+                  })
+                }
+                type="button"
+              >
+                Remove
+              </button>
+            </div>
+            <label>
+              Reviewer {index + 2}
+              <select
+                value={extra.providerId}
+                onChange={(event) => {
+                  const nextProvider = setup.reviewers.find(
+                    (item) => item.id === event.target.value,
+                  );
+                  const next = extraReviewers.slice();
+                  next[index] = {
+                    providerId: event.target.value,
+                    modelId: nextProvider?.defaultModelId ?? "",
+                  };
+                  onChange({ ...value, extraReviewers: next });
+                }}
+              >
+                <option value="">Choose a reviewer…</option>
+                {setup.reviewers.map((item) => (
+                  <option
+                    key={item.id}
+                    value={item.id}
+                    disabled={!item.available}
+                  >
+                    {item.label}
+                    {item.reason ? ` — ${item.reason}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {extraProvider ? (
+              <label>
+                Model {index + 2}
+                <input
+                  list={listId}
+                  value={extra.modelId}
+                  onChange={(event) => {
+                    const next = extraReviewers.slice();
+                    next[index] = { ...extra, modelId: event.target.value };
+                    onChange({ ...value, extraReviewers: next });
+                  }}
+                  placeholder={
+                    extraProvider.defaultModelId ?? "Choose or enter a model"
+                  }
+                />
+                <datalist id={listId}>
+                  {extraProvider.modelIds.map((id) => (
+                    <option value={id} key={id} />
+                  ))}
+                </datalist>
+              </label>
+            ) : null}
+          </div>
+        );
+      })}
+      {provider && canAddReviewer ? (
+        <button
+          className="gyro-review-add-model"
+          onClick={() => {
+            const usedIds = new Set([
+              providerId,
+              ...extraReviewers.map((item) => item.providerId),
+            ]);
+            const nextProvider =
+              availableReviewers.find((item) => !usedIds.has(item.id)) ??
+              availableReviewers[0]!;
+            onChange({
+              ...value,
+              extraReviewers: [
+                ...extraReviewers,
+                {
+                  providerId: nextProvider.id,
+                  modelId: nextProvider.defaultModelId ?? "",
+                },
+              ],
+            });
+          }}
+          type="button"
+        >
+          + Add parallel reviewer
+        </button>
       ) : null}
       <details
         open={optionsOpen}
@@ -186,6 +310,7 @@ export function ReviewSetupForm({
         disabled={
           !provider?.available ||
           !modelId.trim() ||
+          !allExtrasValid ||
           (scopeKind === "branch" && !base.trim())
         }
         onClick={onCapture}

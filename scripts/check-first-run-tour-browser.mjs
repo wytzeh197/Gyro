@@ -109,13 +109,14 @@ try {
     return response.result.value;
   }
   async function key(keyName, modifiers = 0) {
-    const code = keyName === "Tab" ? 9 : 27;
+    const code = { Tab: 9, Enter: 13, Escape: 27 }[keyName];
     await call("Input.dispatchKeyEvent", {
       type: "keyDown",
       key: keyName,
       code: keyName,
       windowsVirtualKeyCode: code,
       modifiers,
+      ...(keyName === "Enter" ? { text: "\r" } : {}),
     });
     await call("Input.dispatchKeyEvent", {
       type: "keyUp",
@@ -288,22 +289,22 @@ try {
     return metrics;
   }
   async function focusContainment() {
-    await evaluate("document.querySelector('.gyro-tour-card button').focus()");
-    await key("Tab", 8);
     assert.equal(
-      await evaluate(
-        "document.activeElement === [...document.querySelectorAll('.gyro-tour-card button')].at(-1)",
-      ),
+      await evaluate("document.activeElement.matches('.gyro-tour-primary')"),
       true,
-      "Shift+Tab wraps to last tour control",
+      "the main action receives initial focus",
     );
     await key("Tab");
     assert.equal(
-      await evaluate(
-        "document.activeElement === document.querySelector('.gyro-tour-card button')",
-      ),
+      await evaluate("document.activeElement === document.querySelector('.gyro-tour-card button')"),
       true,
-      "Tab wraps to first tour control",
+      "Tab wraps to the first tour control",
+    );
+    await key("Tab", 8);
+    assert.equal(
+      await evaluate("document.activeElement.matches('.gyro-tour-primary')"),
+      true,
+      "Shift+Tab wraps back to the main action",
     );
     checks.push("Tab and Shift+Tab stay in the tour");
   }
@@ -337,7 +338,7 @@ try {
         );
         assert.equal(metric.destination, "workspace", "the tour never leaves the workspace");
         if (index === 0) await focusContainment();
-        await click(index === 2 ? "Finish" : "Next");
+        await key("Enter");
       }
       await until(async () => !(await tourOpen()), "tour completion");
       assert.equal(await recordStatus(), "complete");

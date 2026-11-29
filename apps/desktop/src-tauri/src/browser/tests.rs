@@ -57,7 +57,8 @@ fn browser_observation_serializes_the_provider_neutral_evidence_contract() {
         framing: BROWSER_OBSERVATION_FRAMING,
     };
 
-    let value = serde_json::to_value(observation).expect("serialize browser observation");
+    let value = serde_json::to_value(&observation).expect("serialize browser observation");
+    assert_eq!(observation.into_value().unwrap(), value);
     assert_eq!(value["schema"], "gyro.browser-observation.v1");
     assert_eq!(value["owner"]["sessionId"], "session-1");
     assert_eq!(value["viewport"]["width"], 1280);
@@ -111,6 +112,156 @@ fn browser_knowledge_context_uses_capabilities_across_adapters() {
 }
 
 #[test]
+fn browser_text_reads_without_tools_explain_how_to_supply_evidence() {
+    let mut request = anthropic_provider_request();
+    for message in [
+        "Read the visible text and summarize it. Use Gyro Browser.",
+        "Please extract the page text. Use Gyro Browser.",
+        "Use Gyro Browser to read the visible text.",
+        "Translate the visible text at https://example.com. Use Gyro Browser.",
+    ] {
+        request.message = message.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, false, true);
+        let compact = browser_knowledge::text_read_without_tools(true, "normal");
+        let full = browser_knowledge::context(false, true, "normal", true);
+        assert!(prompt.contains(&compact), "{message}");
+        assert!(!prompt.contains(browser_knowledge::GUIDE));
+        assert!(!prompt.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+        assert!(compact.len() * 4 < full.len());
+        assert!(compact.contains("captured URL and time"));
+        assert!(compact.contains("attach a Browser snapshot or paste the page text"));
+        assert!(compact.contains(r#""commands":[]"#));
+
+        let tool_prompt = provider_context_message_with_capabilities(&request, None, true, true);
+        assert!(tool_prompt.contains(browser_knowledge::GUIDE));
+    }
+    for message in [
+        "Use Gyro Browser to read the visible text and capture a screenshot.",
+        "Read the visible text, then use Gyro Browser to click Submit.",
+        "Read page text in Gyro Browser and use it to build an interactive Canvas.",
+        "Use Gyro Browser to summarize the page text and compare its layout to the preview.",
+    ] {
+        request.message = message.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, false, true);
+        assert!(prompt.contains(browser_knowledge::GUIDE), "{message}");
+        assert!(prompt.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+    }
+    request.message = "Read the visible text at https://example.com.".into();
+    let prompt = provider_context_message_with_capabilities(&request, None, true, true);
+    assert!(prompt.contains(browser_knowledge::web_research_context()));
+}
+
+#[test]
+fn text_research_keeps_source_rules_without_sending_the_surface_guide() {
+    use gyro_core::provider_runtime::prompts::{claude_chat_prompt, openai_codex_chat_prompt};
+
+    let mut request = anthropic_provider_request();
+    let research = browser_knowledge::web_research_context();
+    for rule in [
+        "gyro_web_fetch",
+        "prefer official",
+        "renderingMayBeRequired",
+        "cross-origin redirect",
+        "Do not bypass access controls",
+        "Do not silently mark a failed site check as complete",
+    ] {
+        assert!(research
+            .to_ascii_lowercase()
+            .contains(&rule.to_ascii_lowercase()));
+    }
+    for task in [
+        "Summarize https://example.com/announcements",
+        "Research which model releases were announced this week",
+        "Run a web search for the release notes and cite official sources",
+    ] {
+        request.message = task.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, true, true);
+        for framed in [
+            claude_chat_prompt(&prompt, None, false, true, false),
+            openai_codex_chat_prompt(&prompt, None, None, false, true, false),
+            prompt,
+        ] {
+            assert_eq!(framed.matches(research).count(), 1, "task: {task}");
+            assert!(!framed.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+            assert!(!framed.contains("Current browser capability contract"));
+            assert!(framed.ends_with(task));
+        }
+    }
+    for task in [
+        "Click the Downloads button on https://example.com",
+        "Summarize https://example.com and show its screenshot",
+    ] {
+        request.message = task.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, true, true);
+        assert!(prompt.contains(browser_knowledge::GUIDE), "task: {task}");
+        assert!(prompt.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+    }
+    let full = browser_knowledge::context(true, true, "normal", true);
+    assert!(research.len() < full.len() / 3);
+    println!(
+        "Web research guidance: {} -> {} UTF-8 bytes",
+        full.len(),
+        research.len()
+    );
+}
+
+#[test]
+fn canvas_instructions_include_browser_guidance_only_when_needed() {
+    use gyro_core::provider_runtime::prompts::{claude_chat_prompt, openai_codex_chat_prompt};
+
+    let mut request = anthropic_provider_request();
+    let cases = [
+        (
+            "Build a Canvas calculator for compound interest",
+            false,
+            false,
+        ),
+        (
+            "Build a Canvas item about the latest model releases",
+            false,
+            true,
+        ),
+        (
+            "Put the Browser screenshot next to the explanation in Canvas",
+            true,
+            true,
+        ),
+        (
+            "Click Download on https://example.com and put the result in Canvas",
+            true,
+            true,
+        ),
+    ];
+    for (task, browser, research) in cases {
+        request.message = task.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, true, true);
+        for framed in [
+            claude_chat_prompt(&prompt, None, false, true, false),
+            openai_codex_chat_prompt(&prompt, None, None, false, true, false),
+            prompt,
+        ] {
+            assert_eq!(
+                framed.matches(browser_knowledge::SIDE_PANEL_GUIDE).count(),
+                1,
+                "{task}"
+            );
+            assert_eq!(framed.contains(browser_knowledge::GUIDE), browser, "{task}");
+            assert_eq!(
+                framed.contains("Current browser capability contract"),
+                browser,
+                "{task}"
+            );
+            assert_eq!(
+                framed.contains(browser_knowledge::web_research_context()),
+                research,
+                "{task}"
+            );
+            assert!(framed.ends_with(task));
+        }
+    }
+}
+
+#[test]
 fn explicit_in_app_browser_requests_route_models_to_gyro_browser_tools() {
     for message in [
         "Can you use the in-app browser of Gyro to check usegyro.io?",
@@ -120,6 +271,9 @@ fn explicit_in_app_browser_requests_route_models_to_gyro_browser_tools() {
         "Check out usegyro.io.",
         "Inspect https://example.com/docs.",
         "Take a look at this website.",
+        "Check www.example.rs/docs.",
+        "Test the website's navigation in the browser.",
+        "Use the Gyro Browser to check the page after running sum.test.mjs.",
     ] {
         assert!(user_requests_gyro_browser(message), "expected: {message}");
         let mut request = anthropic_provider_request();
@@ -141,10 +295,22 @@ fn browser_implementation_discussion_does_not_force_a_live_browse() {
         "Explain how the Gyro Browser capability works.",
         "Do not open the in-app browser.",
         "Check package.json and src/main.ts.",
+        "Read src/main.mjs, then run node --test sum.test.mjs from the workspace.",
+        "Inspect website.css and update the composite renderer.",
+        "Check the composite renderer.",
+        "Inspect settings.cjs and routes.mts.",
+        "Inspect gyro_browser.ts and check how it handles navigation.",
     ] {
         assert!(
             !user_requests_gyro_browser(message),
             "unexpected: {message}"
+        );
+        let mut request = anthropic_provider_request();
+        request.message = message.into();
+        let context = provider_context_message(&request);
+        assert!(
+            !context.contains(browser_knowledge::SIDE_PANEL_GUIDE),
+            "{message}"
         );
     }
 }

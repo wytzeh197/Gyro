@@ -542,9 +542,9 @@ pub(crate) fn model_branches(workspace: &str, arguments: &Value) -> anyhow::Resu
 pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     (id == CapabilityId::WorkspaceGitBranches).then(|| (json!({
         "query": {"type":"string", "maxLength":256, "description":"Case-insensitive branch-name substring. Latest markers and latestCommitAt apply to matching branches within scope."},
-        "scope": {"type":"string", "enum":["all", "local", "remote"], "default":"all"},
+        "scope": {"type":"string", "enum":["all", "local", "remote"], "default":"all", "description":"Which branches to list: all, local, or remote. Defaults to all."},
         "offset": {"type":"integer", "minimum":0, "description":"Use the previous result's nextOffset together with its snapshotId. Defaults to 0."},
-        "limit": {"type":"integer", "minimum":1, "maximum":100, "default":20},
+        "limit": {"type":"integer", "minimum":1, "maximum":100, "default":20, "description":"Branches on this page, default 20."},
         "snapshotId": {"type":"string", "pattern":"^[0-9a-f]{64}$", "description":"Reuse the previous result's snapshotId with nextOffset. If branches change, restart at offset 0 without snapshotId."},
         "maxBytes": workspace_result_bytes_schema(),
     }), vec![]))

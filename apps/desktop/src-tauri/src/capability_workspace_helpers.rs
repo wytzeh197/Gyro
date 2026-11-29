@@ -1,10 +1,21 @@
 use crate::ide::debug::redact_json_strings;
+pub(super) use gyro_core::capabilities::DEFAULT_WORKSPACE_RESULT_BYTES;
 use gyro_core::{CapabilityId, WorkspaceContextSnapshot};
 use std::path::Path;
-// Keep routine model inspection small; callers can opt into the hard tool
-// ceiling when the additional context is actually needed.
-pub(super) const DEFAULT_WORKSPACE_RESULT_BYTES: usize = 16 * 1024;
 pub(super) const MIN_WORKSPACE_RESULT_BYTES: usize = 1024;
+
+pub(super) fn json_escape_extra_bytes(byte: u8) -> usize {
+    match byte {
+        b'"' | b'\\' | 0x08 | b'\t' | b'\n' | 0x0c | b'\r' => 1,
+        0x00..=0x1f => 5,
+        _ => 0,
+    }
+}
+
+/// Size of a JSON string's contents, without its surrounding quotes.
+pub(super) fn encoded_text_bytes(text: &str) -> usize {
+    text.len() + text.bytes().map(json_escape_extra_bytes).sum::<usize>()
+}
 
 pub(super) fn workspace_result_bytes_schema() -> serde_json::Value {
     serde_json::json!({
@@ -13,6 +24,14 @@ pub(super) fn workspace_result_bytes_schema() -> serde_json::Value {
         "default": DEFAULT_WORKSPACE_RESULT_BYTES,
         "description": "Result size cap in bytes. Raise it only when the default page is not enough; out-of-range values are clamped."
     })
+}
+
+pub(super) fn workspace_read_bytes_schema() -> serde_json::Value {
+    let mut schema = workspace_result_bytes_schema();
+    schema["description"] =
+        "Byte cap. Set up to 16384 explicitly for a contiguous page with default efficiency."
+            .into();
+    schema
 }
 
 /// An existence hint only: never read or substitute another file, follow a
@@ -101,6 +120,89 @@ pub(super) fn root_argument_required(root_count: usize, root_id_present: bool) -
     !root_id_present && root_count != 1
 }
 
+#[derive(Debug)]
+pub(super) struct OutsideWorkspaceInspectionPath(String);
+
+impl std::fmt::Display for OutsideWorkspaceInspectionPath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "The absolute path is outside the selected Workspace root. If you meant a Workspace-relative path, retry with {:?} without the leading slash.", self.0)
+    }
+}
+
+impl std::error::Error for OutsideWorkspaceInspectionPath {}
+
+/// Treat an exact absolute inspection path as relative to the already bound
+/// root. The same permission and filesystem checks still resolve the target.
+pub(super) fn relative_workspace_inspection_path(
+    workspace: &Path,
+    id: CapabilityId,
+    arguments: &serde_json::Value,
+) -> anyhow::Result<Option<String>> {
+    let accepts_root = matches!(
+        id,
+        CapabilityId::WorkspaceList | CapabilityId::WorkspaceSearch
+    );
+    if !accepts_root
+        && !matches!(
+            id,
+            CapabilityId::WorkspaceRead
+                | CapabilityId::WorkspaceReadRange
+                | CapabilityId::WorkspaceReadEditor
+        )
+    {
+        return Ok(None);
+    }
+    let Some(path) = arguments
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(Path::new)
+    else {
+        return Ok(None);
+    };
+    if !accepts_root && (path == workspace || path == Path::new(".")) {
+        anyhow::bail!(
+            "This path is the Workspace directory. Pass the workspace-relative path of the file you need, or call gyro_workspace_list with path \".\" to inspect the directory."
+        );
+    }
+    if !path.is_absolute() {
+        return Ok(None);
+    }
+    if !path.starts_with(workspace) {
+        // This is a syntax hint only. Never resolve or admit the absolute path.
+        if let Ok(candidate) = relative_path_in_bound_root(Path::new("/"), path, false) {
+            return Err(OutsideWorkspaceInspectionPath(candidate).into());
+        }
+    }
+    relative_path_in_bound_root(workspace, path, accepts_root).map(Some)
+}
+
+/// Derive the same relative operand from an absolute spelling of the bound
+/// root. This is lexical only; callers still resolve and check file targets.
+pub(super) fn relative_path_in_bound_root(
+    workspace: &Path,
+    path: &Path,
+    accepts_root: bool,
+) -> anyhow::Result<String> {
+    let relative = path
+        .strip_prefix(workspace)
+        .map_err(|_| anyhow::anyhow!("Use a path inside the selected Workspace root"))?;
+    if accepts_root && relative.as_os_str().is_empty() {
+        return Ok(".".into());
+    }
+    let normalized = gyro_core::normalize_capability_relative_path(
+        relative
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Workspace path must be UTF-8"))?,
+    )?;
+    anyhow::ensure!(
+        Path::new(&normalized)
+            .components()
+            .eq(relative.components()),
+        "Use the exact workspace-relative path"
+    );
+    Ok(normalized)
+}
+
 pub(super) fn capability_uses_workspace_root(id: CapabilityId) -> bool {
     !matches!(
         id,
@@ -129,28 +231,10 @@ pub(super) fn capability_uses_workspace_root(id: CapabilityId) -> bool {
             | CapabilityId::BrowserConsole
             | CapabilityId::BrowserNetwork
             | CapabilityId::WebFetch
+            | CapabilityId::WebSearch
             // The folder it opens is the argument, not one of this chat's roots.
             | CapabilityId::WorkspaceOpenFolder
     )
-}
-
-pub(super) fn workspace_context_metadata(
-    context: &WorkspaceContextSnapshot,
-) -> WorkspaceContextSnapshot {
-    let mut visible = context.clone();
-    if let Some(selection) = visible
-        .selection
-        .as_mut()
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        selection.remove("text");
-    }
-    for buffer in &mut visible.buffers {
-        if let Some(object) = buffer.as_object_mut() {
-            object.remove("content");
-        }
-    }
-    visible
 }
 
 pub(super) fn normalize_workspace_context_paths(

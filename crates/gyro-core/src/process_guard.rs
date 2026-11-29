@@ -28,6 +28,38 @@ pub struct GuardedChild {
     #[cfg(target_os = "macos")]
     watchdog: Option<(Arc<macos::Watchdog>, u64)>,
 }
+impl GuardedChild {
+    /// Keep crash cleanup active while an idle provider waits between turns.
+    pub(crate) fn park_between_turns(&mut self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        self.transfer_to(&ProcessOwner::unleased())?;
+        Ok(())
+    }
+
+    pub(crate) fn bind_to_current_turn(&mut self) -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let owner = OWNER_SCOPE
+                .with(|slot| slot.borrow().clone())
+                .unwrap_or_else(ProcessOwner::unleased);
+            self.transfer_to(&owner)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn transfer_to(&mut self, owner: &ProcessOwner) -> std::io::Result<()> {
+        if let Some((current, generation)) = self.watchdog.as_mut() {
+            let next = owner.watchdog()?;
+            if !Arc::ptr_eq(current, &next) {
+                current.handoff(&next, self.child.id() as i32, *generation)?;
+                *current = next;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl std::ops::Deref for GuardedChild {
     type Target = Child;
     fn deref(&self) -> &Child {
@@ -172,3 +204,5 @@ impl Drop for ProcessLeaseScope {
 }
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::ChildExitWatch;

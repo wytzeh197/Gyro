@@ -151,7 +151,8 @@ export type DiffHunk = {
  */
 export function diffHunks(diff: string): DiffHunk[] {
   const raw = diff.replace(/\r\n?/g, "\n").split("\n");
-  while (raw.length && !raw[raw.length - 1]?.trim()) raw.pop();
+  // A space denotes a blank context line and still counts toward the hunk.
+  while (raw.at(-1) === "") raw.pop();
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | undefined;
   for (const text of raw) {
@@ -264,6 +265,10 @@ export function latestFileReviewTurn(
   events: SessionEvent[],
 ): FileReviewTurn | undefined {
   const byTurn = new Map<string, Map<string, FileReviewFile>>();
+  const byTurnCalls = new Map<
+    string,
+    Map<string, Map<string, { additions?: number; deletions?: number }>>
+  >();
   let latestTurnId: string | undefined;
   for (const event of events) {
     const turnId = event.turnId;
@@ -288,10 +293,41 @@ export function latestFileReviewTurn(
       files = new Map();
       byTurn.set(turnId, files);
     }
+    let additions = item.additions ?? files.get(path)?.additions;
+    let deletions = item.deletions ?? files.get(path)?.deletions;
+    if (item.activityId) {
+      let byPath = byTurnCalls.get(turnId);
+      if (!byPath) {
+        byPath = new Map();
+        byTurnCalls.set(turnId, byPath);
+      }
+      let byCall = byPath.get(path);
+      if (!byCall) {
+        byCall = new Map();
+        byPath.set(path, byCall);
+      }
+      const prior = byCall.get(item.activityId);
+      byCall.set(item.activityId, {
+        additions: item.additions ?? prior?.additions,
+        deletions: item.deletions ?? prior?.deletions,
+      });
+      let sumAdd = 0;
+      let sumDel = 0;
+      let allAdd = true;
+      let allDel = true;
+      for (const entry of byCall.values()) {
+        if (typeof entry.additions === "number") sumAdd += entry.additions;
+        else allAdd = false;
+        if (typeof entry.deletions === "number") sumDel += entry.deletions;
+        else allDel = false;
+      }
+      additions = allAdd ? sumAdd : undefined;
+      deletions = allDel ? sumDel : undefined;
+    }
     files.set(path, {
       path,
-      additions: item.additions ?? files.get(path)?.additions,
-      deletions: item.deletions ?? files.get(path)?.deletions,
+      additions,
+      deletions,
       intent: item.intent ?? files.get(path)?.intent,
     });
     latestTurnId = turnId;

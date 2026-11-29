@@ -1,9 +1,13 @@
 //! Numeric observations of generation requests and native provider attempts. The collector follows a
 //! blocking turn worker and survives error paths; it never retains request text.
-use crate::{timing, UsageTokens};
+use crate::{
+    chat_http::{ChatField, ChatPayload, ChatTools, PreparedToolCatalog},
+    efficiency::context::Attribution,
+    timing, UsageTokens,
+};
 use serde::Serialize;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 
 thread_local! { static ACTIVE: RefCell<Option<Summary>> = const { RefCell::new(None) }; }
@@ -34,6 +38,9 @@ pub struct Summary {
     pending_retirement_observed: bool,
     #[serde(skip)]
     previous_native: Option<UsageTokens>,
+    /// A local decision stopped dispatch before the next request was started.
+    #[serde(skip)]
+    pub owned_request_blocked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -73,13 +80,30 @@ pub fn attempt() {
 /// Only the prompt actually dispatched to the native agent belongs here.
 /// Its own history, schemas and internal tool loops remain provider-owned.
 pub fn native_prompt(payload: &Value) {
+    record_native_prompt(|| {
+        (
+            text_size(payload).0,
+            crate::efficiency::context::Attribution::from_request(payload),
+        )
+    });
+}
+
+pub(crate) fn native_text_prompt(text: &str) {
+    record_native_prompt(|| (text_string_size(text).0, Default::default()));
+}
+
+pub(crate) fn native_prompt_parts(parts: &[Value]) {
+    record_native_prompt(|| (text_array_size(parts).0, Default::default()));
+}
+
+fn record_native_prompt(
+    measure: impl FnOnce() -> (usize, crate::efficiency::context::Attribution),
+) {
     ACTIVE.with(|slot| {
         if let Some(summary) = slot.borrow_mut().as_mut() {
-            summary.native.prompt_chars = text_size(payload).0;
-            let mut attribution = categorize_prompt(
-                crate::efficiency::context::Attribution::from_request(payload),
-                &summary.prepared_context,
-            );
+            let (chars, attribution) = measure();
+            summary.native.prompt_chars = chars;
+            let mut attribution = categorize_prompt(attribution, &summary.prepared_context);
             attribution.hidden_content = true;
             if attribution.estimated_tokens == 0 {
                 attribution.other_text = summary.native.prompt_chars as u64;
@@ -220,7 +244,11 @@ pub fn snapshot() -> Option<Summary> {
                     add_usage(&mut summary.tokens, tokens);
                 }
                 summary.unmeasured_content = summary.tokens.is_some_and(|tokens| !tokens.measured);
-            } else if summary.requests == summary.rejected && summary.tokens.is_none() {
+            }
+            if summary.tokens.is_none()
+                && (summary.owned_request_blocked
+                    || (summary.requests > 0 && summary.requests == summary.rejected))
+            {
                 // No generation was observed. Keep this explicit so the ledger
                 // does not fall back to charging an estimate of the user prompt.
                 summary.tokens = Some(UsageTokens::unavailable(
@@ -232,6 +260,18 @@ pub fn snapshot() -> Option<Summary> {
                 .map(|tokens| tokens.with_scope(crate::usage::UsageScope::Turn));
             summary
         })
+    })
+}
+
+pub(crate) fn before_owned_request(
+    check: &mut impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    check().inspect_err(|_| {
+        ACTIVE.with(|slot| {
+            if let Some(summary) = slot.borrow_mut().as_mut() {
+                summary.owned_request_blocked = true;
+            }
+        });
     })
 }
 
@@ -280,8 +320,131 @@ pub struct Request {
     cache_write: Option<u64>,
     accounted_receipt: Option<UsageTokens>,
 }
+
+/// The arrays are immutable for one model round, including its retries.
+/// Each wire attempt still gets its own receipt and envelope measurement.
+pub(crate) struct ChatObservation<'a> {
+    messages: &'a [Value],
+    tools: Option<&'a [Value]>,
+    prepared_tools: Option<&'a PreparedToolCatalog>,
+    array_size: OnceCell<ChatArraySize>,
+    attribution: OnceCell<Attribution>,
+}
+
+struct ChatArraySize {
+    content_chars: usize,
+    payload_chars: usize,
+    unmeasured_content: bool,
+}
+
+impl<'a> ChatObservation<'a> {
+    pub(crate) fn new(payload: &ChatPayload<'a>) -> Self {
+        Self::new_with_catalog(
+            payload.array("messages").unwrap_or_default(),
+            payload.array("tools"),
+            payload.prepared_tools(),
+        )
+    }
+
+    pub(crate) fn for_tools(messages: &'a [Value], tools: &'a impl ChatTools) -> Self {
+        Self::new_with_catalog(messages, Some(tools.values()), tools.prepared())
+    }
+
+    fn new_with_catalog(
+        messages: &'a [Value],
+        tools: Option<&'a [Value]>,
+        prepared_tools: Option<&'a PreparedToolCatalog>,
+    ) -> Self {
+        Self {
+            messages,
+            tools,
+            prepared_tools,
+            array_size: OnceCell::new(),
+            attribution: OnceCell::new(),
+        }
+    }
+
+    /// Ollama's allocation heuristic adds its own overhead per message and tool.
+    pub(crate) fn content_chars(&self) -> usize {
+        self.array_size().content_chars
+    }
+
+    fn array_size(&self) -> &ChatArraySize {
+        self.array_size.get_or_init(|| {
+            let mut size = ChatArraySize {
+                content_chars: 0,
+                payload_chars: 2,
+                unmeasured_content: false,
+            };
+            for (key, values) in [
+                Some(("messages", self.messages)),
+                self.tools.map(|tools| ("tools", tools)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let (chars, hidden) =
+                    if let Some(prepared) = self.prepared_tools.filter(|_| key == "tools") {
+                        prepared.content_size()
+                    } else {
+                        array_elements_size(values)
+                    };
+                size.content_chars = size.content_chars.saturating_add(chars);
+                // Quoted key, separator and array brackets, then one separator
+                // per entry, matching the existing usage estimate.
+                size.payload_chars = size
+                    .payload_chars
+                    .saturating_add(key.len() + 6)
+                    .saturating_add(values.len())
+                    .saturating_add(chars);
+                size.unmeasured_content |= hidden;
+            }
+            size
+        })
+    }
+
+    pub(crate) fn start(&self, payload: &ChatPayload<'a>) -> Request {
+        Request::start_observed(
+            || {
+                let size = self.array_size();
+                payload.fields.iter().fold(
+                    (size.payload_chars, size.unmeasured_content),
+                    |(chars, unknown), (key, field)| {
+                        let ChatField::Value(value) = field else {
+                            return (chars, unknown);
+                        };
+                        let (size, hidden) = text_size(value);
+                        (
+                            chars.saturating_add(key.len() + 4).saturating_add(size),
+                            unknown || hidden,
+                        )
+                    },
+                )
+            },
+            || {
+                self.attribution
+                    .get_or_init(|| match self.prepared_tools {
+                        Some(prepared) => Attribution::from_parts_with_tool_chars(
+                            self.messages,
+                            prepared.schema_chars(),
+                        ),
+                        None => Attribution::from_parts(self.messages, self.tools),
+                    })
+                    .clone()
+            },
+        )
+    }
+}
+
 impl Request {
     pub fn start(payload: &Value) -> Self {
+        Self::start_observed(|| text_size(payload), || Attribution::from_request(payload))
+    }
+
+    fn start_observed(
+        size: impl FnOnce() -> (usize, bool),
+        attribute: impl FnOnce() -> Attribution,
+    ) -> Self {
         let index = ACTIVE.with(|slot| {
             slot.borrow_mut().as_mut().map_or(0, |summary| {
                 summary.requests = summary.requests.saturating_add(1);
@@ -294,15 +457,12 @@ impl Request {
                     summary.pending_retired_bytes = 0;
                     summary.pending_retirement_observed = false;
                 }
-                let attribution = categorize_prompt(
-                    crate::efficiency::context::Attribution::from_request(payload),
-                    &summary.prepared_context,
-                );
+                let attribution = categorize_prompt(attribute(), &summary.prepared_context);
                 summary.context_attribution.combine(&attribution);
                 summary.requests
             })
         });
-        let (input_chars, unmeasured_content) = text_size(payload);
+        let (input_chars, unmeasured_content) = size();
         timing::request(timing::Stage::RequestStart, index);
         Self {
             index,
@@ -325,6 +485,9 @@ impl Request {
         if !text.is_empty() {
             timing::mark(timing::Stage::FirstToken);
         }
+    }
+    pub(crate) fn input_chars(&self) -> usize {
+        self.input_chars
     }
     pub fn complete(&mut self, input: Option<u64>, output: Option<u64>, output_chars: usize) {
         self.complete = true;
@@ -416,14 +579,8 @@ pub fn add_usage(total: &mut Option<UsageTokens>, tokens: UsageTokens) {
 /// bytes are excluded rather than treated as text tokens.
 pub fn text_size(value: &Value) -> (usize, bool) {
     match value {
-        Value::String(text) if text.starts_with("data:image/") => (0, true),
-        Value::String(text) => (text_chars(text).saturating_add(2), false),
-        Value::Array(items) => items
-            .iter()
-            .map(text_size)
-            .fold((2, false), |(n, u), (s, v)| {
-                (n.saturating_add(s + 1), u || v)
-            }),
+        Value::String(text) => text_string_size(text),
+        Value::Array(items) => text_array_size(items),
         Value::Object(fields) => fields.iter().fold((2usize, false), |(n, u), (key, value)| {
             let (size, unknown) = if matches!(key.as_str(), "images" | "image_url")
                 || (matches!(key.as_str(), "data" | "blob")
@@ -438,8 +595,47 @@ pub fn text_size(value: &Value) -> (usize, bool) {
                 u || unknown,
             )
         }),
-        _ => (value.to_string().len(), false),
+        Value::Null | Value::Bool(true) => (4, false),
+        Value::Bool(false) => (5, false),
+        Value::Number(number) => (
+            crate::json_bytes::serialized_json_bytes(number)
+                .unwrap_or_else(|_| value.to_string().len()),
+            false,
+        ),
     }
+}
+
+fn text_string_size(text: &str) -> (usize, bool) {
+    if text.starts_with("data:image/") {
+        (0, true)
+    } else {
+        (text_chars(text).saturating_add(2), false)
+    }
+}
+
+fn text_array_size(items: &[Value]) -> (usize, bool) {
+    let (chars, unknown) = array_elements_size(items);
+    (chars.saturating_add(items.len()).saturating_add(2), unknown)
+}
+
+pub(crate) fn array_elements_size(items: &[Value]) -> (usize, bool) {
+    items
+        .iter()
+        .map(text_size)
+        .fold((0usize, false), |(n, u), (s, v)| {
+            (n.saturating_add(s), u || v)
+        })
+}
+
+/// Same estimate as the messages and tools JSON object, without copying it.
+pub(crate) fn messages_and_tools_chars(messages: &[Value], tools: &[Value]) -> usize {
+    [("messages", messages), ("tools", tools)]
+        .iter()
+        .fold(2usize, |chars, (key, values)| {
+            chars
+                .saturating_add(key.len() + 4)
+                .saturating_add(text_array_size(values).0)
+        })
 }
 
 /// Character count used as the token estimate.
@@ -707,6 +903,124 @@ mod tests {
             + ("note".len() + 4 + note.chars().count() + 2);
         assert_eq!(object_chars, expected);
     }
+
+    #[test]
+    fn text_size_counts_numbers_as_compact_json() {
+        for literal in [
+            "0",
+            "-0.0",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "0.125",
+            "-0.125",
+            "1.2e-200",
+            "1.2e200",
+        ] {
+            let value: Value = serde_json::from_str(literal).unwrap();
+            assert_eq!(text_size(&value), (value.to_string().len(), false));
+        }
+    }
+
+    #[test]
+    fn borrowed_prompt_accounting_matches_json_accounting() {
+        let parts = vec![
+            serde_json::json!({"type":"text","text":"Inspect café 🦀."}),
+            serde_json::json!({"type":"image","data":"x".repeat(16384),"mimeType":"image/png"}),
+        ];
+        let messages = vec![serde_json::json!({"role":"user","content":parts})];
+        let tools = vec![serde_json::json!({"name":"lookup","description":"example schema"})];
+        let payload = serde_json::json!({"messages":messages,"tools":tools});
+        assert!(text_size(&payload).1);
+        assert_eq!(
+            messages_and_tools_chars(&messages, &tools),
+            text_size(&payload).0
+        );
+
+        let summary = |record: &dyn Fn()| {
+            let _scope = Scope::start();
+            attempt();
+            record();
+            serde_json::to_value(snapshot().unwrap()).unwrap()
+        };
+        assert_eq!(
+            summary(&|| native_prompt_parts(&parts)),
+            summary(&|| native_prompt(&serde_json::json!(parts)))
+        );
+        let text = "Inspect café 🦀.";
+        assert_eq!(
+            summary(&|| native_text_prompt(text)),
+            summary(&|| native_prompt(&serde_json::json!(text)))
+        );
+    }
+
+    #[test]
+    fn borrowed_chat_payload_preserves_wire_bytes_and_usage_estimates() {
+        let messages = vec![serde_json::json!({"role":"user","content":[
+            {"type":"text","text":"Inspect café 🦀."},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,fixture"}}
+        ]})];
+        let tools = vec![serde_json::json!({"type":"function", "function":{
+            "name":"read", "description":"Read a value such as \"café 🦀\".\nUse the original text.", "parameters":{"additionalProperties":false,"default":null,
+                "properties":{"limit":{"type":"integer","maximum":10}}}
+        }})];
+        let prepared = PreparedToolCatalog::new(tools.clone());
+        for (schemas, tool_field) in [
+            (None, None),
+            (Some(tools.as_slice()), Some(ChatField::Array(&tools))),
+            (
+                Some(tools.as_slice()),
+                Some(ChatField::PreparedTools(&prepared)),
+            ),
+        ] {
+            let mut payload = ChatPayload::new(&messages, tool_field);
+            payload.insert("stream", true.into());
+            payload.insert("model", "fixture".into());
+            let stream_options = serde_json::json!({"include_usage":true});
+            payload.insert("stream_options", stream_options.clone());
+            let mut legacy =
+                serde_json::json!({"model":"fixture","stream":true,"messages":messages});
+            legacy["stream_options"] = stream_options;
+            if let Some(schemas) = schemas {
+                legacy["tools"] = serde_json::json!(schemas);
+            }
+            assert_eq!(
+                serde_json::to_vec(&payload).unwrap(),
+                serde_json::to_vec(&legacy).unwrap()
+            );
+            let baseline = {
+                let _scope = Scope::start();
+                Request::start(&legacy).rejected();
+                legacy.as_object_mut().unwrap().remove("stream_options");
+                drop(Request::start(&legacy));
+                serde_json::to_value(snapshot().unwrap()).unwrap()
+            };
+            let borrowed = {
+                let _scope = Scope::start();
+                let observation = ChatObservation::new(&payload);
+                let expected_content_chars = messages
+                    .iter()
+                    .chain(schemas.into_iter().flatten())
+                    .map(|value| text_size(value).0)
+                    .sum::<usize>();
+                assert_eq!(observation.content_chars(), expected_content_chars);
+                observation.start(&payload).rejected();
+                payload.fields.remove("stream_options");
+                let retry = observation.start(&payload);
+                assert_eq!(retry.input_chars(), text_size(&legacy).0);
+                drop(retry);
+                serde_json::to_value(snapshot().unwrap()).unwrap()
+            };
+            assert_eq!(borrowed, baseline);
+            assert_eq!(borrowed["requests"], 2);
+            assert_eq!(borrowed["rejected"], 1);
+            assert_eq!(borrowed["unmeasuredContent"], true);
+        }
+        assert_eq!(
+            crate::efficiency::cache_plan::openai_prefix_key_for(&messages, &Some(&prepared)),
+            crate::efficiency::cache_plan::openai_prefix_key_for(&messages, &Some(&tools)),
+        );
+    }
+
     #[test]
     fn native_restarts_keep_prior_attempts_and_reported_cache_counts() {
         let _scope = Scope::start();

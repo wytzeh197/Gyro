@@ -49,6 +49,7 @@ console.log("workspace search checks passed");
 const {
   replaceWorkspaceSearchMatches,
   workspaceSearchMatcher,
+  workspaceSearchKey,
   workspaceSearchRequestFlags,
 } = await import("../packages/ui/src/workspace-search.ts");
 
@@ -95,3 +96,18 @@ assert.equal(
   replaceWorkspaceSearchMatches("nothing", { query: "zzz" }, "y")?.occurrences,
   0,
 );
+
+const regexReplace = (content, query, replacement) =>
+  replaceWorkspaceSearchMatches(content, { query, useRegex: true }, replacement);
+assert.deepEqual(regexReplace("start\r\nstart\nstart", "^(start)$", "$1!"),
+  { content: "start!\r\nstart!\nstart!", occurrences: 3 });
+assert.deepEqual(regexReplace("A  B\nC", "\\s+", "_"),
+  { content: "A_B\nC", occurrences: 1 }, "Line-based search cannot consume the next line");
+assert.deepEqual(regexReplace("first\r\n\n", "^$", "empty"),
+  { content: "first\r\nempty\n", occurrences: 1 }, "An EOF after a newline is not an extra search result");
+assert.deepEqual(regexReplace("abc", "(b)", "[$&:$1]"),
+  { content: "a[b:b]c", occurrences: 1 });
+assert.equal(workspaceSearchKey({ query: "abc" }), workspaceSearchKey({ query: "abc", globs: [], matchCase: false }));
+assert.notEqual(workspaceSearchKey({ query: "abc" }), workspaceSearchKey({ query: "abc", wholeWord: true }));
+assert.notEqual(workspaceSearchKey({ query: "abc" }), workspaceSearchKey({ query: "abc", globs: ["*.ts"] }));
+assert.equal(replaceWorkspaceSearchMatches("cat\u0301 cat", { query: "cat", wholeWord: true }, "dog").content, "cat\u0301 dog");

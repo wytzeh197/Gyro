@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import vm from "node:vm";
 import ts from "typescript";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createChatSendLifecycle } from "../apps/desktop/src/chat-send-lifecycle.ts";
 import { readChatSessionList } from "../apps/desktop/src/chat-session-updates.ts";
 import { updateSendingSessions } from "../packages/ui/src/chat-message-queue.ts";
@@ -278,6 +279,7 @@ for (const loaded of [false, true]) {
   let replaced = false;
   await callback("refreshSessions", {
     sessionsLoadedRef: marker,
+    sessionListReadRef: {},
     removedProjectPaths: [],
     isTauriRuntime: () => true,
     invoke: async () => {
@@ -331,6 +333,7 @@ assert.equal(
 assert.equal(activeSession, undefined);
 await callback("refreshSessions", {
   sessionsLoadedRef: { current: true },
+  sessionListReadRef: {},
   isTauriRuntime: () => true,
   invoke: async () => [{ id: "old", workspacePath: "/old" }],
   withoutSideChatSessions: (sessions) => sessions,
@@ -368,35 +371,51 @@ const stoppedChatSessionsRef = { current: new Set() };
 let resolveStop;
 let rejectStop;
 let stopping = [];
+const stopMilestones = [];
+const stopWarnings = [];
+const stopRequests = [];
 const stopChat = callback("stopChatSession", {
   steeringChatSessionsRef: { current: new Set() },
   pendingSteerStopsRef: { current: new Set() },
   stoppedChatSessionsRef,
   chatAutoRetry: { cancelSession: () => {} },
   retryDispatchRef: { current: { cancelSession: () => {} } },
-  invoke: () =>
-    new Promise((resolve, reject) => {
+  invoke: (command, request) => {
+    assert.equal(command, "stop_provider_chat");
+    assert.equal(request.waitForStop, true);
+    stopRequests.push(request.sessionId);
+    return new Promise((resolve, reject) => {
       resolveStop = resolve;
       rejectStop = reject;
-    }),
+    });
+  },
   updateSendingSessions,
   setStoppingSessionIds: (update) => {
     stopping = update(stopping);
   },
   setQueueRetryTick: () => {},
-  notify: () => {},
+  markJourney: (milestone) => stopMilestones.push(milestone),
+  notify: (...warning) => stopWarnings.push(warning),
 });
 stopChat("existing");
 assert.ok(stoppedChatSessionsRef.current.has("existing"));
-resolveStop(true);
-await Promise.resolve();
+resolveStop();
+await nextTurn();
+assert.deepEqual(stopMilestones, ["turn-settled"]);
 assert.ok(stoppedChatSessionsRef.current.has("existing"));
 stopChat("retry-stop");
 assert.deepEqual(stopping, ["existing", "retry-stop"]);
 rejectStop(new Error("fixture stop failed"));
-await Promise.resolve();
+await nextTurn();
+assert.deepEqual(stopWarnings, [["command-failed", "Stop could not be confirmed", "Error: fixture stop failed"]]);
+assert.deepEqual(stopMilestones, ["turn-settled"], "a rejected stop does not settle the turn");
 assert.deepEqual(stopping, ["existing"], "a rejected stop must let the user retry");
 assert.ok(stoppedChatSessionsRef.current.has("retry-stop"));
+stopChat("retry-stop");
+resolveStop();
+await nextTurn();
+assert.deepEqual(stopRequests, ["existing", "retry-stop", "retry-stop"]);
+assert.deepEqual(stopMilestones, ["turn-settled", "turn-settled"]);
 console.log(
   "Manual stop pauses queue delivery synchronously and stays paused.",
 );

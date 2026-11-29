@@ -27,6 +27,7 @@ pub(crate) const AUTOMATION_LEASE_HEARTBEAT_INTERVAL: Duration = Duration::from_
 pub(crate) struct AutomationSchedulerControl {
     pub(crate) state: Mutex<AutomationSchedulerState>,
     pub(crate) wake: Condvar,
+    pub(crate) stopped: AtomicBool,
 }
 
 #[derive(Default)]
@@ -208,6 +209,15 @@ impl AutomationSchedulerControl {
             state.generation = state.generation.wrapping_add(1);
             self.wake.notify_all();
         }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 
     pub(crate) fn generation(&self) -> u64 {

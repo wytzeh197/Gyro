@@ -1,7 +1,9 @@
 //! Recoverable replay of completed edits. This never changes an executing call.
 use serde_json::Value;
+use std::{borrow::Cow, cell::OnceCell};
 
 const MIN_FIELD_BYTES: usize = 2_048;
+const REPLACEMENT_FIELDS: &[&str] = &["oldString", "newString"];
 
 /// Only completed, known edit tools may omit bulk arguments from old exchanges.
 /// Keep identifiers, commands, unknown tools, failures and malformed JSON exact.
@@ -21,11 +23,7 @@ pub(super) fn retire(
         let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) else {
             continue;
         };
-        let replies: Vec<&Value> = after
-            .iter()
-            .take_while(|m| m["role"] != "assistant")
-            .filter(|m| m["role"] == "tool")
-            .collect();
+        let replies = OnceCell::new();
         let call_count = calls.len();
         for (call_index, call) in calls.iter_mut().enumerate() {
             let Some(name) = call["function"]["name"].as_str() else {
@@ -37,21 +35,34 @@ pub(super) fn retire(
             ) {
                 continue;
             }
+            // Only the paired result can establish completion. Encoded
+            // arguments can contain entire files, so check their outcome
+            // before decoding. Structured arguments can be inspected in place.
+            let completion = OnceCell::new();
+            let completed_edit = || {
+                *completion.get_or_init(|| {
+                    let replies = replies.get_or_init(|| {
+                        after
+                            .iter()
+                            .take_while(|m| m["role"] != "assistant")
+                            .filter(|m| m["role"] == "tool")
+                            .collect::<Vec<_>>()
+                    });
+                    paired_tool_reply(replies, call, name, call_index, call_count)
+                        .and_then(completed_edit_capability)
+                })
+            };
             let arguments = &call["function"]["arguments"];
-            if arguments
-                .as_str()
-                .is_some_and(|text| text.len() < MIN_FIELD_BYTES)
-            {
-                continue;
-            }
-            let (original, mut parsed, encoded) = match arguments {
-                Value::String(text) => {
+            let parsed = match arguments {
+                Value::String(text)
+                    if text.len() >= MIN_FIELD_BYTES && completed_edit().is_some() =>
+                {
                     let Ok(parsed) = serde_json::from_str::<Value>(text) else {
                         continue;
                     };
-                    (text.clone(), parsed, true)
+                    Cow::Owned(parsed)
                 }
-                Value::Object(_) => (arguments.to_string(), arguments.clone(), false),
+                Value::Object(_) => Cow::Borrowed(arguments),
                 _ => continue,
             };
             let (tool, prefix) = if name == "gyro_tool_invoke" {
@@ -61,49 +72,36 @@ pub(super) fn retire(
             };
             let (capability, fields): (&str, &[&str]) = match tool {
                 "gyro_workspace_propose_edit" => ("workspace-propose-edit", &["content"]),
-                "gyro_workspace_edit" => ("workspace-edit", &["oldString", "newString"]),
+                "gyro_workspace_edit" => ("workspace-edit", REPLACEMENT_FIELDS),
                 _ => continue,
             };
-            let fields: Vec<String> = fields
+            let edit = parsed.pointer(prefix).unwrap_or(&Value::Null);
+            let mut fields: Vec<String> = fields
                 .iter()
+                .filter(|field| is_large_string(&edit[**field]))
                 .map(|field| format!("{prefix}/{field}"))
-                .filter(|pointer| {
-                    parsed
-                        .pointer(pointer)
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| text.len() >= MIN_FIELD_BYTES)
-                })
                 .collect();
-            if fields.is_empty() {
+            if capability == "workspace-edit" {
+                for (index, replacement) in
+                    edit["edits"].as_array().into_iter().flatten().enumerate()
+                {
+                    fields.extend(
+                        REPLACEMENT_FIELDS
+                            .iter()
+                            .filter(|field| is_large_string(&replacement[**field]))
+                            .map(|field| format!("{prefix}/edits/{index}/{field}")),
+                    );
+                }
+            }
+            if fields.is_empty() || completed_edit() != Some(capability) {
                 continue;
             }
-            // Only the result paired with this call can establish completion.
-            // Stop at the next assistant exchange so a later call cannot qualify it.
-            let reply = match call.get("id") {
-                Some(Value::String(id)) if !id.is_empty() => replies
-                    .iter()
-                    .copied()
-                    .find(|m| m["tool_call_id"].as_str() == Some(id)),
-                // Ollama has no call IDs. Its runner emits one result per call
-                // in order; require the complete batch and matching outer name.
-                None | Some(Value::Null) if replies.len() == call_count => replies
-                    .get(call_index)
-                    .copied()
-                    .filter(|m| m["tool_call_id"].is_null() && m["tool_name"] == name),
-                _ => None,
+            let original = match arguments.as_str() {
+                Some(text) => Cow::Borrowed(text),
+                None => Cow::Owned(arguments.to_string()),
             };
-            let completed = reply
-                .and_then(|m| m["content"].as_str())
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .is_some_and(|result| {
-                    result["status"] == "completed"
-                        && result["error"].is_null()
-                        && result["result"]["capabilityId"] == capability
-                });
-            if !completed {
-                continue;
-            }
             let address = super::spill::address(capability, "arguments", &original);
+            let mut parsed = parsed.into_owned();
             for pointer in fields {
                 let Some(Value::String(text)) = parsed.pointer_mut(&pointer) else {
                     continue;
@@ -124,7 +122,7 @@ pub(super) fn retire(
                 continue;
             }
             saved += original.len() - compact.len();
-            call["function"]["arguments"] = if encoded {
+            call["function"]["arguments"] = if arguments.is_string() {
                 Value::String(compact)
             } else {
                 parsed
@@ -132,6 +130,45 @@ pub(super) fn retire(
         }
     }
     saved
+}
+
+fn paired_tool_reply<'a>(
+    replies: &[&'a Value],
+    call: &Value,
+    name: &str,
+    call_index: usize,
+    call_count: usize,
+) -> Option<&'a Value> {
+    match call.get("id") {
+        Some(Value::String(id)) if !id.is_empty() => replies
+            .iter()
+            .copied()
+            .find(|reply| reply["tool_call_id"].as_str() == Some(id)),
+        // Ollama emits one result per call in order, without IDs.
+        None | Some(Value::Null) if replies.len() == call_count => replies
+            .get(call_index)
+            .copied()
+            .filter(|reply| reply["tool_call_id"].is_null() && reply["tool_name"] == name),
+        _ => None,
+    }
+}
+
+fn completed_edit_capability(reply: &Value) -> Option<&'static str> {
+    let result: Value = serde_json::from_str(reply["content"].as_str()?).ok()?;
+    if result["status"] != "completed" || !result["error"].is_null() {
+        return None;
+    }
+    match result["result"]["capabilityId"].as_str() {
+        Some("workspace-propose-edit") => Some("workspace-propose-edit"),
+        Some("workspace-edit") => Some("workspace-edit"),
+        _ => None,
+    }
+}
+
+fn is_large_string(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.len() >= MIN_FIELD_BYTES)
 }
 
 #[cfg(test)]
@@ -346,6 +383,75 @@ mod tests {
     }
 
     #[test]
+    fn batched_edits_recover_large_nested_strings_from_one_copy() {
+        let edit = json!({ "path":"src/main.rs", "expectedHash":"base-hash",
+            "oldString":"draft", "newString":"ready",
+            "edits":[
+                {"oldString":"ancien café\n".repeat(600), "newString":"nouveau café\n".repeat(600), "replaceAll":true},
+                {"oldString":"before", "newString":"after"}
+            ]
+        });
+        for encoded in [false, true] {
+            for wrapped in [false, true] {
+                let original = if wrapped {
+                    json!({"name":"gyro_workspace_edit", "arguments":edit})
+                } else {
+                    edit.clone()
+                };
+                let wire = if encoded {
+                    Value::String(original.to_string())
+                } else {
+                    original.clone()
+                };
+                let name = if wrapped {
+                    "gyro_tool_invoke"
+                } else {
+                    "gyro_workspace_edit"
+                };
+                let mut messages = exchange(name, wire);
+                messages[3]["content"] =
+                    json!({"status":"completed","result":{"capabilityId":"workspace-edit"}})
+                        .to_string()
+                        .into();
+                let before = messages.clone();
+                assert_eq!(retire(&mut messages, 4, |_, _| false), 0);
+                assert_eq!(messages, before);
+
+                let copy = OnceCell::new();
+                let saved = retire(&mut messages, 4, |address, text| {
+                    assert!(copy.set((address.to_owned(), text.to_owned())).is_ok());
+                    true
+                });
+                let (address, text) = copy.into_inner().unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), original);
+                let prepared = if encoded {
+                    serde_json::from_str::<Value>(args(&messages).as_str().unwrap()).unwrap()
+                } else {
+                    args(&messages).clone()
+                };
+                let prefix = if wrapped { "/arguments" } else { "" };
+                let patch = prepared.pointer(prefix).unwrap();
+                for field in ["path", "expectedHash", "oldString", "newString"] {
+                    assert_eq!(patch[field], edit[field]);
+                }
+                for field in REPLACEMENT_FIELDS {
+                    let marker = patch["edits"][0][*field].as_str().unwrap();
+                    assert!(marker.contains(&address));
+                    assert!(marker.contains(&format!("{prefix}/edits/0/{field}")));
+                }
+                assert_eq!(patch["edits"][0]["replaceAll"], true);
+                assert_eq!(patch["edits"][1], edit["edits"][1]);
+                assert_eq!(saved, text.len() - prepared.to_string().len());
+                assert!(saved > 10_000);
+                assert_eq!(
+                    retire(&mut messages, 4, |_, _| panic!("already retired")),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn newest_exchange_and_unanswered_calls_stay_exact() {
         let mut messages = exchange(
             "gyro_workspace_propose_edit",
@@ -359,6 +465,47 @@ mod tests {
         let before = messages.clone();
         assert_eq!(retire(&mut messages, 5, |_, _| panic!("unanswered")), 0);
         assert_eq!(messages, before);
+    }
+
+    #[test]
+    fn encoded_edits_use_their_own_receipts_even_when_replies_are_reordered() {
+        let first = json!({"path":"failed.rs","content":"first proposal\n".repeat(500)});
+        let second = json!({"path":"ready.rs","content":"second proposal\n".repeat(500)});
+        let first_text = first.to_string();
+        let second_text = second.to_string();
+        let mut messages = exchange("gyro_workspace_propose_edit", json!(first_text));
+        messages[2]["tool_calls"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"call-2",
+                "function":{"name":"gyro_workspace_propose_edit","arguments":second_text}
+            }));
+        messages[3]["content"] = json!(json!({"status":"failed"}).to_string());
+        let completed =
+            json!({"status":"completed","result":{"capabilityId":"workspace-propose-edit"}});
+        messages.insert(
+            3,
+            json!({
+                "role":"tool","tool_call_id":"call-2","content":completed.to_string()
+            }),
+        );
+        let before = messages.clone();
+        let writes = std::cell::Cell::new(0);
+        assert!(
+            retire(&mut messages, 5, |_, text| {
+                assert_eq!(text, second_text);
+                writes.set(writes.get() + 1);
+                true
+            }) > 0
+        );
+        assert_eq!(writes.get(), 1);
+        assert_eq!(messages[2]["tool_calls"][0], before[2]["tool_calls"][0]);
+        assert!(messages[2]["tool_calls"][1]["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("spill://"));
+        assert_eq!(&messages[3..], &before[3..]);
     }
 
     #[test]

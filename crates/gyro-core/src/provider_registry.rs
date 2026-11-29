@@ -17,7 +17,7 @@ pub enum ProviderExecutionKind {
     ClaudeCode,
     KimiAcp,
     AcpCli,
-    /// Google Antigravity's official CLI (`agy`) in headless print mode.
+    /// Google Antigravity's official CLI (`agy acp`), Gemini models only.
     AntigravityCli,
     OllamaApi,
     OpenAiCompatibleApi,
@@ -95,8 +95,9 @@ const PROVIDERS: &[ProviderDescriptor] = &[
         supports_approvals: true,
         supports_images: true,
         supports_resume: true,
-        // Usage windows scraped live from `kimi acp` `/usage`.
-        supports_usage: true,
+        // Plan limits are not read from the Kimi CLI credential file or
+        // `/coding/v1/usages`. The card stays off until a turn records windows.
+        supports_usage: false,
         support_tier: ProviderSupportTier::Supported,
     },
     ProviderDescriptor {
@@ -126,18 +127,17 @@ const PROVIDERS: &[ProviderDescriptor] = &[
     },
     ProviderDescriptor {
         id: "antigravity",
-        // Google's official CLI (`agy`) in headless stream-json mode. Its own
-        // Google sign-in replaces the former ACP bridge and Gemini API key.
+        // Official `agy acp` (Gemini models only) with ACP posture modes and flags.
+        // Gyro does not wrap `agy -p`.
         execution_kind: ProviderExecutionKind::AntigravityCli,
         health_kind: ProviderHealthKind::AntigravityCli,
         runner: "agy",
         auth_owner: "google-antigravity",
-        supports_approvals: false,
+        supports_approvals: true,
         supports_images: false,
         supports_resume: true,
-        // Token counts come from each run's `result` frame, but no plan or
-        // quota window is scraped, so this stays false like Gemini.
-        supports_usage: false,
+        // Plan usage windows come from `agy -p /usage --output-format json`.
+        supports_usage: true,
         support_tier: ProviderSupportTier::Supported,
     },
     ProviderDescriptor {
@@ -321,10 +321,10 @@ mod tests {
         assert_eq!(antigravity.runner, "agy");
         assert_eq!(antigravity.support_tier, ProviderSupportTier::Supported);
         assert!(!antigravity.supports_images && antigravity.supports_resume);
-        // A headless `agy` run has no channel for an approval dialog.
-        assert!(!antigravity.supports_approvals);
-        // Tokens are accounted per run; no plan window is scraped.
-        assert!(!antigravity.supports_usage);
+        // `agy acp` sends ACP permission requests and supports default/auto/plan modes.
+        assert!(antigravity.supports_approvals);
+        // Plan usage windows come from `agy -p /usage --output-format json`.
+        assert!(antigravity.supports_usage);
         for id in ["cursor", "opencode"] {
             assert_eq!(
                 provider_descriptor(id).unwrap().support_tier,

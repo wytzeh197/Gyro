@@ -1,6 +1,23 @@
 use super::*;
 use crate::terminal::types::{PaneGovernance, TerminalProcessManager};
 
+#[test]
+fn model_program_distinguishes_a_command_line_from_a_literal_path() {
+    let root = tempfile::tempdir().unwrap();
+    validate_model_program("node", root.path()).unwrap();
+    let error = validate_model_program("node --test sum.test.mjs", root.path())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("pass arguments separately in args"));
+    assert!(error.contains("No command was started"));
+
+    let executable = root.path().join("Test Runner");
+    std::fs::write(&executable, "fixture").unwrap();
+    validate_model_program("./Test Runner", root.path()).unwrap();
+    validate_model_program(executable.to_str().unwrap(), root.path()).unwrap();
+    assert!(validate_model_program("node\0", root.path()).is_err());
+}
+
 // Report presence only; test diagnostics must never echo environment values.
 const PROBE: &str = r#"printf '%s|%s|%s|%s|%s|%s' \
     "${GYRO_COMMAND_FIXTURE_API_KEY+set}" "${OPENAI_API_KEY+set}" \
@@ -86,7 +103,7 @@ fn renderer_cannot_select_terminal_execution_policies() {
 fn full_access_requires_explicit_flags_normal_mode_and_delegation_ceiling() {
     for (label, full_access, command_approval, file_approval, mode, ceiling, expected) in [
         (
-            "explicit Full access",
+            "explicit Full Access",
             true,
             false,
             false,
@@ -95,7 +112,7 @@ fn full_access_requires_explicit_flags_normal_mode_and_delegation_ceiling() {
             true,
         ),
         (
-            "no Full access flag",
+            "no Full Access flag",
             false,
             false,
             false,

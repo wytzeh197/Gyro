@@ -98,16 +98,30 @@ use stable categories and exit codes so scripts can distinguish invalid input,
 provider unavailability, rejected approval, execution failure, cancellation,
 and internal failure.
 
-The supported desktop and CLI adapters route OpenAI through the local Codex CLI,
-Anthropic through Claude Code, Kimi through its ACP runtime, and xAI, Gemini,
-Cursor, and OpenCode through their ACP-compatible local CLIs. Cursor and
-OpenCode remain experimental. Both surfaces use the shared bounded process
-runner, provider-stream parser, provider-health service, and backend-owned
-provider capability manifest. The desktop reads that manifest at startup; its
-checked-in catalog is an offline preview fallback rather than runtime truth.
-Provider CLI logins stay in provider-owned storage. Gyro-saved API keys use a
-private local `secrets.json` file; environment credentials can override them. The direct-HTTP runners
-read a key in-process for the duration of a call rather than exporting it.
+| Provider | Transport and authentication | Conversation continuity |
+| --- | --- | --- |
+| OpenAI | Local Codex CLI using ChatGPT sign-in or explicit API-key configuration. App Server JSON-RPC handles approvals and restricted turns. Fully unrestricted turns can use `codex exec --json`. | Gyro resumes threads it owns in its isolated Codex home. |
+| Anthropic | Claude Code in stream-JSON print mode, using the CLI's sign-in or explicit API-key configuration. Gyro bridges tool permissions over MCP. | Claude session ID acknowledged by the CLI. |
+| Kimi | `kimi acp` over stdio using the Kimi Code sign-in. Generation also requires account access to Kimi Code. | ACP session resume or load. |
+| xAI | Grok Build over ACP stdio using Grok's stored login or API key. Model and effort are launch flags. | Grok tries ACP session load before resume. |
+| Cursor | `cursor-agent acp` using Cursor's sign-in. Gyro reapplies the requested mode when opening a session. | ACP session resume or load. |
+| OpenCode | `opencode acp` using the model credentials configured in OpenCode. | ACP session resume or load. |
+| Google Antigravity | `agy` in headless stream-JSON mode, using the CLI's Google sign-in. The launch mode determines approval behavior. | Antigravity conversation ID passed to `--conversation`. |
+| Ollama | Loopback HTTP chat API using an installed model. | Gyro rebuilds the conversation from local history. |
+| DeepSeek | Direct chat-completions API using a DeepSeek key. Gyro carries DeepSeek thinking state between tool rounds. | Gyro rebuilds the conversation from local history. |
+| Mistral | Direct chat-completions API using a Mistral key. Gyro reads both plain text and typed content chunks. | Gyro rebuilds the conversation from local history. |
+| OpenRouter | Direct chat-completions API using an OpenRouter key. Gyro can recover missing usage through the generation receipt. | Gyro rebuilds the conversation from local history. |
+| Custom endpoints | OpenAI-compatible chat-completions API using the configured key or keyless loopback HTTP. | Gyro rebuilds the conversation from local history. |
+
+ACP adapters can open a new session with Gyro's local transcript when the
+vendor reports that a saved session cannot be reopened. The retired Gemini
+CLI adapter remains registered for legacy sessions.
+
+Desktop and CLI use the shared provider runners and health checks. The desktop
+reads the backend capability manifest at startup and has an offline preview
+catalog. Provider CLI logins stay in provider-owned storage. Gyro stores new
+API keys in macOS Keychain. Supported environment variables take priority, and
+the direct HTTP runner reads the key in-process for each call.
 
 Ollama is the exception to the CLI/ACP adapter family: Gyro talks directly to
 its loopback HTTP API, streams tokens as they arrive, and keeps conversation
@@ -160,7 +174,7 @@ DeepSeek, Mistral, and OpenRouter presets, and a user can add any other endpoint
 as a `custom:<slug>` provider. All of them share one HTTPS client in `gyro-core`
 (`openai_compatible.rs`) that streams SSE deltas, accumulates tool calls which
 arrive as JSON-string fragments, and reads the streamed usage block. The key is
-read in-process from the environment or the private local credential file and sent as a Bearer
+read in-process from the environment or local credential storage and sent as a Bearer
 header; it is never injected into a child process and never placed in the URL.
 The transport rule differs from Ollama's deliberately: plain HTTP stays legal
 for loopback hosts (LM Studio, vLLM, llama.cpp), every other host must be HTTPS,

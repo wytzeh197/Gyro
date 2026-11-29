@@ -1,4 +1,5 @@
 import type { DocumentSymbol } from "./document-symbols";
+import type { ThemePreferences } from "./theme/theme-engine";
 
 export type SessionOrigin = "cli" | "desktop";
 
@@ -24,6 +25,7 @@ export type AppDestination =
   | "tools"
   | "settings"
   | "automations"
+  | "artifacts"
   | "cloud"
   | "providers"
   | "onboarding";
@@ -40,7 +42,7 @@ export type WorkbenchPaneTab =
 export type InterfaceSize = "small" | "default" | "large";
 export type MotionSpeed = "slower" | "default" | "faster";
 
-export type WorkbenchDensity = "comfortable" | "compact";
+export type WorkbenchDensity = "comfortable" | "compact" | "spacious";
 
 export type WorkbenchMode = "local" | "worktree";
 
@@ -56,6 +58,7 @@ export type ChatSidePanelId =
   | "environment"
   | "plan"
   | "review"
+  | "trace"
   | "browser"
   | "changes"
   | "terminal"
@@ -182,9 +185,16 @@ export type CapabilityId =
   | "github-rerun-workflow"
   | "github-push"
   | "web-fetch"
+  | "web-search"
   | "memory-read"
   | "memory-write"
+  | "artifact-list"
+  | "artifact-read"
+  | "artifact-create"
+  | "artifact-update"
+  | "artifact-delete"
   | "research-run"
+  | "advisor-consult"
   | "agent-spawn"
   | "agent-wait"
   | "agent-send"
@@ -308,6 +318,7 @@ export type CapabilityResult = {
 export type CapabilityError = {
   code: string;
   message: string;
+  progressAction?: "continue" | "correct" | "pause";
 };
 
 export type CapabilityCallEvent = {
@@ -867,7 +878,7 @@ export type BrowserAnnotationResult = {
 export type BrowserScreenshotAction =
   | "capture" | "reveal" | "feedback"
   | "annotate-start" | "annotate-read" | "annotate-stop"
-  | "annotate-point" | "annotate-add" | "annotate-capture" | "annotate-send";
+  | "annotate-point" | "annotate-add" | "annotate-capture" | "annotate-send" | "annotate-native-send";
 export type BrowserScreenshotResult = void | boolean | BrowserAnnotationResult;
 export type BrowserScreenshotHandler = (
   action?: BrowserScreenshotAction,
@@ -880,6 +891,11 @@ export type BrowserFeedback = {
   annotationToken?: string;
   annotation?: BrowserElementAnnotation;
   annotationCapture?: BrowserAnnotationCapture;
+  nativeCapture?: {
+    targetTitle: string;
+    capturedAt: string;
+    region: import("./app-preview-panel").PixelRegion;
+  };
   /** Rectangle in normalized screenshot coordinates (0–1). */
   region: { x: number; y: number; width: number; height: number };
 };
@@ -1323,7 +1339,8 @@ export type ChatArtifact =
       kind: "canvas";
       title: string;
       status?: ChatArtifactStatus;
-      format: "text" | "code" | "html";
+      format: "text" | "markdown" | "code" | "html";
+      language?: string;
       content: string;
     }
   | {
@@ -1389,7 +1406,7 @@ export type ChatArtifact =
       kind: "diagram";
       title: string;
       status?: ChatArtifactStatus;
-      nodes: Array<{ id: string; label: string }>;
+      nodes: Array<{ id: string; label: string; file?:string }>;
       edges: Array<{ from: string; to: string; label?: string }>;
     }
   | {
@@ -1416,7 +1433,7 @@ export type OnboardingState = {
   completedSteps: OnboardingStepId[];
 };
 
-export type WorkbenchPreferences = {
+export type WorkbenchPreferences = ThemePreferences & {
   settingsSections?: Record<string, boolean>;
   defaultChatProviderId?: ProviderId;
   defaultChatEffort?: string;
@@ -1565,6 +1582,8 @@ export type UsageOrigin =
   | "session-title"
   | "code-review"
   | "workflow-extraction"
+  | "sub-agent"
+  | "advisor"
   | "optimization"
   | "agent-session";
 
@@ -2282,8 +2301,11 @@ export type CouncilPreset = {
   description?: string;
   seatProviderIds: string[];
   seatModelIds?: Record<string, string | null>;
+  seats?: ModelRoleTarget[];
   synthesizerProviderId: string;
   synthesizerModelId?: string | null;
+  synthesizerReasoningEffort?: ReasoningEffort | null;
+  synthesizerFastMode?: boolean | null;
   toolPolicy: CouncilToolPolicy;
   builtIn?: boolean;
 };
@@ -2291,6 +2313,24 @@ export type CouncilPreset = {
 export type CouncilSynthesizerChoice = {
   providerId: string;
   modelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  fastMode?: boolean | null;
+};
+
+export type ModelRoleTarget = {
+  providerId: string;
+  modelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  fastMode?: boolean | null;
+};
+
+export type ModelRolesConfig = {
+  orchestrator?: ModelRoleTarget | null;
+  advisor?: ModelRoleTarget | null;
+  advisorAutoConsult?: boolean;
+  maxAdvisorCallsPerTurn?: number;
+  workers?: ModelRoleTarget | null;
+  reviewers?: ModelRoleTarget[];
 };
 
 export type CouncilConfig = {
@@ -2676,6 +2716,17 @@ export type EfficiencyConfig = {
   batchReads?: boolean;
   compactCliCatalog?: boolean;
   retainToolCatalog?: boolean;
+  stableApiPrefix?: boolean;
+  toolRecoveryFeedback?: boolean;
+  checkpointRecovery?: boolean;
+  harnessRoutes?: Record<
+    string,
+    {
+      stableApiPrefix?: boolean;
+      toolRecoveryFeedback?: boolean;
+      checkpointRecovery?: boolean;
+    }
+  >;
 };
 
 export type GyroConfig = {
@@ -2699,6 +2750,7 @@ export type GyroConfig = {
   modelProviders: ModelProviderConfig[];
   commandProfiles: CommandProfile[];
   council?: CouncilConfig;
+  modelRoles?: ModelRolesConfig;
   usageGuard?: UsageGuardConfig;
 };
 

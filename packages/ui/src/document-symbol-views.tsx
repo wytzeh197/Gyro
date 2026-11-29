@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight } from "./icons";
 import {
   documentSymbolKindGlyph,
   documentSymbolKindLabel,
@@ -162,7 +162,7 @@ export function EditorBreadcrumbs({
           {index > 0 ? (
             <ChevronRight aria-hidden="true" size={11} />
           ) : null}
-          {segment}
+          <span className="gyro-breadcrumb-label" title={segment}>{segment}</span>
         </span>
       ))}
       {chain.map((symbol) => (
@@ -176,7 +176,7 @@ export function EditorBreadcrumbs({
             <span aria-hidden="true" className="gyro-outline-kind">
               {documentSymbolKindGlyph(symbol.kind)}
             </span>
-            {symbol.name}
+            <span className="gyro-breadcrumb-label" title={symbol.name}>{symbol.name}</span>
           </button>
         </span>
       ))}

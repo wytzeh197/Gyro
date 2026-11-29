@@ -19,6 +19,14 @@ export const json = (value, status = 200) =>
     },
   });
 export function errorResponse(error) {
+  if (!(error instanceof ApiError)) {
+    console.error(
+      JSON.stringify({
+        event: "cloud_agents_api_error",
+        error: error?.name ?? "Error",
+      }),
+    );
+  }
   return json(
     { error: error instanceof ApiError ? error.code : "internal_error" },
     error instanceof ApiError ? error.status : 500,
@@ -31,8 +39,10 @@ export async function handleAPI(request, env, deps = {}) {
   try {
     const userId = await (deps.authenticate ?? authenticate)(request, env);
     if (
-      !env.CLOUD_AGENTS_USER_IDS.split(",")
+      !(env.CLOUD_AGENTS_USER_IDS ?? "")
+        .split(",")
         .map((x) => x.trim())
+        .filter(Boolean)
         .includes(userId)
     )
       throw new ApiError(403, "prototype_access_required");

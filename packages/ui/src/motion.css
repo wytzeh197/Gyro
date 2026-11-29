@@ -1,0 +1,268 @@
+:root {
+  --gyro-duration-140: calc(140ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-160: calc(160ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-180: calc(180ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-200: calc(200ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-220: calc(220ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-240: calc(240ms * var(--gyro-motion-factor, 1));
+  --gyro-duration-280: calc(280ms * var(--gyro-motion-factor, 1));
+  --gyro-ease-out: cubic-bezier(.22, 1, .36, 1);
+  --gyro-ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+}
+
+.gyro-app-shell .gyro-sidebar-list {
+  animation: gyro-sidebar-surface-enter var(--gyro-duration-160) var(--gyro-ease-out);
+}
+
+@keyframes gyro-chat-pane-enter { from { opacity: 0; } }
+@keyframes gyro-sidebar-surface-enter { from { opacity: 0; translate: -4px 0; } }
+@keyframes gyro-composer-trigger-label-enter { from { opacity: 0; filter: blur(4px); translate: 0 3px; } }
+@keyframes gyro-chat-message-send-enter { from { opacity: 0; translate: 0 3px; scale: .992; } }
+
+:root[data-reduce-motion="true"] :is(
+  .gyro-sidebar-list,
+  .gyro-tour-card
+) {
+  animation: none;
+}
+
+/* Specific interactions opt into movement; the shell responsiveness guard stays. */
+:root {
+  --gyro-exit-motion-factor: 0.8;
+}
+[data-surface-exit] {
+  pointer-events: none;
+}
+
+:root .gyro-selection-track {
+  position: relative;
+  isolation: isolate;
+}
+:root .gyro-selection-track > button {
+  position: relative;
+  z-index: var(--gyro-z-base);
+}
+:root .gyro-selection-track > .gyro-selection-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--gyro-radius-sm);
+  background: color-mix(in srgb, var(--gyro-text) 13%, transparent);
+  pointer-events: none;
+  visibility: hidden;
+  transition:
+    transform var(--gyro-motion) var(--gyro-ease),
+    width var(--gyro-motion) var(--gyro-ease),
+    height var(--gyro-motion) var(--gyro-ease);
+}
+:root .gyro-selection-track[data-selection-ready] > .gyro-selection-indicator {
+  visibility: visible;
+}
+:root[data-theme]
+  .gyro-selection-track[data-selection-ready]
+  > button.is-active {
+  background: transparent;
+}
+:root .gyro-titlebar-switch > .gyro-selection-indicator {
+  background: color-mix(in srgb, var(--gyro-text) 9%, var(--gyro-sidebar));
+  border-radius: var(--gyro-radius-md);
+}
+
+/* Dialog frames arrive without animating any underlying workbench geometry. */
+:root
+  :is(.gyro-workflow-overlay,
+    .gyro-project-edit-overlay) {
+  z-index: var(--gyro-layer-dialog);
+  animation: gyro-dialog-backdrop-in var(--gyro-motion)
+    var(--gyro-ease) both;
+}
+:root
+  :is(.gyro-workflow-overlay > .gyro-workflow-form) {
+  animation: gyro-dialog-in var(--gyro-motion-slow)
+    var(--gyro-ease) both;
+}
+@keyframes gyro-dialog-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes gyro-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--gyro-motion-distance));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Shared surface motion: small distances, no delay before controls are usable.
+   Opacity-only arrival avoids creating containing blocks for positioned menus. */
+
+/* Anchored menus share a quick arrival; specialized model flyouts keep their
+   directional animations. Use individual translate, preserving existing transforms. */
+:root .gyro-model-standard-overlay {
+  animation: gyro-dialog-backdrop-in var(--gyro-motion) var(--gyro-ease);
+}
+:root .gyro-model-standard-card {
+  animation: gyro-dialog-in var(--gyro-motion-slow) var(--gyro-ease);
+}
+
+/* Opacity changes remain interruptible and do not move hit targets. */
+:root :is(
+    .gyro-browser-rail-resize-handle > span,
+    .gyro-tool-panel-resize-handle span,
+    .gyro-browser-agent-strip,
+    .gyro-activity-rail-badge
+  ) {
+  transition:
+    opacity var(--gyro-motion-fast) var(--gyro-ease),
+    background-color var(--gyro-motion-fast) var(--gyro-ease),
+    color var(--gyro-motion-fast) var(--gyro-ease);
+}
+/* Sessions <-> Workspace crossfade (surface-switch-transition.ts). The sidebar
+   and main pane glide to their new columns while their contents blend; the
+   rail and window chrome fade with the root. The switch is left live so its
+   indicator slides once instead of ghosting under the fade. */
+:root[data-surface-switch] .gyro-app-shell > .gyro-sidebar {
+  view-transition-name: gyro-surface-sidebar;
+}
+:root[data-surface-switch] .gyro-app-shell > .gyro-main {
+  view-transition-name: gyro-surface-main;
+}
+:root[data-surface-switch] .gyro-app-shell .gyro-titlebar-switch {
+  view-transition-name: gyro-surface-switch;
+}
+/* The new state is a live image, so the shell's own column, rail and title-bar
+   tweens and the routes' fade-up would play a second time inside the blend.
+   A zero duration, unlike animation: none, lets the fade-up finish in place
+   rather than restart when the attribute clears. */
+:root[data-surface-switch] .gyro-app-shell.is-chat-shell.is-workspace-shell,
+:root[data-surface-switch] .gyro-app-shell.is-workspace-shell .gyro-sidebar-windowbar,
+:root[data-surface-switch] .gyro-app-shell > .gyro-workspace-activity-rail {
+  transition: none;
+}
+:root[data-surface-switch]
+  .gyro-app-shell.is-workspace-shell
+  :is(
+    .gyro-workspace-route > *,
+    .gyro-sidebar-persistent-header ~ *
+  ) {
+  animation-duration: 0s;
+}
+::view-transition-group(*) {
+  animation-duration: var(--gyro-motion-slow);
+  animation-timing-function: var(--gyro-ease);
+}
+/* Crop rather than stretch while a pane changes width: text never scales. */
+::view-transition-old(gyro-surface-sidebar),
+::view-transition-new(gyro-surface-sidebar),
+::view-transition-old(gyro-surface-main),
+::view-transition-new(gyro-surface-main) {
+  height: 100%;
+  object-fit: none;
+  object-position: left top;
+}
+::view-transition-old(gyro-surface-switch) {
+  display: none;
+}
+::view-transition-new(gyro-surface-switch) {
+  animation: none;
+}
+@keyframes gyro-anchored-surface-in {
+  from { opacity: 0; translate: 0 var(--gyro-popover-offset, 4px); }
+  to { opacity: 1; translate: 0 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root *, :root *::before, :root *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+  }
+}
+
+/* Feedback paints inside controls; their text, bounds, and hit targets stay put. */
+:root
+  :is(button, summary, a[href], [role="button"]):not(
+    :disabled,
+    [aria-disabled="true"],
+    [aria-busy="true"],
+    [draggable="true"],
+    [inert],
+    [inert] *,
+    .is-dragging *
+  ) {
+  transition:
+    background-color var(--gyro-motion-fast) var(--gyro-ease),
+    border-color var(--gyro-motion-fast) var(--gyro-ease),
+    color var(--gyro-motion-fast) var(--gyro-ease),
+    opacity var(--gyro-motion-fast) var(--gyro-ease);
+}
+
+:root
+  :is(button, summary, a[href], [role="button"]):not(
+    :disabled,
+    [aria-disabled="true"],
+    [aria-busy="true"],
+    [draggable="true"],
+    [inert],
+    [inert] *,
+    .is-dragging *
+  ):active {
+  opacity: var(--gyro-press-opacity);
+  /* A short click must register immediately; release settles over the fast token. */
+  transition-duration: 0s;
+}
+
+:root
+  :is(button, summary, [role="button"]):not(
+    :disabled,
+    [aria-disabled="true"],
+    [aria-busy="true"],
+    [role="tab"],
+    [draggable="true"],
+    [draggable="true"] *,
+    [inert],
+    [inert] *,
+    .is-dragging *
+  )
+  > svg {
+  transition:
+    translate var(--gyro-motion-fast) var(--gyro-ease),
+    transform var(--gyro-motion) var(--gyro-ease),
+    color var(--gyro-motion-fast) var(--gyro-ease);
+}
+
+:root
+  :is(button, summary, [role="button"]):not(
+    :disabled,
+    [aria-disabled="true"],
+    [aria-busy="true"],
+    [role="tab"],
+    [draggable="true"],
+    [draggable="true"] *,
+    [inert],
+    [inert] *,
+    .is-dragging *
+  ):active
+  > svg {
+  translate: 0 var(--gyro-press-distance);
+  transition-duration: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root :is(button, summary, [role="button"]):active > svg {
+    translate: none !important;
+  }
+  :root :is(button, summary, a[href], [role="button"]),
+  :root :is(button, summary, [role="button"]) > svg {
+    transition-duration: 0s !important;
+  }
+}

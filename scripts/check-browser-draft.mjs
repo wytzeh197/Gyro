@@ -226,6 +226,7 @@ for (const [name, layout, paneId, expected] of [
       workspaceReviewEntry: undefined,
       codeReviewClient: () => ({}),
       projectMemoryClient: () => ({}),
+      artifactsClient: () => ({}),
       workbench: { preferences: {} },
       providerLedgerById: {},
       sideChatFor() {},

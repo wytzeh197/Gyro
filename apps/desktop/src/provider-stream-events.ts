@@ -1,4 +1,3 @@
-import { estimatedEventCharacters } from "@gyro-dev/ui/context-usage";
 import type { ProviderChatStreamEvent, SessionEvent } from "@gyro-dev/ui";
 
 export const MAX_CHAT_RESPONSE_CHARS = 64_000;
@@ -1357,7 +1356,7 @@ function recordFromUnknown(
   return value as Record<string, unknown>;
 }
 
-/** Replace the live checkpoint, retaining a baseline for rows updated in place. */
+/** Both histories reference the same immutable provider measurement. */
 export function applyProviderChatStreamContextUsage(
   optimisticEventsRef: { current: Map<string, SessionEvent[]> },
   setEvents: SessionEventsSetter,
@@ -1366,26 +1365,24 @@ export function applyProviderChatStreamContextUsage(
   const turnId = streamEvent.turnId;
   if (!turnId || !streamEvent.contextUsage) return;
   const id = `${streamEvent.sessionId}-context-${turnId}`;
-  const update = (items: SessionEvent[]): SessionEvent[] => [
-    ...items.filter((event) => event.id !== id),
-    {
-      id,
-      sessionId: streamEvent.sessionId,
-      turnId,
-      createdAt: new Date().toISOString(),
-      kind: "system-event",
-      message: "",
-      payload: {
-        kind: "provider-context-usage",
-        providerId: streamEvent.providerId,
-        modelId: streamEvent.modelId,
-        contextUsage: streamEvent.contextUsage,
-        contextWindowSource: streamEvent.contextWindowSource,
-        contextCharacterBaseline: Object.fromEntries(
-          items.map((event) => [event.id, estimatedEventCharacters(event)]),
-        ),
-      },
+  const checkpoint: SessionEvent = {
+    id,
+    sessionId: streamEvent.sessionId,
+    turnId,
+    createdAt: new Date().toISOString(),
+    kind: "system-event",
+    message: "",
+    payload: {
+      kind: "provider-context-usage",
+      providerId: streamEvent.providerId,
+      modelId: streamEvent.modelId,
+      contextUsage: streamEvent.contextUsage,
+      contextWindowSource: streamEvent.contextWindowSource,
     },
+  };
+  const update = (items: SessionEvent[]) => [
+    ...items.filter((event) => event.id !== id),
+    checkpoint,
   ];
   optimisticEventsRef.current.set(
     streamEvent.sessionId,

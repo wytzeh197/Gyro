@@ -8,7 +8,7 @@ use crate::{
         WorkspaceChanges, WorkspaceDirectoryStamp, WorkspaceTreeSnapshot, WorkspaceWatchManager,
     },
     stores::to_string,
-    workspace::types::{WorkspaceChangedEvent, WorkspaceFile},
+    workspace::types::{WorkspaceChangedEvent, WorkspaceFile, WorkspaceTreeUpdate},
     workspace_tree_order,
 };
 use notify::{
@@ -18,7 +18,7 @@ use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{atomic::Ordering, Arc},
     time::Instant,
 };
 use tauri::Emitter;
@@ -58,24 +58,58 @@ pub(crate) fn list_workspace_tree_blocking(
         .canonicalize()
         .map_err(to_string)?;
     let max_depth = depth.unwrap_or(4).clamp(1, 8);
-    scan_workspace_tree(&root, max_depth).map(|snapshot| snapshot.files)
+    workspace_directory_metadata(&root)?;
+    Ok(collect_workspace_entries(&root, max_depth, |_| {}))
 }
 
 pub(crate) fn scan_workspace_tree(
     root: &Path,
     max_depth: usize,
 ) -> Result<WorkspaceTreeSnapshot, String> {
-    let mut entries = Vec::new();
-    let root_metadata = fs::symlink_metadata(root).map_err(to_string)?;
-    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
-        return Err("workspace root is not a regular directory".into());
-    }
+    let scanned_at = Instant::now();
+    let root_metadata = workspace_directory_metadata(root)?;
     let mut directories = vec![WorkspaceDirectoryStamp {
         path: root.to_path_buf(),
         modified: root_metadata.modified().ok(),
         len: root_metadata.len(),
     }];
+    let files = collect_workspace_entries(root, max_depth, |entry| {
+        // Only visited parents can change the entries in this listing.
+        // A depth-one snapshot needs the root stamp alone.
+        if entry.depth() >= max_depth {
+            return;
+        }
+        if let Ok(metadata) = entry.metadata() {
+            directories.push(WorkspaceDirectoryStamp {
+                path: entry.path().to_path_buf(),
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+            });
+        }
+    });
+    Ok(WorkspaceTreeSnapshot {
+        files,
+        directories,
+        scanned_at,
+        generation: 0,
+    })
+}
 
+fn workspace_directory_metadata(root: &Path) -> Result<fs::Metadata, String> {
+    let metadata = fs::symlink_metadata(root).map_err(to_string)?;
+    if !metadata.is_dir() {
+        return Err("workspace root is not a regular directory".into());
+    }
+    Ok(metadata)
+}
+
+// Only cached snapshots use directory metadata to revalidate the tree.
+fn collect_workspace_entries(
+    root: &Path,
+    max_depth: usize,
+    mut visit_directory: impl FnMut(&walkdir::DirEntry),
+) -> Vec<WorkspaceFile> {
+    let mut entries = Vec::new();
     for entry in WalkDir::new(root)
         .min_depth(1)
         .max_depth(max_depth)
@@ -97,13 +131,7 @@ pub(crate) fn scan_workspace_tree(
             continue;
         };
         let kind = if entry.file_type().is_dir() {
-            if let Ok(metadata) = entry.metadata() {
-                directories.push(WorkspaceDirectoryStamp {
-                    path: entry.path().to_path_buf(),
-                    modified: metadata.modified().ok(),
-                    len: metadata.len(),
-                });
-            }
+            visit_directory(&entry);
             "directory".into()
         } else {
             "file".into()
@@ -116,12 +144,7 @@ pub(crate) fn scan_workspace_tree(
     }
 
     workspace_tree_order::sort(&mut entries);
-    Ok(WorkspaceTreeSnapshot {
-        files: entries,
-        directories,
-        scanned_at: Instant::now(),
-        generation: 0,
-    })
+    entries
 }
 
 #[cfg(test)]
@@ -166,8 +189,7 @@ impl WorkspaceWatchManager {
         &self,
         root: PathBuf,
         mut snapshot: WorkspaceTreeSnapshot,
-    ) -> Result<WorkspaceTreeSnapshot, String> {
-        snapshot.generation = self.next_generation.fetch_add(1, Ordering::AcqRel) + 1;
+    ) -> Result<Arc<WorkspaceTreeSnapshot>, String> {
         // A quiet, watched workspace keeps its old scan time; evicting it
         // would silently drop its watcher while the UI waits for events.
         let watched = self
@@ -179,6 +201,18 @@ impl WorkspaceWatchManager {
             .snapshots
             .lock()
             .map_err(|_| "workspace watch cache is unavailable".to_string())?;
+        if let Some(cached) = snapshots.get(&root) {
+            // A slow reconciliation must not replace a newer watcher scan.
+            if cached.scanned_at > snapshot.scanned_at {
+                return Ok(Arc::clone(cached));
+            }
+            if cached.files == snapshot.files {
+                snapshot.generation = cached.generation;
+            }
+        }
+        if snapshot.generation == 0 {
+            snapshot.generation = self.next_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        }
         let evicted =
             if !snapshots.contains_key(&root) && snapshots.len() >= MAX_WORKSPACE_WATCH_CACHES {
                 snapshots
@@ -191,7 +225,8 @@ impl WorkspaceWatchManager {
         if let Some(path) = evicted.as_ref() {
             snapshots.remove(path);
         }
-        snapshots.insert(root, snapshot.clone());
+        let snapshot = Arc::new(snapshot);
+        snapshots.insert(root, Arc::clone(&snapshot));
         drop(snapshots);
         if let Some(path) = evicted {
             if let Ok(mut watchers) = self.watchers.lock() {
@@ -204,7 +239,7 @@ impl WorkspaceWatchManager {
         Ok(snapshot)
     }
 
-    pub(crate) fn prime(&self, workspace_path: &str) -> Result<WorkspaceTreeSnapshot, String> {
+    pub(crate) fn prime(&self, workspace_path: &str) -> Result<Arc<WorkspaceTreeSnapshot>, String> {
         let root = PathBuf::from(workspace_path)
             .canonicalize()
             .map_err(to_string)?;
@@ -213,6 +248,24 @@ impl WorkspaceWatchManager {
     }
 
     pub(crate) fn snapshot(&self, workspace_path: &str) -> Result<Vec<WorkspaceFile>, String> {
+        Ok(self.current_snapshot(workspace_path)?.files.clone())
+    }
+
+    pub(crate) fn snapshot_update(
+        &self,
+        workspace_path: &str,
+        known_generation: Option<u64>,
+    ) -> Result<Option<WorkspaceTreeUpdate>, String> {
+        let snapshot = self.current_snapshot(workspace_path)?;
+        Ok(
+            (known_generation != Some(snapshot.generation)).then(|| WorkspaceTreeUpdate {
+                generation: snapshot.generation,
+                files: snapshot.files.clone(),
+            }),
+        )
+    }
+
+    fn current_snapshot(&self, workspace_path: &str) -> Result<Arc<WorkspaceTreeSnapshot>, String> {
         let root = PathBuf::from(workspace_path)
             .canonicalize()
             .map_err(to_string)?;
@@ -238,13 +291,12 @@ impl WorkspaceWatchManager {
                         .iter()
                         .all(WorkspaceDirectoryStamp::is_current))
             {
-                return Ok(cached.files);
+                return Ok(cached);
             }
         }
 
         let snapshot = scan_workspace_tree(&root, 1)?;
         self.cache_snapshot(root, snapshot)
-            .map(|snapshot| snapshot.files)
     }
 
     pub(crate) fn ensure_watcher(&self, root: &Path, app: tauri::AppHandle) -> Result<(), String> {
@@ -360,7 +412,7 @@ impl WorkspaceWatchManager {
                 WorkspaceChangedEvent {
                     workspace_path: root.display().to_string(),
                     generation,
-                    files: snapshot.map(|snapshot| snapshot.files),
+                    files: snapshot.map(|snapshot| snapshot.files.clone()),
                     changed_paths: emitted.paths.map(|paths| {
                         paths
                             .into_iter()

@@ -166,6 +166,7 @@ mod tests {
         let workspace = workspace.canonicalize().unwrap();
         let workspace_key = workspace.display().to_string();
         let bound = BoundProviderCapabilityContext {
+            model_id: None,
             session_id: session.id.to_string(),
             turn_id: Some(Uuid::new_v4().to_string()),
             provider_id: "ollama".into(),
@@ -178,7 +179,8 @@ mod tests {
                 &ProjectCapabilityPolicy::defaults(workspace_key.clone()),
                 CapabilityRunMode::Normal,
             ),
-            workspace_context: WorkspaceContextSnapshot::empty(workspace_key.clone()),
+            root_policies: Default::default(),
+            workspace_context: WorkspaceContextSnapshot::empty(workspace_key.clone()).into(),
             workspace_check: WorkspaceCheckReport::placeholder(workspace_key),
         };
         (temp, store, bound)

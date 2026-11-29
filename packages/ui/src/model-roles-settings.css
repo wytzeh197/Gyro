@@ -1,0 +1,71 @@
+/* Settings → Providers → Model Roles */
+.gyro-model-roles {
+  display: grid;
+  gap: 10px;
+  padding: 8px 0 4px;
+}
+
+.gyro-model-role-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 210px) minmax(0, 1fr);
+  align-items: start;
+  gap: 10px 14px;
+  padding: 6px 0;
+  border-top: 1px solid var(--gyro-border-soft);
+}
+
+.gyro-model-role-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.gyro-model-role-meta {
+  display: grid;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.gyro-model-role-meta strong {
+  color: var(--gyro-text);
+  font-size: var(--gyro-font-support);
+  font-weight: 500;
+}
+
+.gyro-model-role-meta span {
+  color: var(--gyro-muted);
+  font-size: var(--gyro-font-caption);
+  line-height: 1.35;
+}
+
+.gyro-model-role-meta code {
+  font-size: var(--gyro-font-micro);
+}
+
+.gyro-model-role-control {
+  min-width: 0;
+}
+
+.gyro-model-role-subrows {
+  padding-left: 12px;
+  margin-top: -4px;
+  border-left: 2px solid var(--gyro-border-soft);
+}
+
+.gyro-model-role-reviewers {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gyro-model-role-empty {
+  padding-top: 5px;
+  color: var(--gyro-muted);
+  font-size: var(--gyro-font-caption);
+}
+
+@media (max-width: 620px) {
+  .gyro-model-role-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}

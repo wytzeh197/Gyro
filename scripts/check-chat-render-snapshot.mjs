@@ -345,6 +345,7 @@ if (extended && !navigation) {
         states.push({
           ...base,
           name: `interaction-${name}-${pseudo}-${theme}`,
+          clicks: name === "file" ? [...base.clicks, "Edited "] : base.clicks,
           pseudo: {
             selector,
             classes: [pseudo],

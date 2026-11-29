@@ -1,18 +1,21 @@
 //! Desktop implementation of provider application services.
 
 use super::{
+    catalog::DesktopToolCatalog,
     chat_types::ProviderChatRequest,
     runner::{ProviderHeartbeat, RunEvent, RunnerHost},
 };
 use crate::{
     capabilities::bridge::{active_provider_approval_nonce, active_provider_capability_context},
+    conversation_history::PrefetchedHistory,
     efficiency, provider_accounting, provider_tool_batch,
     state::managers::{ProviderCancellationManager, ProviderCapabilityBroker},
     stores::open_store,
 };
 use gyro_core::{
-    CancellationToken, CapabilityId, CapabilityInvocationContext, CapabilityRequest,
-    CapabilityResponse, PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
+    provider_runtime::host::OwnedContextSections, CancellationToken, CapabilityId,
+    CapabilityInvocationContext, CapabilityRequest, CapabilityResponse,
+    PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
 };
 use std::sync::{atomic::AtomicBool, Arc};
 use tauri::Manager;
@@ -20,6 +23,8 @@ use uuid::Uuid;
 
 pub(crate) struct TauriRunnerHost {
     app: tauri::AppHandle,
+    tool_catalog: DesktopToolCatalog,
+    prefetched_history: std::sync::Mutex<Option<PrefetchedHistory>>,
     generated_images: std::sync::Mutex<crate::codex_images::GeneratedImages>,
 }
 
@@ -50,8 +55,18 @@ impl TauriRunnerHost {
     }
 
     pub(crate) fn new(app: &tauri::AppHandle) -> Self {
+        Self::with_prefetched_history(app, None, None)
+    }
+
+    pub(super) fn with_prefetched_history(
+        app: &tauri::AppHandle,
+        prefetched_history: Option<PrefetchedHistory>,
+        root_count: Option<usize>,
+    ) -> Self {
         Self {
             app: app.clone(),
+            tool_catalog: DesktopToolCatalog::for_workspace_roots(root_count),
+            prefetched_history: std::sync::Mutex::new(prefetched_history),
             generated_images: std::sync::Mutex::new(Default::default()),
         }
     }
@@ -59,7 +74,7 @@ impl TauriRunnerHost {
 
 impl RunnerHost for TauriRunnerHost {
     fn tool_catalog(&self) -> &dyn gyro_core::provider_runtime::catalog::ToolCatalog {
-        &super::catalog::DESKTOP_TOOL_CATALOG
+        &self.tool_catalog
     }
     fn context_sections(
         &self,
@@ -67,17 +82,40 @@ impl RunnerHost for TauriRunnerHost {
         tools: bool,
         images: bool,
     ) -> (String, String) {
-        self.record_memory_context(request, false);
-        crate::efficiency::capture_prompt(|| {
-            super::prompt::provider_context_message_with_capabilities(
+        let sections = self.owned_context_sections(request, tools, images, false);
+        (sections.stable, sections.dynamic)
+    }
+    fn owned_context_sections(
+        &self,
+        request: &ProviderChatRequest,
+        tools: bool,
+        images: bool,
+        focused_read_only: bool,
+    ) -> OwnedContextSections {
+        let prompt = {
+            let _measure = gyro_core::timing::EfficiencyTimer::start(
+                gyro_core::timing::EfficiencyComponent::RequestAssembly,
+            );
+            super::prompt::owned_context_sections(
                 request,
                 self.conversation_history(request).as_deref(),
                 tools,
                 images,
+                self.tool_catalog.workspace_root_count(),
+                focused_read_only,
             )
-        })
+        };
+        // The receipt appends a system event. Read history before writing it
+        // so this turn can still reuse the matching transcript snapshot.
+        self.record_memory_context(request, false);
+        prompt
     }
     fn model_context_window(&self, provider: &str, model: Option<&str>) -> Option<u64> {
+        // The benchmark harness is debug-only; release builds use the catalog window.
+        #[cfg(debug_assertions)]
+        if let Some(window) = crate::efficiency::benchmark::context_window_override() {
+            return Some(window);
+        }
         crate::provider_context::provider_model_context_window(provider, model)
     }
     fn allow_delegation(&self, request: &ProviderChatRequest) -> bool {
@@ -214,13 +252,25 @@ impl RunnerHost for TauriRunnerHost {
     }
 
     fn conversation_history(&self, request: &ProviderChatRequest) -> Option<String> {
-        super::binding::local_conversation_history_for_request(request)
+        let prefetched_history = self
+            .prefetched_history
+            .lock()
+            .ok()
+            .and_then(|mut value| value.take());
+        super::binding::local_conversation_history_for_request(request, prefetched_history)
     }
 
     fn save_checkpoint(&self, request: &ProviderChatRequest) {
         if let Ok(store) = open_store() {
             let _ = efficiency::save_checkpoint(&self.app, &store, request);
         }
+    }
+
+    fn save_recovery_checkpoint(&self, request: &ProviderChatRequest) -> Option<String> {
+        let store = open_store().ok()?;
+        efficiency::save_checkpoint(&self.app, &store, request)
+            .ok()??
+            .recovery_context(&request.message)
     }
 
     fn context_compaction_requested(&self, request: &ProviderChatRequest) -> bool {
@@ -261,6 +311,24 @@ impl RunnerHost for TauriRunnerHost {
         super::retry_recovery::emit_codex_capacity_retry(&self.app, request, retry, waiting);
     }
 
+    fn before_owned_model_request(&self, request: &ProviderChatRequest) -> anyhow::Result<()> {
+        crate::provider_spend_guard::before_owned_model_request(&self.app, request)
+    }
+
+    fn note_provider_call(&self, request: &ProviderChatRequest) {
+        let Some((session, turn)) = Uuid::parse_str(&request.session_id).ok().zip(
+            request
+                .turn_id
+                .as_deref()
+                .and_then(|turn| Uuid::parse_str(turn).ok()),
+        ) else {
+            return;
+        };
+        if let Ok(store) = open_store() {
+            let _ = store.note_usage_call(session, turn);
+        }
+    }
+
     fn start_heartbeat(
         &self,
         request: ProviderChatRequest,
@@ -290,7 +358,25 @@ impl RunnerHost for TauriRunnerHost {
         session_id: &str,
         calls: &[(CapabilityId, serde_json::Value)],
     ) -> anyhow::Result<Vec<CapabilityResponse>> {
-        provider_tool_batch::execute(&self.app, session_id, calls)
+        provider_tool_batch::execute(
+            &self.app,
+            session_id,
+            calls,
+            &self.cancellation(session_id)?,
+        )
+    }
+
+    fn resolve_workspace_edit_reviews(
+        &self,
+        session_id: &str,
+        results: &mut [CapabilityResponse],
+    ) -> anyhow::Result<()> {
+        provider_tool_batch::resolve_workspace_edit_reviews(
+            &self.app,
+            session_id,
+            results,
+            &self.cancellation(session_id)?,
+        )
     }
 
     fn acp_mcp_servers(&self, session_id: &str) -> anyhow::Result<Vec<serde_json::Value>> {
@@ -309,6 +395,27 @@ impl RunnerHost for TauriRunnerHost {
 
     fn acp_conversation_history(&self, session_id: &str) -> Option<String> {
         super::process::acp_conversation_history_text(&self.app, session_id)
+    }
+
+    fn retain_warm_acp(&self, request: &ProviderChatRequest) -> bool {
+        matches!(request.provider_id.as_str(), "xai" | "kimi")
+    }
+
+    fn retain_warm_codex(&self, request: &ProviderChatRequest) -> bool {
+        request.provider_id == "openai"
+    }
+
+    fn capability_run_nonce(&self, session_id: &str) -> Option<String> {
+        self.app
+            .state::<crate::state::managers::ProviderCancellationManager>()
+            .flags
+            .lock()
+            .ok()
+            .and_then(|flags| {
+                flags
+                    .get(session_id)
+                    .map(|control| control.approval_nonce.clone())
+            })
     }
 
     fn request_approval(

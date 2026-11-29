@@ -1,9 +1,8 @@
 //! `gyro_web_fetch`: read one URL as text without a webview.
 //!
 //! The URL is validated with the same parser the browser rail uses, and the
-//! capability carries the browser's navigation class, so egress is gated per
-//! origin exactly like `gyro_browser_open`: Ask by default, remembered for the
-//! chat once allowed, and skipped entirely under Full Access in a normal run.
+//! capability uses the browser navigation class for per-origin grants. Standalone
+//! fetches still require site approval under Approve for Me.
 //!
 //! The tool is deliberately not named `gyro_browser_*`. `browser_knowledge.rs`
 //! prefix-filters the descriptor table into the golden file that
@@ -46,7 +45,7 @@ pub(super) fn execute(
         .unwrap_or(WEB_FETCH_BYTES);
     if !(1024..=gyro_core::web_fetch::MAX_WEB_FETCH_BYTES).contains(&source_bytes) {
         anyhow::bail!(
-            "maxSourceBytes must be between 1024 and {}",
+            "maxSourceBytes must be between 1024 and {}. Nothing was fetched. Omit it for the default, or pass a size inside that range.",
             gyro_core::web_fetch::MAX_WEB_FETCH_BYTES
         );
     }
@@ -82,7 +81,7 @@ pub(super) fn execute(
             || (access == CapabilityAccess::Ask
                 && app
                     .state::<session_browser::SessionBrowserManager>()
-                    .is_origin_approved(&bound.session_id, &origin)
+                    .is_origin_approved(&bound.session_id, &bound.workspace_key, &origin)
                     .unwrap_or(false)))
     })?;
     let summary = format!(
@@ -108,7 +107,9 @@ fn web_format(arguments: &Value) -> anyhow::Result<&str> {
     match arguments.get("format") {
         None => Ok("readable"),
         Some(Value::String(value)) if value == "readable" || value == "source" => Ok(value),
-        _ => anyhow::bail!("format must be readable or source"),
+        _ => anyhow::bail!(
+            "format must be readable or source. Nothing was fetched. Omit format, or pass one of those values."
+        ),
     }
 }
 

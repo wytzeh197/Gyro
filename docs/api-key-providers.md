@@ -13,9 +13,9 @@ Three providers ship as presets, and you can add your own endpoint.
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 
 DeepSeek, Mistral, OpenRouter, and custom OpenAI-compatible endpoints are
-**experimental** in this release. They run in the desktop app. The standalone
-CLI can configure them while its chat loop runs subprocess adapters and
-Ollama, not OpenAI-compatible API providers yet.
+**experimental** in this release. The desktop app and standalone CLI use the
+same API runner. CLI generation requires a command profile that references
+the configured provider.
 
 ## Add a key to a preset
 
@@ -118,18 +118,16 @@ Settings reports what the health check found:
 
 - **No API key is stored** — add one, or export the provider's environment
   variable.
-- **A key is stored, but the endpoint could not be reached** — the key was not
-  rejected; the request never completed. Check the host, the path, and your
+- **Could not verify the endpoint or API key** — check the host, API path, and
   network.
 - **Answered but reported no models** — the base URL usually points above or
   below the API path. Most providers want the `/v1` suffix.
-- **HTTP 401** — the provider rejected the key.
+- **HTTP 401** — the endpoint requires a valid API key. Check the key in Settings.
+- **HTTP 403 during model listing** — check the key's permissions. Some gateways
+  restrict model listing separately from generation with a configured model.
 
 ## Limitations in this release
 
-- The standalone `gyro` CLI can configure these providers, but its chat loop
-  supports subprocess adapters and Ollama, not OpenAI-compatible API execution.
-  Use the desktop app for API chat.
 - Image attachments use OpenAI `image_url` content parts when the selected
   model supports images. Support still depends on the endpoint and model.
 - There is no plan-window or quota API for these providers, so usage shows the
