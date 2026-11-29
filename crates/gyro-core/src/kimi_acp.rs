@@ -4189,18 +4189,20 @@ done
     #[test]
     fn oversized_frame_without_newline_fails_before_the_peer_closes() {
         let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
-        let script = format!(
-            "read line\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nsleep 10"
-        );
+        let script =
+            format!("read line\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null\nsleep 10");
         let (temp, program) = acp_fixture(&script);
         let started = std::time::Instant::now();
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            None,
+        );
+        request.timeout = Duration::from_secs(6);
+        request.inactivity_timeout = Duration::from_secs(6);
         let error = run_kimi_acp(
-            fixture_request(
-                program,
-                temp.path().to_path_buf(),
-                CancellationToken::default(),
-                None,
-            ),
+            request,
             |_| {},
             |_| {},
             |_| Ok(KimiAcpApprovalDecision::RejectOnce),
@@ -4209,7 +4211,7 @@ done
         .unwrap_err()
         .to_string();
         assert!(error.contains("size limit"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(unix)]

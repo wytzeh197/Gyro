@@ -92,6 +92,9 @@ try {
         if (state === "done")
           await evaluate('document.querySelector(".gyro-run-header button, button.gyro-run-toggle, .gyro-run button")?.click()');
         if (state !== "empty") {
+          await until(() => evaluate('(() => { const btn = document.querySelector("button.gyro-run-segment-toggle"); return !!btn && btn.getBoundingClientRect().height > 0 && !btn.closest("[inert]"); })()'), "segment summary toggle");
+          assert.equal(await evaluate('document.querySelector(".gyro-run-segment-failed")?.textContent?.trim()'), "2 failed");
+          await evaluate('document.querySelector("button.gyro-run-segment-toggle")?.click()');
           await until(() => evaluate('document.querySelectorAll("summary.gyro-import-tool-summary").length === 2'), "failure rows");
           await until(() => evaluate('(() => { const el = document.querySelector("summary.gyro-import-tool-summary"); el?.focus(); return document.activeElement === el && el.getBoundingClientRect().height > 0 && !el.closest("[inert]"); })()'), "focusable failure summary");
           await key("Enter", "Enter", 13);
