@@ -45,6 +45,7 @@ import {
   RotateCcw,
   ScrollText,
   Search,
+  Shapes,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -159,6 +160,7 @@ import {
 import {
   workspaceSearchFlags,
   workspaceSearchGlobText,
+  workspaceSearchKey,
   workspaceSearchGlobs,
 } from "./workspace-search";
 import { WorkspaceSearchResults } from "./workspace-search-results";
@@ -1447,9 +1449,10 @@ export function WorkspaceSidebarContent({
     useState(false);
   const [sidebarReplaceOpen, setSidebarReplaceOpen] = useState(false);
   const [sidebarReplaceDraft, setSidebarReplaceDraft] = useState("");
-  const [selectedReplacePaths, setSelectedReplacePaths] = useState<Set<string>>(
+  const [excludedReplacePaths, setExcludedReplacePaths] = useState<Set<string>>(
     () => new Set(),
   );
+  const [replacing, setReplacing] = useState(false);
   const [sidebarSearchIncludeDraft, setSidebarSearchIncludeDraft] = useState(
     workspaceSearchGlobText(ide?.searchQuery.globs, "include"),
   );
@@ -1461,6 +1464,29 @@ export function WorkspaceSidebarContent({
   );
   const toggleSidebarSearchFlag = (flag: keyof typeof sidebarSearchFlags) =>
     setSidebarSearchFlags((current) => ({ ...current, [flag]: !current[flag] }));
+  const draftSearch = useMemo(() => {
+    const globs = workspaceSearchGlobs(
+      sidebarSearchIncludeDraft,
+      sidebarSearchExcludeDraft,
+    );
+    return {
+      query: sidebarSearchDraft,
+      globs: globs.length ? globs : undefined,
+      ...sidebarSearchFlags,
+    };
+  }, [sidebarSearchDraft, sidebarSearchIncludeDraft, sidebarSearchExcludeDraft, sidebarSearchFlags]);
+  const resultFiles = useMemo(
+    () => new Set(ide?.searchResults.map((result) => result.path)),
+    [ide?.searchResults],
+  );
+  const selectedReplacePaths = useMemo(
+    () => new Set([...resultFiles].filter((path) => !excludedReplacePaths.has(path))),
+    [resultFiles, excludedReplacePaths],
+  );
+  const resultQuery = ide?.searchQuery;
+  const resultQueryKey = useMemo(() => workspaceSearchKey(resultQuery), [resultQuery]);
+  const draftQueryKey = useMemo(() => workspaceSearchKey(draftSearch), [draftSearch]);
+  const canReplaceResults = draftSearch.query.trim() !== "" && draftQueryKey === resultQueryKey;
   const workspaceFileRootKey = files
     .filter((file) => file.isWorkspaceRoot)
     .map((file) => file.path)
@@ -1471,18 +1497,10 @@ export function WorkspaceSidebarContent({
     null,
   );
   useEffect(() => {
-    if (activeIdeView !== "search" || !sidebarSearchDraft.trim()) return;
+    if (activeIdeView !== "search" || !draftSearch.query.trim()) return;
     sidebarSearchTimerRef.current = setTimeout(() => {
       sidebarSearchTimerRef.current = null;
-      const globs = workspaceSearchGlobs(
-        sidebarSearchIncludeDraft,
-        sidebarSearchExcludeDraft,
-      );
-      workspaceSearchCallbackRef.current?.({
-        query: sidebarSearchDraft,
-        globs: globs.length > 0 ? globs : undefined,
-        ...sidebarSearchFlags,
-      });
+      workspaceSearchCallbackRef.current?.(draftSearch);
     }, 250);
     return () => {
       if (sidebarSearchTimerRef.current !== null) {
@@ -1490,24 +1508,17 @@ export function WorkspaceSidebarContent({
         sidebarSearchTimerRef.current = null;
       }
     };
-  }, [
-    activeIdeView,
-    sidebarSearchDraft,
-    sidebarSearchIncludeDraft,
-    sidebarSearchExcludeDraft,
-    sidebarSearchFlags,
-    workspaceFileRootKey,
-  ]);
+  }, [activeIdeView, draftSearch, workspaceFileRootKey]);
   useEffect(() => {
-    setSidebarSearchDraft(ide?.searchQuery.query ?? "");
+    setSidebarSearchDraft(resultQuery?.query ?? "");
     setSidebarSearchIncludeDraft(
-      workspaceSearchGlobText(ide?.searchQuery.globs, "include"),
+      workspaceSearchGlobText(resultQuery?.globs, "include"),
     );
     setSidebarSearchExcludeDraft(
-      workspaceSearchGlobText(ide?.searchQuery.globs, "exclude"),
+      workspaceSearchGlobText(resultQuery?.globs, "exclude"),
     );
-    if (ide?.searchQuery.query) {
-      const next = workspaceSearchFlags(ide.searchQuery);
+    if (resultQuery?.query) {
+      const next = workspaceSearchFlags(resultQuery);
       setSidebarSearchFlags((current) =>
         current.matchCase === next.matchCase &&
         current.wholeWord === next.wholeWord &&
@@ -1516,13 +1527,11 @@ export function WorkspaceSidebarContent({
           : next,
       );
     }
-  }, [ide?.searchQuery]);
+    // A fresh page for the same query must leave any in-progress typing alone.
+  }, [resultQueryKey]);
   useEffect(() => {
-    if (!sidebarReplaceOpen) return;
-    setSelectedReplacePaths(
-      new Set((ide?.searchResults ?? []).map((result) => result.path)),
-    );
-  }, [ide?.searchResults, sidebarReplaceOpen]);
+    setExcludedReplacePaths(current => current.size ? new Set() : current);
+  }, [resultQueryKey, sidebarReplaceOpen, workspaceFileRootKey]);
   useEffect(() => {
     const available = new Set(
       (ide?.sourceControl.files ?? []).map((file) => file.path),
@@ -2579,15 +2588,7 @@ export function WorkspaceSidebarContent({
                     clearTimeout(sidebarSearchTimerRef.current);
                     sidebarSearchTimerRef.current = null;
                   }
-                  const globs = workspaceSearchGlobs(
-                    sidebarSearchIncludeDraft,
-                    sidebarSearchExcludeDraft,
-                  );
-                  onRunWorkspaceSearch?.({
-                    query: sidebarSearchDraft,
-                    globs: globs.length > 0 ? globs : undefined,
-                    ...sidebarSearchFlags,
-                  });
+                  onRunWorkspaceSearch?.(draftSearch);
                 }}
               >
                 <Search size={14} />
@@ -2601,7 +2602,6 @@ export function WorkspaceSidebarContent({
                     // An empty box means an empty result list: matches from the
                     // previous query must not outlive the query itself.
                     if (!draft.trim()) {
-                      setSelectedReplacePaths(new Set());
                       onRunWorkspaceSearch?.({ query: "" });
                     }
                   }}
@@ -2700,36 +2700,27 @@ export function WorkspaceSidebarContent({
                   <div>
                     <strong>Replace preview</strong>
                     <span>
-                      {selectedReplacePaths.size} of{" "}
-                      {
-                        new Set(ide?.searchResults.map((result) => result.path))
-                          .size
-                      }{" "}
-                      files
+                      {selectedReplacePaths.size} of {resultFiles.size} files
                     </span>
                   </div>
                   <button
-                    disabled={
-                      selectedReplacePaths.size === 0 ||
-                      !sidebarSearchDraft.trim()
-                    }
-                    onClick={() =>
-                      void onApplyWorkspaceReplace?.(
-                        {
-                          query: sidebarSearchDraft,
-                          globs: workspaceSearchGlobs(
-                            sidebarSearchIncludeDraft,
-                            sidebarSearchExcludeDraft,
-                          ),
-                          ...sidebarSearchFlags,
-                        },
-                        sidebarReplaceDraft,
-                        [...selectedReplacePaths],
-                      )
-                    }
+                    disabled={replacing || !canReplaceResults || !selectedReplacePaths.size}
+                    onClick={async () => {
+                      if (!resultQuery || !canReplaceResults || replacing) return;
+                      setReplacing(true);
+                      try {
+                        await onApplyWorkspaceReplace?.(
+                          resultQuery,
+                          sidebarReplaceDraft,
+                          [...selectedReplacePaths],
+                        );
+                      } finally {
+                        setReplacing(false);
+                      }
+                    }}
                     type="button"
                   >
-                    Replace in {selectedReplacePaths.size} files
+                    {replacing ? "Replacing…" : `Replace in ${selectedReplacePaths.size} ${selectedReplacePaths.size === 1 ? "file" : "files"}`}
                   </button>
                 </div>
               ) : null}
@@ -2741,7 +2732,7 @@ export function WorkspaceSidebarContent({
                   replaceOpen={sidebarReplaceOpen}
                   selectedPaths={selectedReplacePaths}
                   onToggleReplacePath={(path) =>
-                    setSelectedReplacePaths((current) => {
+                    setExcludedReplacePaths((current) => {
                       const next = new Set(current);
                       if (next.has(path)) next.delete(path);
                       else next.add(path);
@@ -3930,6 +3921,18 @@ export function WorkspaceSidebarContent({
               type="button"
             >
               <Workflow size={15} />
+            </button>
+            <button
+              aria-current={activeDestination === "artifacts" ? "page" : undefined}
+              className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "artifacts" ? " is-active" : ""}`}
+              onClick={() => {
+                setIsNewSessionMenuOpen(false);
+                onSelectDestination("artifacts");
+              }}
+              type="button"
+            >
+              <Shapes size={15} />
+              <span>Artifacts</span>
             </button>
           </div>
 

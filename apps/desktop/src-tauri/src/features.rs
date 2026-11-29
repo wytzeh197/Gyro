@@ -1,4 +1,6 @@
 //! Native boundaries for memory, review, workflows and optional device access.
+pub(crate) mod advisor;
+pub(crate) mod artifacts;
 #[path = "code_reviews/mod.rs"]
 pub(crate) mod code_reviews;
 #[path = "project_memory/mod.rs"]

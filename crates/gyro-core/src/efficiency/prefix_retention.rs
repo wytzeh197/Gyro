@@ -3,6 +3,7 @@ use super::context::{
     compact_duplicate_reads, prepare_owned_model_request_for_task, retire_with_policy,
     EvidencePolicy,
 };
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -42,18 +43,18 @@ impl PrefixRetention {
             return prepare_owned_model_request_for_task(messages, policy, task);
         }
         let saved = compact_duplicate_reads(messages);
-        saved + self.prepare_request_for_task(messages, policy, enabled, task, None)
+        saved + self.prepare_request_for_task::<[Value]>(messages, policy, enabled, task, None)
     }
 
     /// The runner has already folded duplicate evidence as it appended the
     /// fresh tool replies. Prepare only the retained prefix here.
-    pub(crate) fn prepare_request_for_task(
+    pub(crate) fn prepare_request_for_task<T: Serialize + ?Sized>(
         &mut self,
         messages: &mut [Value],
         policy: EvidencePolicy,
         enabled: bool,
         task: &str,
-        tools: Option<(&[Value], bool)>,
+        tools: Option<(&T, bool)>,
     ) -> usize {
         if !enabled {
             *self = Self::default();
@@ -108,9 +109,9 @@ struct PreparedPrefix {
 
 // Measure the growth budget and fingerprint the earlier prefix in the same
 // serialization pass. Only the digest and counts live past this preparation.
-fn measure_request(
+fn measure_request<T: Serialize + ?Sized>(
     messages: &[Value],
-    tools: Option<(&[Value], bool)>,
+    tools: Option<(&T, bool)>,
     previous: Option<PreparedPrefix>,
 ) -> (PreparedPrefix, bool) {
     struct Measurement {
@@ -277,9 +278,9 @@ mod tests {
         assert_eq!(observed(), 1, "tool choice changed");
 
         exchange(&mut messages, 3, 3000);
-        state.prepare_request_for_task(&mut messages, policy, true, "", None);
+        state.prepare_request_for_task::<[Value]>(&mut messages, policy, true, "", None);
         exchange(&mut messages, 4, 3000);
-        state.prepare_request_for_task(&mut messages, policy, true, "", None);
+        state.prepare_request_for_task::<[Value]>(&mut messages, policy, true, "", None);
         state.confirm_request_completed();
         assert_eq!(observed(), 1, "the preceding preparation did not complete");
     }

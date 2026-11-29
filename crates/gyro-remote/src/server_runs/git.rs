@@ -61,10 +61,12 @@ fn git(dir: &Path) -> Command {
     command
 }
 
+const GIT_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn output(mut command: Command, what: &str) -> Result<String> {
-    let output = command
-        .output()
+    let output = tokio::time::timeout(GIT_COMMAND_TIMEOUT, command.output())
         .await
+        .map_err(|_| anyhow::anyhow!("Timed out running git to {what}"))?
         .with_context(|| format!("Could not run git to {what}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -113,16 +115,24 @@ pub async fn snapshot(repo: &Path) -> Result<Snapshot> {
     )));
     if index.exists() {
         // Starting from the real index keeps stat data, so `add -A` only
-        // reads files that changed.
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut source = std::fs::File::open(&index).context("Could not read the git index")?;
-        let mut target = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp.0)
-            .context("Could not create a temporary git index")?;
-        std::io::copy(&mut source, &mut target).context("Could not copy the git index")?;
+        // reads files that changed. Offload the blocking file copy off Tokio.
+        let source_path = index.clone();
+        let target_path = temp.0.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut source =
+                std::fs::File::open(&source_path).context("Could not read the git index")?;
+            let mut target = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&target_path)
+                .context("Could not create a temporary git index")?;
+            std::io::copy(&mut source, &mut target).context("Could not copy the git index")?;
+            Ok(())
+        })
+        .await
+        .context("Git index copy task failed")??;
     }
     let mut command = git(&root);
     command

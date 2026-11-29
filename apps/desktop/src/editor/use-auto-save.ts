@@ -1,75 +1,100 @@
 import { useEffect, useRef } from "react";
 import type { EditorBuffer, WorkspaceScopedSettings } from "@gyro-dev/ui";
 
-type AutoSaveMode = NonNullable<WorkspaceScopedSettings["filesAutoSave"]>;
+type AutoSaveSettings = Pick<
+  Required<WorkspaceScopedSettings>,
+  "filesAutoSave" | "filesAutoSaveDelay"
+>;
 
-/**
- * A buffer auto-save may write: edited, fully loaded, and not waiting on the
- * user (a conflict or failed write needs an explicit ⌘S, not a retry loop).
- */
 export function autoSavableBuffer(buffer: EditorBuffer | undefined) {
   return Boolean(
     buffer &&
-      buffer.content !== buffer.savedContent &&
-      !buffer.truncated &&
-      buffer.status !== "conflict" &&
-      buffer.status !== "error" &&
-      buffer.status !== "saving" &&
-      buffer.status !== "loading",
+    buffer.content !== buffer.savedContent &&
+    !buffer.truncated &&
+    buffer.status !== "conflict" &&
+    buffer.status !== "error" &&
+    buffer.status !== "saving" &&
+    buffer.status !== "loading",
   );
 }
 
-/**
- * `afterDelay` writes edited buffers once typing pauses for `delay` ms.
- * `onFocusChange` writes the file you leave when the active editor changes,
- * and every edited file when the window loses focus. Saves are quiet and
- * never overlap for one path, so a slow write is not raced by the next one.
- */
 export function useAutoSave(options: {
-  mode: AutoSaveMode;
-  delay: number;
+  settingsForPath(path: string): AutoSaveSettings | undefined;
   buffers: Record<string, EditorBuffer>;
   activePath?: string;
   save(path: string): Promise<unknown>;
 }) {
-  const { mode, delay, buffers, activePath } = options;
+  const { settingsForPath, buffers, activePath } = options;
   const latest = useRef(options);
   latest.current = options;
-  const inFlight = useRef(new Set<string>());
-
-  const saveDirty = useRef((paths?: readonly string[]) => {
-    const { buffers: current, save } = latest.current;
-    for (const path of paths ?? Object.keys(current)) {
-      if (inFlight.current.has(path) || !autoSavableBuffer(current[path]))
-        continue;
-      inFlight.current.add(path);
-      void Promise.resolve(save(path))
-        .catch(() => undefined)
-        .finally(() => inFlight.current.delete(path));
-    }
-  }).current;
+  const timers = useRef(
+    new Map<string, { buffer: EditorBuffer; delay: number; id: number }>(),
+  );
+  const previousActive = useRef(activePath);
 
   useEffect(() => {
-    if (mode !== "afterDelay") return;
-    if (!Object.values(buffers).some(autoSavableBuffer)) return;
-    const timer = window.setTimeout(() => saveDirty(), delay);
-    return () => window.clearTimeout(timer);
-  }, [buffers, delay, mode, saveDirty]);
+    // Editing one file must leave every other file's pending deadline intact.
+    for (const [path, pending] of timers.current) {
+      const settings = settingsForPath(path);
+      if (
+        buffers[path] !== pending.buffer ||
+        settings?.filesAutoSave !== "afterDelay" ||
+        settings.filesAutoSaveDelay !== pending.delay
+      ) {
+        window.clearTimeout(pending.id);
+        timers.current.delete(path);
+      }
+    }
+    for (const [path, buffer] of Object.entries(buffers)) {
+      if (timers.current.has(path) || !autoSavableBuffer(buffer)) continue;
+      const settings = settingsForPath(path);
+      if (settings?.filesAutoSave !== "afterDelay") continue;
+      const delay = settings.filesAutoSaveDelay;
+      const id = window.setTimeout(() => {
+        timers.current.delete(path);
+        const current = latest.current;
+        const live = current.settingsForPath(path);
+        if (
+          current.buffers[path] === buffer &&
+          live?.filesAutoSave === "afterDelay" &&
+          live.filesAutoSaveDelay === delay
+        )
+          void current.save(path).catch(() => undefined);
+      }, delay);
+      timers.current.set(path, { buffer, delay, id });
+    }
+  }, [buffers, settingsForPath]);
 
-  const previousActive = useRef(activePath);
   useEffect(() => {
     const previous = previousActive.current;
     previousActive.current = activePath;
-    if (mode === "onFocusChange" && previous && previous !== activePath)
-      saveDirty([previous]);
-  }, [activePath, mode, saveDirty]);
+    const current = latest.current;
+    if (
+      previous &&
+      previous !== activePath &&
+      autoSavableBuffer(current.buffers[previous]) &&
+      current.settingsForPath(previous)?.filesAutoSave === "onFocusChange"
+    )
+      void current.save(previous).catch(() => undefined);
+  }, [activePath]);
 
   useEffect(() => {
-    if (mode === "off") return;
-    // Both modes write on blur: a pending delay should not be lost when the
-    // user switches to another app to run what they just wrote.
-    const onBlur = () => saveDirty();
+    const onBlur = () => {
+      const current = latest.current;
+      for (const [path, buffer] of Object.entries(current.buffers)) {
+        const mode =
+          autoSavableBuffer(buffer) &&
+          current.settingsForPath(path)?.filesAutoSave;
+        if (mode && mode !== "off")
+          void current.save(path).catch(() => undefined);
+      }
+    };
     window.addEventListener("blur", onBlur);
-    return () => window.removeEventListener("blur", onBlur);
-  }, [mode, saveDirty]);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      for (const pending of timers.current.values())
+        window.clearTimeout(pending.id);
+      timers.current.clear();
+    };
+  }, []);
 }

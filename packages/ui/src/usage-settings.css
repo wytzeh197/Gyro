@@ -215,7 +215,7 @@
   align-items: baseline;
   color: var(--gyro-text);
   display: flex;
-  font-size: calc(22px * var(--gyro-ui-scale, 1));
+  font-size: var(--gyro-font-heading);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   gap: 5px;
@@ -352,13 +352,14 @@
   padding-top: 10px;
 }
 .gyro-usage-control {
-  align-content: start;
-  border: 0.5px solid var(--gyro-border-heavy);
+  background: color-mix(in srgb, var(--gyro-text) 2.2%, transparent);
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-lg);
   display: grid;
-  gap: 6px;
+  grid-template-rows: auto 1fr auto;
+  gap: 8px;
   min-width: 0;
-  padding: 12px 14px;
+  padding: 14px 16px;
 }
 .gyro-usage-control.is-paused {
   border-color: color-mix(in srgb, var(--gyro-danger) 45%, transparent);

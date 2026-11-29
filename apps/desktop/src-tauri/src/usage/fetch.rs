@@ -1,4 +1,5 @@
 use crate::{
+    antigravity_usage::fetch_antigravity_provider_usage,
     app::limits::{CODEX_USAGE_TIMEOUT, PROVIDER_USAGE_UPDATED_EVENT},
     providers::{
         codex_app_server::{
@@ -81,7 +82,7 @@ pub(crate) fn spawn_provider_usage_refresh(
     provider_id: &str,
     respect_interval: bool,
 ) {
-    if !matches!(provider_id, "anthropic" | "openai" | "xai") {
+    if !matches!(provider_id, "anthropic" | "openai" | "xai" | "antigravity") {
         return;
     }
     if !claim_provider_usage_refresh(provider_id, respect_interval) {
@@ -143,11 +144,11 @@ pub(crate) fn get_provider_usage_blocking(
     provider_id: &str,
     fresh: bool,
 ) -> Result<ProviderUsageSnapshot, String> {
-    let _ = fresh;
     let live = match provider_id {
         "openai" => fetch_codex_provider_usage(provider_id),
         "xai" => fetch_xai_provider_usage(provider_id),
         "anthropic" => stored_provider_usage(provider_id),
+        "antigravity" => fetch_antigravity_provider_usage(provider_id, fresh),
         _ => return stored_provider_usage(provider_id),
     };
     let mut snapshot = match live {
@@ -408,7 +409,7 @@ pub(crate) fn remember_provider_rate_limits(
 /// windows the event added and, when `observed_at` ties, overwrites the ones
 /// it updated.
 pub(crate) fn usage_poll_replaces_stored_windows(provider_id: &str) -> bool {
-    matches!(provider_id, "openai" | "xai")
+    matches!(provider_id, "openai" | "xai" | "antigravity")
 }
 
 /// Replace stored windows with one live account poll, on a store the caller holds.

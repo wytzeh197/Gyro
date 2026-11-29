@@ -2,6 +2,7 @@
 use super::{err, store, RemoteWatch};
 use gyro_remote::{
     ssh::{Connection, Options, SavedHost},
+    store::Store,
     Operation, RemoteEvent, Request,
 };
 use serde_json::{json, Value};
@@ -15,15 +16,14 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Ssh {
     connections: Mutex<HashMap<String, Arc<Connection>>>,
-    watches: Mutex<HashMap<String, RemoteWatch>>,
+    watches: Mutex<HashMap<(String, String), RemoteWatch>>,
     connecting: tokio::sync::Mutex<()>,
 }
 impl Ssh {
-    pub fn snapshot(&self, snapshot: &mut Value) -> Result<(), String> {
-        let connections = self.connections.lock().map_err(err)?;
-        let store = store()?;
+    pub fn snapshot(&self, store: &Store, snapshot: &mut Value) -> Result<(), String> {
         let hosts = store.ssh_hosts().map_err(err)?;
         snapshot["sshClientId"] = json!(format!("ssh:{}", store.ssh_client_id().map_err(err)?));
+        let connections = self.connections.lock().map_err(err)?;
         let peers = snapshot["peers"]
             .as_array_mut()
             .ok_or("Invalid remote status")?;
@@ -74,6 +74,11 @@ impl Ssh {
             .as_ref()
             .map(|h| h.id.clone())
             .unwrap_or_else(|| format!("ssh:{}", Uuid::new_v4()));
+        if self.connection(&id).is_ok() {
+            if let Some(host) = existing {
+                return Ok(json!({"id":id,"name":host.name,"role":"host","transport":"ssh"}));
+            }
+        }
         self.disconnect(&id)?;
         let client_id = store()?.ssh_client_id().map_err(err)?;
         let connection = Connection::connect(&options, client_id)
@@ -109,9 +114,7 @@ impl Ssh {
         Ok(json!({"id":id,"name":name,"role":"host","transport":"ssh"}))
     }
     pub fn disconnect(&self, id: &str) -> Result<(), String> {
-        if let Some(watch) = self.watches.lock().map_err(err)?.remove(id) {
-            watch.abort();
-        }
+        super::disconnect_watches(&mut *self.watches.lock().map_err(err)?, id);
         if let Some(connection) = self.connections.lock().map_err(err)?.remove(id) {
             connection.close();
         }
@@ -128,10 +131,11 @@ impl Ssh {
         session: Option<String>,
         watch_id: String,
     ) -> Result<(), String> {
+        let key = (id.clone(), watch_id.clone());
         if session.is_none() {
             let mut watches = self.watches.lock().map_err(err)?;
-            if watches.get(&id).is_some_and(|w| w.id == watch_id) {
-                if let Some(w) = watches.remove(&id) {
+            if watches.get(&key).is_some() {
+                if let Some(w) = watches.remove(&key) {
                     w.abort();
                 }
             }
@@ -140,23 +144,20 @@ impl Ssh {
         let connection = self.connection(&id)?;
         {
             let mut watches = self.watches.lock().map_err(err)?;
-            if let Some(old) = watches.remove(&id) {
+            if let Some(old) = watches.remove(&key) {
                 old.abort();
             }
-            watches.insert(
-                id.clone(),
-                RemoteWatch {
-                    id: watch_id.clone(),
-                    task: None,
-                },
-            );
+            if watches.keys().filter(|(host, _)| host == &id).count() >= 8 {
+                return Err("Close a remote pane before opening another subscription".into());
+            }
+            watches.insert(key.clone(), RemoteWatch { task: None });
         }
         let host = id.clone();
-        let key = watch_id.clone();
+        let callback_id = watch_id.clone();
         let callback = Arc::new(move |event: RemoteEvent| {
             let _ = app.emit(
                 "gyro://remote-host-event",
-                json!({"hostId":host,"watchId":key,"event":event}),
+                json!({"hostId":host,"watchId":callback_id,"event":event}),
             );
         });
         let result = connection
@@ -176,7 +177,7 @@ impl Ssh {
         let mut watches = self.watches.lock().map_err(err)?;
         match result {
             Ok(task) => {
-                if let Some(current) = watches.get_mut(&id).filter(|w| w.id == watch_id) {
+                if let Some(current) = watches.get_mut(&key) {
                     current.task = Some(task);
                 } else {
                     task.abort();
@@ -184,8 +185,8 @@ impl Ssh {
                 Ok(())
             }
             Err(error) => {
-                if watches.get(&id).is_some_and(|w| w.id == watch_id) {
-                    watches.remove(&id);
+                if watches.get(&key).is_some() {
+                    watches.remove(&key);
                 }
                 Err(error)
             }

@@ -2,6 +2,7 @@
    Uses Gyro's existing theme, density and interface-size tokens. */
 :root[data-theme] .gyro-settings-surface.is-minimal-settings {
   --gyro-settings-card: var(--gyro-pane);
+  --gyro-settings-section-gap: calc(var(--gyro-space-panel) * 2);
   --gyro-settings-title-size: calc(var(--gyro-font-heading) * 1.45);
   --gyro-settings-row-height: calc(
     (var(--gyro-control-standard) + var(--gyro-space-panel)) * var(--gyro-density-scale)
@@ -24,7 +25,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--gyro-space-panel);
-  padding: 0 0 calc(var(--gyro-space-section) * 2);
+  padding: 0 0 var(--gyro-settings-section-gap);
   margin: 0;
 }
 :root[data-theme]
@@ -47,7 +48,7 @@
   .gyro-settings-surface.is-minimal-settings
   .gyro-settings-section-body {
   display: grid;
-  gap: calc(var(--gyro-space-section) * 2);
+  gap: var(--gyro-settings-section-gap);
 }
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
@@ -63,8 +64,8 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--gyro-space-panel);
-  border-bottom: 1px solid var(--gyro-border-soft);
-  padding-bottom: var(--gyro-space-card);
+  border-bottom: 1px solid var(--gyro-border);
+  padding-bottom: var(--gyro-space-standard);
 }
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
@@ -210,7 +211,7 @@
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
   .gyro-appearance-settings {
-  gap: calc(var(--gyro-space-section) * 2);
+  gap: var(--gyro-settings-section-gap);
 }
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
@@ -221,8 +222,7 @@
   .gyro-settings-surface.is-minimal-settings
   .gyro-workspace-settings-editor {
   display: grid;
-  /* Same 40px group rhythm as .gyro-settings-section-body. */
-  gap: calc(var(--gyro-space-section) * 2);
+  gap: var(--gyro-settings-section-gap);
   max-width: none;
 }
 /* The grid gap already separates the heading from the first group. */
@@ -438,8 +438,8 @@
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
   .gyro-settings-shortcut-search:focus-within {
-  outline: 2px solid var(--gyro-focus-ring);
-  outline-offset: 2px;
+  border-color: var(--gyro-border-strong);
+  outline: none;
 }
 :root[data-theme]
   .gyro-settings-surface.is-minimal-settings
@@ -721,15 +721,16 @@
    specificity without leaning on load order. */
 
 :root {
-  --gyro-quiet-hover: color-mix(in srgb, var(--gyro-text) 5%, transparent);
-  --gyro-quiet-active: color-mix(in srgb, var(--gyro-text) 10%, transparent);
+  --gyro-quiet-hover: color-mix(in srgb, var(--gyro-text) 7%, transparent);
+  --gyro-quiet-active: color-mix(in srgb, var(--gyro-text) 13%, transparent);
   /* Navigation lists sit in a tinted sidebar, so they read lighter still. */
-  --gyro-quiet-nav-hover: color-mix(in srgb, var(--gyro-text) 4%, transparent);
-  --gyro-quiet-nav-active: color-mix(in srgb, var(--gyro-text) 7%, transparent);
+  --gyro-quiet-nav-hover: color-mix(in srgb, var(--gyro-text) 7%, transparent);
+  --gyro-quiet-nav-active: color-mix(in srgb, var(--gyro-text) 12%, transparent);
 }
 
 /* -- Segmented choices: Off/Peek/Follow, text size, density, motion, scope,
-      CLI focus. The track disappears; the sliding indicator is the fill. -- */
+      CLI focus. The track is the switch's off well, and the selected segment
+      uses the same ink pair as a switch that is on. -- */
 html:root[data-theme]
   .gyro-settings-surface
   :is(
@@ -737,11 +738,13 @@ html:root[data-theme]
     .gyro-workspace-settings-scopes,
     .gyro-cli-launch-focus
   ) {
-  background: transparent;
+  background: var(--gyro-switch-off-track);
   border: 0;
   box-shadow: none;
-  gap: 2px;
-  padding: 0;
+  gap: var(--gyro-switch-inset);
+  min-block-size: var(--gyro-switch-h);
+  min-height: var(--gyro-switch-h);
+  padding: var(--gyro-switch-inset);
 }
 
 html:root[data-theme]
@@ -757,6 +760,8 @@ html:root[data-theme]
   border-radius: var(--gyro-radius-sm);
   box-shadow: none;
   color: var(--gyro-muted);
+  min-block-size: calc(var(--gyro-switch-h) - (var(--gyro-switch-inset) * 2));
+  min-height: calc(var(--gyro-switch-h) - (var(--gyro-switch-inset) * 2));
 }
 
 html:root[data-theme]
@@ -779,9 +784,9 @@ html:root[data-theme]
     .gyro-cli-launch-focus
   )
   > button.is-active {
-  background: var(--gyro-quiet-active);
+  background: var(--gyro-switch-on-track);
   box-shadow: none;
-  color: var(--gyro-text);
+  color: var(--gyro-switch-on-thumb);
 }
 
 /* Once the sliding indicator is measured it carries the fill instead. */
@@ -796,7 +801,7 @@ html:root[data-theme]
   .gyro-settings-surface
   .gyro-selection-track
   > .gyro-selection-indicator {
-  background: var(--gyro-quiet-active);
+  background: var(--gyro-switch-on-track);
   border-radius: var(--gyro-radius-sm);
   box-shadow: none;
 }
@@ -1340,9 +1345,10 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   --gyro-provider-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.2fr)
     calc(180px * var(--gyro-ui-scale, 1));
   background: color-mix(in srgb, var(--gyro-text) 1.6%, transparent);
-  border: 0.5px solid var(--gyro-border-heavy);
-  border-radius: 14px;
+  border: var(--gyro-hairline) solid var(--gyro-border-heavy);
+  border-radius: var(--gyro-radius-lg);
   gap: 0;
+  overflow: hidden;
   row-gap: 0;
 }
 
@@ -1368,16 +1374,16 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
 :root[data-theme]
   .gyro-provider-table.is-native-list
   > .gyro-provider-row:nth-child(2) {
-  border-top-left-radius: 13px;
-  border-top-right-radius: 13px;
+  border-top-left-radius: var(--gyro-radius-lg);
+  border-top-right-radius: var(--gyro-radius-lg);
 }
 
 :root[data-theme]
   .gyro-provider-table.is-native-list
   > .gyro-provider-row:last-child {
   border-bottom: 0;
-  border-bottom-left-radius: 13px;
-  border-bottom-right-radius: 13px;
+  border-bottom-left-radius: var(--gyro-radius-lg);
+  border-bottom-right-radius: var(--gyro-radius-lg);
 }
 
 :root[data-theme]
@@ -1484,6 +1490,31 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   outline-offset: 2px;
 }
 
+/* The default model is a Select trigger, not a native select, so the quiet
+   value rules above never reached it and it painted as a second button. */
+:root[data-theme]
+  .gyro-provider-table.is-native-list
+  .gyro-provider-model-trigger {
+  background: transparent;
+  border: 0;
+  block-size: auto;
+  box-shadow: none;
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-font-micro);
+  font-weight: var(--gyro-weight-medium);
+  min-block-size: 0;
+  min-inline-size: 0;
+  padding-block: 0;
+  padding-inline: 0 var(--gyro-space-section);
+}
+
+:root[data-theme]
+  .gyro-provider-table.is-native-list
+  .gyro-provider-model-trigger:hover {
+  background: transparent;
+  color: var(--gyro-text-primary);
+}
+
 .gyro-provider-table.is-native-list .gyro-provider-default-model > strong {
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
@@ -1576,7 +1607,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   }
   :root[data-theme] .gyro-provider-table.is-native-list > .gyro-provider-row {
     align-items: center;
-    column-gap: 14px;
+    column-gap: var(--gyro-space-card);
     grid-template-columns: var(--gyro-provider-columns);
     min-height: calc(56px * var(--gyro-ui-scale, 1));
     padding: 10px 16px;
@@ -1634,7 +1665,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
     .gyro-provider-table.is-native-list
     > .gyro-provider-table-head {
     display: grid;
-    column-gap: 14px;
+    column-gap: var(--gyro-space-card);
     grid-template-columns: var(--gyro-provider-columns);
     padding: 10px 16px;
   }

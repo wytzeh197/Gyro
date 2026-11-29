@@ -141,9 +141,15 @@ fn workspace_context_paths_are_bounded_and_live_text_requires_explicit_read() {
     assert_eq!(context.visible_tabs, vec!["main.rs"]);
     assert_eq!(context.selection.as_ref().unwrap()["text"], "TOKEN=secret");
     assert_eq!(context.buffers[0]["content"], "TOKEN=secret");
-    let metadata = workspace_context_metadata(&context);
-    assert!(metadata.selection.as_ref().unwrap().get("text").is_none());
-    assert!(metadata.buffers[0].get("content").is_none());
+    let metadata = crate::workspace_context_capability::result(
+        &context,
+        context.revision,
+        None,
+        &serde_json::json!({"section":"buffers"}),
+    )
+    .unwrap();
+    assert!(metadata["selection"].get("text").is_none());
+    assert!(metadata["buffers"][0].get("content").is_none());
 
     context.active_path = Some("../outside".into());
     assert!(normalize_workspace_context_paths(temp.path(), &mut context).is_err());
@@ -160,7 +166,7 @@ fn provider_prompt_includes_workspace_check_briefing() {
     context.availability = "available".into();
     context.unavailable_reason = None;
     context.diagnostics = vec![serde_json::json!({ "message": "unused" })];
-    request.workspace_context = Some(context);
+    request.workspace_context = Some(context.into());
 
     let text = provider_context_message(&request);
     assert!(text.contains("Workspace check: ready"));
@@ -170,6 +176,24 @@ fn provider_prompt_includes_workspace_check_briefing() {
     assert!(text.contains("compact workspace check is attached"));
     assert!(!text.contains("already attached and current"));
     assert!(!text.contains("to refresh this snapshot"));
+}
+
+#[test]
+fn provider_request_copies_share_the_decoded_editor_snapshot() {
+    let mut wire = serde_json::to_value(anthropic_provider_request()).unwrap();
+    let mut snapshot = WorkspaceContextSnapshot::empty("/tmp/project");
+    snapshot.buffers = vec![serde_json::json!({"path": "main.rs", "content": "unsaved text"})];
+    wire["workspaceContext"] = serde_json::to_value(snapshot).unwrap();
+    let request: ProviderChatRequest = serde_json::from_value(wire.clone()).unwrap();
+    let run = request.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        request.workspace_context.as_ref().unwrap(),
+        run.workspace_context.as_ref().unwrap()
+    ));
+    assert_eq!(
+        serde_json::to_value(run).unwrap()["workspaceContext"],
+        wire["workspaceContext"]
+    );
 }
 
 #[test]
@@ -320,16 +344,56 @@ fn watched_workspace_recovers_after_a_missed_notification() {
         .unwrap()
         .insert(root.clone(), watcher);
     fs::write(root.join("after-loss.txt"), "new\n").unwrap();
-    manager
-        .snapshots
-        .lock()
-        .unwrap()
-        .get_mut(&root)
-        .unwrap()
-        .scanned_at = std::time::Instant::now() - crate::app::limits::WORKSPACE_TREE_MAX_CACHE_AGE;
+    expire_workspace_snapshot(&manager, &root);
 
     let files = manager.snapshot(root.to_str().unwrap()).unwrap();
     assert!(files.iter().any(|file| file.path == "after-loss.txt"));
+}
+
+fn expire_workspace_snapshot(manager: &WorkspaceWatchManager, root: &Path) {
+    let mut snapshots = manager.snapshots.lock().unwrap();
+    let snapshot = std::sync::Arc::make_mut(snapshots.get_mut(root).unwrap());
+    snapshot.scanned_at =
+        std::time::Instant::now() - crate::app::limits::WORKSPACE_TREE_MAX_CACHE_AGE;
+}
+
+#[test]
+fn workspace_snapshot_update_resends_only_on_listing_change() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let path = root.to_str().unwrap();
+    fs::write(root.join("file.txt"), "before").unwrap();
+    fs::create_dir(root.join("nested")).unwrap();
+    let manager = WorkspaceWatchManager::default();
+    let first = manager.snapshot_update(path, None).unwrap().unwrap();
+    assert_eq!(first.files.len(), 2);
+    let known = Some(first.generation);
+    let cached = || {
+        manager
+            .snapshots
+            .lock()
+            .unwrap()
+            .get(&root)
+            .unwrap()
+            .clone()
+    };
+    let first_snapshot = cached();
+    assert_eq!(first_snapshot.directories.len(), 1);
+    fs::write(root.join("nested").join("new-child.txt"), "new").unwrap();
+    assert!(manager.snapshot_update(path, known).unwrap().is_none());
+    assert!(std::sync::Arc::ptr_eq(&first_snapshot, &cached()));
+
+    fs::write(root.join("file.txt"), "after").unwrap();
+    expire_workspace_snapshot(&manager, &root);
+    assert!(manager.snapshot_update(path, known).unwrap().is_none());
+
+    fs::rename(root.join("file.txt"), root.join("renamed.txt")).unwrap();
+    expire_workspace_snapshot(&manager, &root);
+    let changed = manager.snapshot_update(path, known).unwrap().unwrap();
+    assert!(changed.generation > first.generation);
+    assert_eq!(changed.files.len(), 2);
+    assert_eq!(changed.files[1].path, "renamed.txt");
+    assert_eq!(manager.snapshot(path).unwrap(), changed.files);
 }
 
 #[test]

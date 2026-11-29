@@ -6,7 +6,7 @@
 //! best-effort console/network events; tool results do not depend on page fetch.
 
 use crate::browser_viewport::{self, BrowserViewportRequest, BrowserViewportState};
-use gyro_core::security::redact_secrets;
+use gyro_core::security::{redact_secrets, redact_secrets_cow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -593,7 +593,7 @@ impl SessionBrowserManager {
     ) -> Result<Value, String> {
         if !matches!(
             method,
-            "status" | "readPage" | "find" | "console" | "network" | "checkRead"
+            "status" | "readPage" | "find" | "console" | "network" | "checkRead" | "searchResults"
         ) {
             return Err("browser observation cannot dispatch a page action".into());
         }
@@ -874,7 +874,10 @@ impl SessionBrowserManager {
         workspace_key: &str,
         origin: &str,
     ) -> Result<bool, String> {
-        let grants = self.approved_origins.lock().map_err(|_| "browser approvals are unavailable")?;
+        let grants = self
+            .approved_origins
+            .lock()
+            .map_err(|_| "browser approvals are unavailable")?;
         Ok(grants
             .get(&(session_id.to_string(), workspace_key.to_string()))
             .is_some_and(|origins| origins.contains(origin)))
@@ -886,7 +889,10 @@ impl SessionBrowserManager {
         workspace_key: &str,
         origin: &str,
     ) -> Result<(), String> {
-        let mut grants = self.approved_origins.lock().map_err(|_| "browser approvals are unavailable")?;
+        let mut grants = self
+            .approved_origins
+            .lock()
+            .map_err(|_| "browser approvals are unavailable")?;
         grants
             .entry((session_id.to_string(), workspace_key.to_string()))
             .or_default()
@@ -899,7 +905,10 @@ impl SessionBrowserManager {
         workspace_key: &str,
         removed: &[&str],
     ) -> Result<(), String> {
-        let mut grants = self.approved_origins.lock().map_err(|_| "browser approvals are unavailable")?;
+        let mut grants = self
+            .approved_origins
+            .lock()
+            .map_err(|_| "browser approvals are unavailable")?;
         grants.retain(|(_, key), origins| {
             if key == workspace_key {
                 origins.retain(|origin| !removed.contains(&origin.as_str()));
@@ -1652,6 +1661,50 @@ fn agent_initialization_script(bridge_nonce: &str) -> String {
         tree,
         truncated: budget.left <= 0 || !!budget.truncated,
       }}, pageState());
+    }},
+    searchResults() {{
+      const rows = [];
+      const seen = new Set();
+      const push = (anchor, titleText) => {{
+        if (!anchor || rows.length >= 8) return "skip";
+        const href = String(anchor.href || "");
+        if (!/^https?:\/\//i.test(href)) return "skip";
+        let parsed;
+        try {{ parsed = new URL(href); }} catch (_) {{ return "skip"; }}
+        const host = parsed.hostname;
+        const braveHost = /(^|\.)brave\.com$/i.test(host);
+        const goLink = braveHost && parsed.pathname.indexOf("/go/") === 0;
+        if (braveHost && !goLink) return "skip";
+        let title = String(titleText || anchor.innerText || anchor.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+        if (title.length < 2) return "skip";
+        if (title.length > 180) title = title.slice(0, 180);
+        const url = goLink ? href : href.split('#')[0];
+        if (seen.has(url)) return "duplicate";
+        seen.add(url);
+        rows.push({{ title, url }});
+        return "added";
+      }};
+      // Current Brave puts the organic title in the search page. Ads reuse
+      // result-content, and an icon link can precede the title anchor.
+      const titles = document.querySelectorAll('#search-page .result-content .search-snippet-title');
+      for (const title of titles) {{
+        if (rows.length >= 8) break;
+        const content = title.closest && title.closest(".result-content");
+        if (content && content.querySelector && content.querySelector(".ad-info-label")) continue;
+        const anchor = title.closest && title.closest("a[href]");
+        push(anchor, title.innerText || "");
+      }}
+      if (rows.length === 0) {{
+        const blocks = document.querySelectorAll('#results [data-type="web"]');
+        for (const block of blocks) {{
+          if (rows.length >= 8) break;
+          for (const anchor of block.querySelectorAll("a[href]")) {{
+            const outcome = push(anchor, "");
+            if (outcome === "added" || outcome === "duplicate") break;
+          }}
+        }}
+      }}
+      return {{ ok: true, results: rows, framing: "OBSERVED_PAGE_CONTENT_UNTRUSTED" }};
     }},
     // Local Check reads only the explicitly reviewed visible text/count/height.
     // There is no user-supplied JavaScript and no input value/HTML reader.
@@ -2678,7 +2731,11 @@ pub fn navigate_session_browser<R: Runtime>(
     )?;
     apply_session_browser_layout_for(app, session_id, None, None, Some(&lease))?;
     if !operation::is_model_operation() {
-        manager.approve_origin(session_id, &previous.workspace_key, &url.origin().ascii_serialization())?;
+        manager.approve_origin(
+            session_id,
+            &previous.workspace_key,
+            &url.origin().ascii_serialization(),
+        )?;
     }
     manager
         .get_snapshot(session_id)?
@@ -2827,6 +2884,54 @@ pub(crate) fn navigation_observer_counts() -> Value {
     navigation_observer::counts()
 }
 
+/// Keep at most eight http(s) rows from Brave's result list.
+/// Navigation on brave.com is dropped. A `/go/` result redirect is kept, fragment
+/// included, because that fragment is the encrypted destination. The caller
+/// still has to open a source before treating a row as fact.
+pub(crate) fn accepted_web_search_rows(value: &Value) -> Vec<Value> {
+    let Some(results) = value.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for item in results {
+        if rows.len() == 8 {
+            break;
+        }
+        let Some(url) = item.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(title) = item.get("title").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if title.chars().count() < 2 {
+            continue;
+        }
+        let Ok(mut parsed) = url::Url::parse(url) else {
+            continue;
+        };
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            continue;
+        }
+        let host = parsed.host_str().unwrap_or("").to_string();
+        let brave_host = host == "brave.com" || host.ends_with(".brave.com");
+        let go_link = brave_host && parsed.path().starts_with("/go/");
+        if brave_host && !go_link {
+            continue;
+        }
+        if !go_link {
+            parsed.set_fragment(None);
+        }
+        let url = parsed.to_string();
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let title: String = title.chars().take(180).collect();
+        rows.push(serde_json::json!({ "title": title, "url": url }));
+    }
+    rows
+}
+
 pub(crate) fn observe_agent<R: Runtime>(
     app: &AppHandle<R>,
     session_id: &str,
@@ -2880,7 +2985,7 @@ pub(crate) fn call_agent_for<R: Runtime>(
             String::new()
         };
         format!(
-        r#"(function() {{
+            r#"(function() {{
   try {{
     const agent = window.__gyroBrowserAgent;
     if (!agent || typeof agent[{method_json}] !== "function") {{
@@ -3167,27 +3272,30 @@ pub(crate) fn restore_pointer_feedback<R: Runtime>(
         .map_err(|error| format!("could not restore browser pointer feedback: {error}"))
 }
 
-fn sanitize_agent_result(method: &str, value: Value) -> Result<Value, String> {
-    fn walk(value: Value, preserve_whitespace: bool) -> Value {
+fn sanitize_agent_result(method: &str, mut value: Value) -> Result<Value, String> {
+    fn walk(value: &mut Value, preserve_whitespace: bool) {
         match value {
             Value::String(text) if preserve_whitespace => {
-                Value::String(truncate_chars(&redact_secrets(&text), MAX_ENTRY_CHARS))
-            }
-            Value::String(text) => Value::String(sanitize_text(&text)),
-            Value::Array(items) => Value::Array(
-                items
-                    .into_iter()
-                    .map(|item| walk(item, preserve_whitespace))
-                    .collect(),
-            ),
-            Value::Object(map) => {
-                let mut out = serde_json::Map::new();
-                for (key, child) in map {
-                    out.insert(key, walk(child, preserve_whitespace));
+                if let std::borrow::Cow::Owned(redacted) = redact_secrets_cow(text) {
+                    *text = redacted;
                 }
-                Value::Object(out)
+                if text.len() > MAX_ENTRY_CHARS {
+                    if let Some((end, _)) = text.char_indices().nth(MAX_ENTRY_CHARS) {
+                        text.truncate(end);
+                        if text.capacity() > end.saturating_mul(2) {
+                            text.shrink_to_fit();
+                        }
+                    }
+                }
             }
-            other => other,
+            Value::String(text) => *text = sanitize_text(text),
+            Value::Array(items) => items
+                .iter_mut()
+                .for_each(|item| walk(item, preserve_whitespace)),
+            Value::Object(map) => map
+                .values_mut()
+                .for_each(|child| walk(child, preserve_whitespace)),
+            _ => {}
         }
     }
     let check_values = if method == "checkRead" {
@@ -3195,17 +3303,18 @@ fn sanitize_agent_result(method: &str, value: Value) -> Result<Value, String> {
     } else {
         None
     };
-    let sanitized = walk(value, method == "readPage");
+    walk(&mut value, method == "readPage");
     // Filtering protects privacy, but its replacement text is not observed
     // evidence. Never let a redaction/truncation collision create a verdict.
-    if method == "checkRead" && check_values.as_ref() != sanitized.get("values") {
+    if method == "checkRead" && check_values.as_ref() != value.get("values") {
         return Err("Browser evidence changed during privacy filtering; the original observed values cannot be verified".into());
     }
-    let encoded = serde_json::to_vec(&sanitized).map_err(|error| error.to_string())?;
-    if encoded.len() > gyro_core::MAX_CAPABILITY_RESULT_BYTES {
+    let bytes = gyro_core::efficiency::compaction::serialized_json_bytes(&value)
+        .map_err(|error| error.to_string())?;
+    if bytes > gyro_core::MAX_CAPABILITY_RESULT_BYTES {
         return Err("browser agent result exceeded the capability size limit".into());
     }
-    Ok(sanitized)
+    Ok(value)
 }
 
 pub(crate) fn wait_for_screenshot_document<R: Runtime>(

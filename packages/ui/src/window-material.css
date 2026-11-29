@@ -1,7 +1,7 @@
 /* Keep navigation ink fully opaque. Only the backdrop receives a tint.
    This is enabled by the macOS main window, or explicitly by a labeled fixture. */
 :root[data-native-material="sidebar"] {
-  --gyro-window-tint: 55%;
+  --gyro-window-tint: 72%;
   --gyro-window-tint-color: var(--gyro-sidebar);
   --gyro-window-blur: blur(32px) saturate(0);
   --gyro-sidebar-material-radius: 14px;

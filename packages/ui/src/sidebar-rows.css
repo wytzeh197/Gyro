@@ -14,8 +14,12 @@
   font-size: var(--gyro-text-ui);
 }
 
+:root[data-theme] .gyro-sidebar .gyro-sidebar-project-toggle[aria-expanded] {
+  color: var(--gyro-text-primary);
+}
+
 :root[data-theme] .gyro-sidebar .gyro-session-row .gyro-sidebar-thread-main {
-  min-height: calc(var(--gyro-row-height) * 1.35);
+  min-height: max(32px, calc(var(--gyro-row-height) * 1.15));
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text-secondary);
   font-size: var(--gyro-text-ui);

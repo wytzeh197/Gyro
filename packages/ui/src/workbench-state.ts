@@ -3347,7 +3347,7 @@ export function workbenchReducer(
             [action.path]: {
               ...existing,
               content: action.content,
-              status: dirty ? "dirty" : "ready",
+              status: existing.error ? existing.status : dirty ? "dirty" : "ready",
               updatedAt: new Date().toISOString(),
             },
           },
@@ -3375,7 +3375,7 @@ export function workbenchReducer(
         return workbenchReducer(state, { type: "ide-mark-buffer-error", path: action.path,
           error: "File changed on disk during replacement. Your newer edits have been retained." });
       }
-      return workbenchReducer(state, { type: "ide-upsert-buffer", buffer: action.buffer });
+      return workbenchReducer(state, { type: "ide-refresh-buffer", before: existing, buffer: action.buffer });
     }
     case "ide-mark-buffer-saved": {
       const existing = state.ide.buffers[action.path];

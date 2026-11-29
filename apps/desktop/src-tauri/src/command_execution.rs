@@ -137,7 +137,8 @@ fn model_command_boundary_for_context(
         &config,
         context.mode,
         delegated_agents::full_access_ceiling(app, &context.session_id),
-    ) {
+    ) && crate::chat_permissions::claim_unrestricted_process(app, &context.session_id)
+    {
         return Ok(ModelCommandBoundary::Unrestricted);
     }
     confined_command_boundary(&context.workspace)
@@ -402,7 +403,7 @@ pub(super) fn run_bounded_command_with_cancellation(
     gyro_core::run_command(request, cancellation, |_| {})
 }
 
-fn execution_request(command: &Command) -> ExecutionRequest {
+pub(crate) fn execution_request(command: &Command) -> ExecutionRequest {
     let mut request = ExecutionRequest::new(command.get_program().to_os_string());
     request.args = command
         .get_args()

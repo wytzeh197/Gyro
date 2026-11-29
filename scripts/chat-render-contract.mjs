@@ -48,6 +48,14 @@ export function measureChatContract() {
       parseFloat(
         getComputedStyle(surface).getPropertyValue("--gyro-ui-scale"),
       ) || 1;
+    const gutter = (() => {
+      const probe = document.createElement("span");
+      probe.style.cssText = "display:none;padding-left:var(--gyro-chat-gutter)";
+      surface.append(probe);
+      const px = parseFloat(getComputedStyle(probe).paddingLeft);
+      probe.remove();
+      return Number.isFinite(px) && px > 0 ? px : 24 * scale;
+    })();
     const textNodes = [
       ...surface.querySelectorAll(".gyro-chat-turn *, .gyro-composer-shell *"),
     ].filter((node) => {
@@ -92,6 +100,7 @@ export function measureChatContract() {
           : null,
       },
       scale,
+      gutter,
       canvas: box(canvas),
       column,
       environment,
@@ -433,13 +442,13 @@ export function checkChatContract(state, panes) {
 
     const expectedWidth = Math.min(
       pane.isThread ? 760 : 720,
-      pane.canvas.width - 48 * pane.scale,
+      pane.canvas.width - 2 * (pane.gutter ?? 24 * pane.scale),
     );
     if (!near(composer.width, expectedWidth))
       failures.push(
         `${label}: composer width ${composer.width.toFixed(2)}, expected ${expectedWidth.toFixed(2)}`,
       );
-    for (const name of ["turn", "user", "reply", "work", "changes"]) {
+    for (const name of ["turn", "reply", "work", "changes"]) {
       const element = pane.column[name];
       if (
         element &&
@@ -448,6 +457,12 @@ export function checkChatContract(state, panes) {
       )
         failures.push(`${label}: ${name} column edges differ from composer`);
     }
+    if (
+      pane.column.user &&
+      (!near(pane.column.user.right, composer.right) ||
+        pane.column.user.left < composer.left - 1)
+    )
+      failures.push(`${label}: user column edges differ from composer`);
     if (pane.column.actions && !near(pane.column.actions.left, composer.left))
       failures.push(`${label}: reply actions do not start on column edge`);
     for (const name of ["userText", "replyText", "narration"]) {
@@ -470,7 +485,8 @@ export function checkChatContract(state, panes) {
           `${label}: paragraph text must use the shared reading size/line-height`,
         );
     for (const [name, radius] of Object.entries(pane.radii)) {
-      if (radius && parseFloat(radius) !== (name === "composer" ? 18 : 12))
+      const expected = name === "composer" ? 18 : name === "user" ? 16 : 12;
+      if (radius && parseFloat(radius) !== expected)
         failures.push(`${label}: ${name} radius is ${radius}`);
     }
     if (pane.tooSmall.length)

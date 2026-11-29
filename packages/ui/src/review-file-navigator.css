@@ -37,7 +37,12 @@
   background: var(--gyro-surface);
 }
 .gyro-review-file-filter:focus-within {
-  border-color: var(--gyro-focus-ring);
+  border-color: var(--gyro-border-strong);
+}
+
+.gyro-review-file-filter input:focus,
+.gyro-review-file-filter input:focus-visible {
+  outline: none;
 }
 .gyro-review-file-filter input {
   width: 100%;
@@ -125,6 +130,7 @@
 }
 .gyro-review-tree-file.is-active {
   background: var(--gyro-accent-soft);
+  font-weight: var(--gyro-weight-semibold);
 }
 .gyro-review-file-tree > p,
 .gyro-review-filter-count {

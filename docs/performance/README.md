@@ -84,7 +84,7 @@ credentials, or the local Ollama runtime and may use paid usage. It creates a
 disposable store and fixture repositories:
 
 ```sh
-node scripts/benchmark-providers.mjs --spec docs/performance/benchmark-spec.json
+node ../Gyro-internal/scripts/simulations/benchmark-providers.mjs --spec ../Gyro-internal/scripts/simulations/specs/benchmark-spec.json
 ```
 
 The spec fixes model/effort, five fresh and five resumed trials per task, and a

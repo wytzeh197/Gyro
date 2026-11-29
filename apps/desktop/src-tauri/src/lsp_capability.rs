@@ -219,7 +219,7 @@ fn required_position(arguments: &Value, name: &str) -> anyhow::Result<u64> {
         .ok_or_else(|| anyhow::anyhow!("capability argument `{name}` is required"))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct CodePage {
     offset: usize,
     limit: usize,
@@ -240,7 +240,7 @@ impl CodePage {
                     .and_then(|value| usize::try_from(value).ok())
                     .ok_or_else(|| {
                         anyhow::anyhow!(
-                            "capability argument `{name}` must be a nonnegative integer"
+                            "capability argument `{name}` must be a nonnegative integer. Nothing was read. Pass nextOffset from the previous page, or omit it to start at the beginning."
                         )
                     }),
             }
@@ -254,7 +254,9 @@ impl CodePage {
             },
         )?;
         if limit == 0 || limit > maximum {
-            anyhow::bail!("capability argument `limit` must be between 1 and {maximum}");
+            anyhow::bail!(
+                "capability argument `limit` must be between 1 and {maximum}. Nothing was read. Pass a smaller limit and follow nextOffset."
+            );
         }
         Ok(Self {
             offset: integer("offset", 0)?,
@@ -584,7 +586,7 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     let (mut properties, required) = match id {
         CapabilityId::CodeFormat => (
             json!({
-                "path": { "type": "string" },
+                "path": { "type": "string", "description": "Workspace-relative file to format. This call does not write the file." },
                 "tabSize": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Indent width in spaces for the formatter; defaults to 4." },
                 "insertSpaces": { "type": "boolean", "description": "True to indent with spaces (default), false to indent with tabs." }
             }),
@@ -592,24 +594,24 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
         ),
         CapabilityId::CodeDefinition | CapabilityId::CodeHover => (
             json!({
-                "path": { "type": "string" },
-                "line": { "type": "integer", "minimum": 1 },
+                "path": { "type": "string", "description": "Workspace-relative file that contains the symbol." },
+                "line": { "type": "integer", "minimum": 1, "description": "1-based line of the symbol." },
                 "column": { "type": "integer", "minimum": 1, "description": "One-based Unicode scalar column. Reuse a navigation result's column only when non-null; utf16Column is diagnostic only." }
             }),
             vec!["path", "line", "column"],
         ),
         CapabilityId::CodeReferences => (
             json!({
-                "path": { "type": "string" },
-                "line": { "type": "integer", "minimum": 1 },
+                "path": { "type": "string", "description": "Workspace-relative file that contains the symbol." },
+                "line": { "type": "integer", "minimum": 1, "description": "1-based line of the symbol." },
                 "column": { "type": "integer", "minimum": 1, "description": "One-based Unicode scalar column. Reuse a navigation result's column only when non-null; utf16Column is diagnostic only." },
-                "includeDeclaration": { "type": "boolean" }
+                "includeDeclaration": { "type": "boolean", "description": "Include the declaration itself. Defaults to false." }
             }),
             vec!["path", "line", "column"],
         ),
         CapabilityId::CodeSymbols => (
             json!({
-                "path": { "type": "string" }
+                "path": { "type": "string", "description": "Workspace-relative source file whose declared symbols to list." }
             }),
             vec!["path"],
         ),
@@ -644,6 +646,15 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, content).unwrap();
         (directory, workspace, file)
+    }
+
+    #[test]
+    fn a_bad_page_argument_names_the_retry_and_reads_nothing() {
+        let error = CodePage::from_arguments(&json!({"offset": -1}), CapabilityId::CodeReferences)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Nothing was read"), "{error}");
+        assert!(error.contains("nextOffset"), "{error}");
     }
 
     #[test]

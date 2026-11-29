@@ -89,6 +89,18 @@ pub(crate) struct BrowserObservation {
     pub(crate) framing: &'static str,
 }
 
+impl BrowserObservation {
+    pub(crate) fn into_value(mut self) -> serde_json::Result<serde_json::Value> {
+        // Serialize the envelope without cloning the page's recursive tree.
+        let page = self.page.take();
+        let mut value = serde_json::to_value(self)?;
+        if let Some(page) = page {
+            value["page"] = page;
+        }
+        Ok(value)
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) struct BrowserPreviewSnapshot {
     pub(crate) png: Vec<u8>,

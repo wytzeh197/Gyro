@@ -52,7 +52,13 @@ impl Server {
             loop {
                 tokio::select! {
                     incoming=listener.accept()=> {
-                        let Ok((stream,_))=incoming else{break;};
+                        let stream = match incoming {
+                            Ok((stream, _)) => stream,
+                            Err(_) => {
+                                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                                continue;
+                            }
+                        };
                         // SSH logs in as this macOS account; netcat reaches this socket
                         // as that account. Never trust a client-supplied user identity.
                         if !stream.peer_cred().is_ok_and(|cred|cred.uid()==uid){continue;}

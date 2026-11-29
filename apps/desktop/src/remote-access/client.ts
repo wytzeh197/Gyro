@@ -4,6 +4,7 @@ import type {
   HostInfo,
   HostOperation,
   HostRequest,
+  ProjectTool,
   Snapshot,
 } from "./types";
 export type HostTarget = { kind: "local" } | { kind: "remote"; hostId: string };
@@ -34,7 +35,7 @@ const hostBudgets = new Map<string, { active: number; waiting: Array<() => void>
 function interactiveOperation(operation: HostOperation): boolean {
   if (operation.op === "terminal") return !["list", "read"].includes(operation.action);
   if (operation.op === "git") return !["status", "branches"].includes(operation.action);
-  return ["claim", "release", "requestControl", "transferControl", "createSession", "renameSession", "setModel", "attachWorkspaceFile", "submit", "stop", "approval", "question", "writeFile", "path", "readFile", "search", "requestStatus"].includes(operation.op);
+  return ["claim", "release", "requestControl", "transferControl", "createSession", "renameSession", "deleteSession", "setModel", "attachWorkspaceFile", "submit", "stop", "approval", "question", "writeFile", "path", "readFile", "search", "requestStatus"].includes(operation.op);
 }
 async function scheduled<T>(host: string, send: () => Promise<T>, interactive: boolean): Promise<T> {
   let budget = hostBudgets.get(host);
@@ -59,6 +60,7 @@ type TerminalInput = Extract<HostOperation, { op: "terminal" }>;
 type InputBatch = { operation: TerminalInput; byteLength: number; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 const MAX_INPUT_FRAME_BYTES = 60 * 1024;
 const MAX_PENDING_INPUT_BYTES = 128 * 1024;
+const MAX_WATCH_CATCHUP_EVENTS = 512;
 
 function terminalInputPieces(bytes: Uint8Array) {
   const decoder = new TextDecoder();
@@ -99,6 +101,9 @@ export class RemoteHostClient implements HostClient {
     this.ports = ports;
     this.catalog = options?.catalog ?? false;
     this.target = { kind: "remote", hostId };
+  }
+  useHostInfo(info: HostInfo) {
+    this.supportsLiveCatchup = info.capabilities?.includes("liveCatchup") ?? false;
   }
   capabilities() {
     return this.request<HostInfo>({ op: "hello" });
@@ -150,9 +155,7 @@ export class RemoteHostClient implements HostClient {
     } else result = await send();
     if (this.disposed)
       throw new Error("Host changed while the request was running");
-    if (operation.op === "hello")
-      this.supportsLiveCatchup =
-        (result as HostInfo).capabilities?.includes("liveCatchup") ?? false;
+    if (operation.op === "hello") this.useHostInfo(result as HostInfo);
     if (operation.op === "claim" || operation.op === "transferControl") {
       const control = result as Control;
       if (operation.op === "claim") {
@@ -194,10 +197,10 @@ export class RemoteHostClient implements HostClient {
     const queue = this.inputBatches.get(key)!;
     const sessionId = queue[0]?.operation.sessionId;
     try {
+      if (sessionId && (!this.leases.has(sessionId) || performance.now() - (this.leaseTimes.get(sessionId) ?? 0) > 10_000))
+        await this.request({ op: "claim", sessionId });
       while (queue.length) {
         const first = queue[0]!.operation;
-        if (!this.leases.has(first.sessionId) || performance.now() - (this.leaseTimes.get(first.sessionId) ?? 0) > 10_000)
-          await this.request({ op: "claim", sessionId: first.sessionId });
         const batch: InputBatch[] = [];
         let input = "", inputBytes = 0;
         while (queue.length && inputBytes + queue[0]!.byteLength <= MAX_INPUT_FRAME_BYTES) {
@@ -257,16 +260,44 @@ export class RemoteHostClient implements HostClient {
     void result.catch(() => this.imagePreviews.delete(key));
     return result;
   }
+  async projectTool<T>(sessionId: string, tool: ProjectTool, action: string, payload?: unknown, rootId?: string): Promise<T> {
+    const reads: Record<ProjectTool, string[]> = {
+      memory: ["list", "receipts", "candidates"],
+      reviews: ["list", "get", "input", "file", "raw", "preview", "turn-progress", "reviewers", "fix-draft"],
+      artifacts: ["list", "list_session", "get"], browser: ["status", "capture"], appPreview: ["status", "capture", "targets", "schemes", "frame", "crop"],
+      tasks: ["list", "result", "test-result"], automations: ["list"], agents: ["list"],
+    };
+    if (!reads[tool].includes(action)) await this.request({op: "claim", sessionId});
+    return this.request<T>({op: "projectTool", sessionId, tool, action, payload, rootId});
+  }
+  releasePreview(sessionId: string, path: string, url: string) {
+    this.imagePreviews.delete(`${sessionId}:${path}`);
+    if (this.imageUrls.delete(url)) URL.revokeObjectURL(url);
+  }
+  hasControl(sessionId: string) {
+    return this.leases.has(sessionId);
+  }
   forgetControl(sessionId: string) {
     this.leases.delete(sessionId);
     this.leaseTimes.delete(sessionId);
   }
+  private stopWatch(watchId: string) {
+    void this.ports
+      .invoke("remote_host_watch", { hostId: this.hostId, sessionId: null, watchId })
+      .catch(() => {});
+  }
   async subscribe(sessionId: string, handler: (event: HostEvent) => void) {
+    if (this.disposed) throw new Error("Host connection is closed.");
     const generation = ++this.subscription;
+    const previousWatchId = this.watchId;
     const watchId = crypto.randomUUID();
     this.watchId = watchId;
     this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    if (previousWatchId) this.stopWatch(previousWatchId);
+    const isCurrent = () => !this.disposed && generation === this.subscription;
     let catchingUp = true;
+    let overflowed = false;
     const buffered: HostEvent[] = [];
     const unlisten = await this.ports.listen<{
       hostId: string;
@@ -274,17 +305,28 @@ export class RemoteHostClient implements HostClient {
       event: HostEvent;
     }>("gyro://remote-host-event", ({ payload }) => {
       if (
-        !this.disposed &&
-        generation === this.subscription &&
+        isCurrent() &&
         payload.hostId === this.hostId &&
         payload.watchId === watchId &&
         payload.event.sessionId === sessionId
       ) {
-        if (catchingUp) buffered.push(payload.event);
-        else handler(payload.event);
+        if (!catchingUp) {
+          handler(payload.event);
+        } else if (!overflowed) {
+          if (buffered.length === MAX_WATCH_CATCHUP_EVENTS) {
+            // A slow snapshot must not retain an unlimited live stream.
+            buffered.length = 0;
+            overflowed = true;
+          } else {
+            buffered.push(payload.event);
+          }
+        }
       }
+    }).catch((error) => {
+      if (isCurrent()) this.watchId = undefined;
+      throw error;
     });
-    if (this.disposed || generation !== this.subscription) {
+    if (!isCurrent()) {
       unlisten();
       return () => {};
     }
@@ -295,6 +337,11 @@ export class RemoteHostClient implements HostClient {
         sessionId,
         watchId,
       });
+      if (!isCurrent()) {
+        // A pending native start may finish after its first stop request.
+        this.stopWatch(watchId);
+        return () => {};
+      }
       // Listen first, then read the host's bounded current-turn catch-up. Live
       // frames arriving during that read wait so sequence ordering can dedupe
       // the overlap without dropping the beginning of an already-running turn.
@@ -303,7 +350,7 @@ export class RemoteHostClient implements HostClient {
         sessionId,
         ...(this.supportsLiveCatchup ? { includeLiveEvents: true } : {}),
       });
-      if (!this.disposed && generation === this.subscription) {
+      if (isCurrent()) {
         if (snapshot.liveCheckpoint) handler({ sessionId, topic: "checkpoint", payload: {
           events: snapshot.liveEvents ?? [], truncated: snapshot.liveTruncated ?? false,
         } });
@@ -314,30 +361,29 @@ export class RemoteHostClient implements HostClient {
             payload: payload as unknown as Record<string, unknown>,
           });
         catchingUp = false;
-        for (const event of buffered) handler(event);
+        if (overflowed) {
+          handler({ sessionId, topic: "resync", payload: null });
+        } else {
+          for (const event of buffered) handler(event);
+          buffered.length = 0;
+        }
       }
     } catch (error) {
       unlisten();
-      void this.ports
-        .invoke("remote_host_watch", {
-          hostId: this.hostId,
-          sessionId: null,
-          watchId,
-        })
-        .catch(() => {});
+      if (isCurrent()) {
+        this.unsubscribe = undefined;
+        this.watchId = undefined;
+      }
+      this.stopWatch(watchId);
       throw error;
     }
     return () => {
-      unlisten();
       if (generation === this.subscription) {
+        unlisten();
         this.subscription++;
-        void this.ports
-          .invoke("remote_host_watch", {
-            hostId: this.hostId,
-            sessionId: null,
-            watchId,
-          })
-          .catch(() => {});
+        this.unsubscribe = undefined;
+        this.watchId = undefined;
+        this.stopWatch(watchId);
       }
     };
   }
@@ -361,13 +407,8 @@ export class RemoteHostClient implements HostClient {
         })
         .catch(() => {});
     this.leases.clear();
-    if (this.watchId)
-      void this.ports
-        .invoke("remote_host_watch", {
-          hostId: this.hostId,
-          sessionId: null,
-          watchId: this.watchId,
-        })
-        .catch(() => {});
+    if (this.watchId) this.stopWatch(this.watchId);
+    this.watchId = undefined;
+    this.unsubscribe = undefined;
   }
 }

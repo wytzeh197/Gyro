@@ -218,7 +218,9 @@ mod tests {
     #[test]
     fn a_partial_reading_is_held_only_for_the_partial_hold() {
         let mut poll = UsagePoll::holding(Duration::from_secs(300))
-            .holding_partial_for(Duration::from_secs(60), |value: &Option<i32>| value.is_none());
+            .holding_partial_for(Duration::from_secs(60), |value: &Option<i32>| {
+                value.is_none()
+            });
         let now = Instant::now();
         assert_eq!(poll.read(now, |_| Ok(None)), Ok(None));
         assert_eq!(
@@ -304,5 +306,4 @@ mod tests {
             "Offline"
         );
     }
-
 }

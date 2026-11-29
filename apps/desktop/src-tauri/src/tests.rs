@@ -1,3 +1,6 @@
+#[path = "backend_performance_tests.rs"]
+mod backend_performance_tests;
+
 use crate::{
     app::{
         config::merge_renderer_config,
@@ -58,8 +61,7 @@ use crate::{
         },
     },
     capability_workspace_helpers::{
-        normalize_workspace_context_paths, workspace_context_metadata,
-        DEFAULT_WORKSPACE_RESULT_BYTES,
+        normalize_workspace_context_paths, DEFAULT_WORKSPACE_RESULT_BYTES,
     },
     context_compaction, delegated_agents,
     diagnostics::export::{terminal_command_path, user_home_directory},
@@ -273,6 +275,7 @@ fn bound_capability_context(request: &ProviderChatRequest) -> BoundProviderCapab
     let policy = ProjectCapabilityPolicy::defaults(workspace_key.clone());
     let workspace_context = WorkspaceContextSnapshot::empty(workspace_key.clone());
     BoundProviderCapabilityContext {
+        model_id: None,
         session_id: request.session_id.clone(),
         turn_id: request.turn_id.clone(),
         provider_id: request.provider_id.clone(),
@@ -281,6 +284,7 @@ fn bound_capability_context(request: &ProviderChatRequest) -> BoundProviderCapab
         workspace_identity_revision: 1,
         allow_delegation: delegated_agents::request_allows_delegation(request),
         policy: CapabilityPolicySnapshot::from_policy(&policy, CapabilityRunMode::Normal),
+        root_policies: Default::default(),
         workspace_context: workspace_context.into(),
         workspace_check: WorkspaceCheckReport::placeholder(workspace_key.clone()),
         workspace_key,

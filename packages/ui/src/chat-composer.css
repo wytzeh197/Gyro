@@ -31,7 +31,7 @@
 .gyro-composer-input {
   display: grid;
   background: var(--gyro-surface-raised);
-  border: 1px solid color-mix(in srgb, var(--gyro-border-heavy) 55%, var(--gyro-border-light));
+  border: 1px solid var(--gyro-border-heavy);
   border-radius: var(--gyro-radius-composer);
   box-shadow: var(--gyro-shadow-composer);
   box-sizing: border-box;
@@ -47,9 +47,10 @@
   min-height: var(--gyro-composer-min-h);
   max-height: calc(var(--gyro-space-panel) * 10);
   padding: var(--gyro-composer-pad);
+  padding-inline: var(--gyro-space-card);
 }
 :root[data-theme] .gyro-chat-surface .gyro-composer-editor > textarea::placeholder {
-  color: var(--gyro-text-quaternary);
+  color: var(--gyro-text-tertiary);
 }
 :root[data-theme] .gyro-chat-surface .gyro-composer-shell > .gyro-composer-bar {
   background: transparent;
@@ -104,9 +105,10 @@
 }
 .gyro-chat-start-intro > .gyro-brand-logo {
   flex: none;
-  height: calc(var(--gyro-space-panel) * 2);
+  height: calc(var(--gyro-space-panel) * 4);
   margin: 0 auto var(--gyro-space-section);
-  width: calc(var(--gyro-space-panel) * 2);
+  opacity: 0.36;
+  width: calc(var(--gyro-space-panel) * 4);
 }
 .gyro-chat-start-intro > h1 {
   color: var(--gyro-text);

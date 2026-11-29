@@ -7,8 +7,11 @@ export async function authenticate(request, env, fetcher = fetch) {
   try {
     const parts = bearer.slice(7).split(".");
     if (parts.length !== 3) throw new Error();
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payloadBytes = Uint8Array.from(atob(padded), (c) => c.charCodeAt(0));
     const claims = JSON.parse(
-      atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")),
+      new TextDecoder("utf-8", { fatal: true }).decode(payloadBytes),
     );
     if (
       claims.iss !== `${env.SUPABASE_URL}/auth/v1` ||

@@ -14,7 +14,7 @@ Screenshot capture waits for the current pending document to commit within the e
 - The native macOS WebKit sequence passed in fresh and resumed chats through the real provider/tool broker: open hidden page → set `{mode:"responsive",width:1440,height:960}` → immediately request screenshot. Both screenshots were requested before the server sent the new document. The server delayed each document by four seconds. The provider received actual PNG image bytes with a 1440 × 960 IHDR, and visual inspection confirmed the fixture heading and button. See `native-sequence.json`, `scripted-transport.json`, `validation.json`, and `native-page.png`.
 - This used a keyless scripted loopback provider and disposable store/workspaces. Its HTTP server rejected Authorization headers. No connected provider account was called. Resumed setup used ordinary workspace reads.
 
-Reproduce from the repository root with `node scripts/run-local-provider-runtime.mjs --browser-only`. The runner builds a debug executable and creates its own temporary data directory. The recorded native run reused the fresh debug executable built earlier in this session because another Cargo job held the build lock; it did not install or launch the normal app bundle.
+Reproduce from the Gyro-internal checkout with `node scripts/simulations/run-local-provider-runtime.mjs --browser-only`. The runner builds a debug executable and creates its own temporary data directory. The recorded native run reused the fresh debug executable built earlier in this session because another Cargo job held the build lock; it did not install or launch the normal app bundle.
 
 ## Limits
 

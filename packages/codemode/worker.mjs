@@ -1,19 +1,40 @@
 import { CodeMode, Tool } from "@opencode/codemode";
 import { Effect } from "effect";
-import { createInterface } from "node:readline";
 
 // Model source runs only in the confined interpreter, never in this host.
+const MAX_FRAME_BYTES = 131072;
 const pending = new Map();
 let nextId = 0,
   executing = false,
+  finished = false,
   returnedBytes = 0;
-const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+process.stdout.on("error", (error) => {
+  if (error?.code === "EPIPE") process.exit(0);
+});
+const send = (value) => {
+  const payload = JSON.stringify(value) + "\n";
+  process.stdout.write(payload);
+};
+function failAllPending(message) {
+  for (const call of pending.values()) call.reject(new Error(message));
+  pending.clear();
+}
+function emitResult(value) {
+  if (finished) return;
+  finished = true;
+  send(value);
+  process.stdin.pause();
+}
 function hostCall(name, input) {
   return Effect.tryPromise({
     try: (signal) =>
       new Promise((resolve, reject) => {
         const id = ++nextId;
+        const frame = JSON.stringify({ type: "call", id, name, input });
+        if (Buffer.byteLength(frame) > MAX_FRAME_BYTES) {
+          reject(new Error("Tool call frame exceeds size limit"));
+          return;
+        }
         const abort = () => {
           pending.delete(id);
           reject(new Error("Call interrupted"));
@@ -29,7 +50,7 @@ function hostCall(name, input) {
             reject(error);
           },
         });
-        send({ type: "call", id, name, input });
+        process.stdout.write(frame + "\n");
       }),
     catch: (error) => error,
   });
@@ -63,15 +84,17 @@ async function execute(message) {
     runtime.execute(message.code),
   );
   // Rust retains child receipts; do not duplicate inputs/results in this frame.
-  send({ type: "result", outcome, calls: toolCalls.length });
+  emitResult({ type: "result", outcome, calls: toolCalls.length });
 }
-lines.on("line", (line) => {
+function handleLine(line) {
+  if (finished) return;
   try {
-    if (Buffer.byteLength(line) > 131072) throw new Error("Frame too large");
+    if (Buffer.byteLength(line) > MAX_FRAME_BYTES)
+      throw new Error("Frame too large");
     const message = JSON.parse(line);
     if (message.type === "start") {
       execute(message).catch((error) =>
-        send({
+        emitResult({
           type: "result",
           outcome: {
             ok: false,
@@ -93,7 +116,8 @@ lines.on("line", (line) => {
       else call.resolve(message.value);
     } else throw new Error("Unknown message");
   } catch (error) {
-    send({
+    failAllPending("Protocol error");
+    emitResult({
       type: "result",
       outcome: {
         ok: false,
@@ -104,9 +128,51 @@ lines.on("line", (line) => {
       },
     });
   }
+}
+let buffered = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  if (finished) return;
+  buffered = Buffer.concat([buffered, chunk]);
+  for (;;) {
+    const newline = buffered.indexOf(0x0a);
+    if (newline === -1) {
+      if (buffered.length > MAX_FRAME_BYTES) {
+        buffered = Buffer.alloc(0);
+        failAllPending("Frame too large");
+        emitResult({
+          type: "result",
+          outcome: {
+            ok: false,
+            error: { kind: "ProtocolError", message: "Frame too large" },
+          },
+        });
+      }
+      return;
+    }
+    let lineBytes = buffered.subarray(0, newline);
+    buffered = buffered.subarray(newline + 1);
+    if (lineBytes.length > 0 && lineBytes[lineBytes.length - 1] === 0x0d) {
+      lineBytes = lineBytes.subarray(0, lineBytes.length - 1);
+    }
+    if (lineBytes.length > MAX_FRAME_BYTES) {
+      failAllPending("Frame too large");
+      emitResult({
+        type: "result",
+        outcome: {
+          ok: false,
+          error: { kind: "ProtocolError", message: "Frame too large" },
+        },
+      });
+      return;
+    }
+    handleLine(lineBytes.toString("utf8"));
+    if (finished) return;
+  }
 });
-lines.on("close", () => {
-  for (const call of pending.values())
-    call.reject(new Error("Host disconnected"));
-  pending.clear();
+process.stdin.on("end", () => {
+  if (!finished && buffered.length > 0) {
+    handleLine(buffered.toString("utf8"));
+    buffered = Buffer.alloc(0);
+  }
+  failAllPending("Host disconnected");
 });

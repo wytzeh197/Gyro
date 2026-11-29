@@ -12,7 +12,7 @@
   border: 1px solid
     color-mix(in srgb, var(--gyro-accent) 18%, var(--gyro-border));
   border-radius: var(--gyro-radius-lg);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  box-shadow: var(--gyro-shadow-toast);
   color: var(--gyro-text);
   display: grid;
   gap: 4px;
@@ -28,10 +28,6 @@
     var(--gyro-accent) 5%,
     var(--gyro-surface-raised)
   );
-}
-
-:root[data-theme="light"] .gyro-installed-update-trigger {
-  box-shadow: 0 12px 32px rgba(28, 39, 52, 0.15);
 }
 
 .gyro-installed-update-trigger:focus-visible,
@@ -133,10 +129,10 @@
 
 .gyro-installed-update-card {
   background: var(--gyro-surface-raised);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-border-heavy);
   border-radius: var(--gyro-radius-xl);
   bottom: 0;
-  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--gyro-shadow-popover);
   color: var(--gyro-text);
   display: grid;
   gap: 14px;
@@ -148,10 +144,6 @@
   position: absolute;
   width: min(340px, calc(100vw - 32px));
   z-index: var(--gyro-z-popover);
-}
-
-:root[data-theme="light"] .gyro-installed-update-card {
-  box-shadow: 0 22px 54px rgba(28, 39, 52, 0.2);
 }
 
 .gyro-installed-update-card-heading {

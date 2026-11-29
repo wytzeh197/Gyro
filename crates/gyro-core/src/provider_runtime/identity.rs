@@ -66,6 +66,7 @@ mod tests {
             model_id: id.map(str::to_string),
             model_label: label.map(str::to_string),
             reasoning_effort: None,
+            fast_mode: None,
             require_command_approval: true,
             require_file_edit_approval: true,
             full_access: false,

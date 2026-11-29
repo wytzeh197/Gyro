@@ -1,7 +1,8 @@
 //! Shared tool advertisement, bounded observations and ordered read batches.
 use super::{
     catalog::{delegation_tool, ToolCatalog},
-    host::RunnerHost,
+    host::{invoke_run_capability, RunnerHost},
+    limits::PROVIDER_STOP_MARKER,
     reliability as provider_reliability,
     support::efficiency_config,
     types::{ChatMode, ProviderChatRequest},
@@ -583,6 +584,32 @@ pub(crate) fn repeated_rejected_path(
     false
 }
 
+/// A compatibility action dispatches one tool. Apply the same correction stop
+/// as a one-tool native batch without copying arguments for unrelated tools.
+pub(crate) fn invoke_compatibility_tool(
+    host: &dyn RunnerHost,
+    session_id: &str,
+    id: CapabilityId,
+    arguments: serde_json::Value,
+    warned: &mut Option<(CapabilityId, serde_json::Value)>,
+) -> anyhow::Result<CapabilityResponse> {
+    let attempt = ((independent_read(id) || id == CapabilityId::WorkspaceReadEditor)
+        && arguments["path"]
+            .as_str()
+            .is_some_and(|path| std::path::Path::new(path).is_absolute()))
+    .then(|| (id, arguments.clone()));
+    let result = invoke_run_capability(host, session_id, id, arguments)?;
+    if repeated_rejected_path(
+        warned,
+        true,
+        attempt.as_slice(),
+        std::slice::from_ref(&result),
+    ) {
+        anyhow::bail!("{PROVIDER_STOP_MARKER}: repeated unchanged tool results after a workspace path correction");
+    }
+    Ok(result)
+}
+
 #[test]
 fn unchanged_rejected_path_stops_only_after_a_single_call_correction() {
     use serde_json::json;
@@ -694,9 +721,17 @@ pub fn model_tools_for(
     allow_delegation: bool,
     config: &crate::efficiency::Config,
 ) -> Vec<serde_json::Value> {
+    model_tools_from_descriptors(catalog, catalog.descriptors(mode), allow_delegation, config)
+}
+
+pub(crate) fn model_tools_from_descriptors(
+    catalog: &dyn ToolCatalog,
+    descriptors: impl Iterator<Item = &'static crate::CapabilityDescriptor>,
+    allow_delegation: bool,
+    config: &crate::efficiency::Config,
+) -> Vec<serde_json::Value> {
     let compact = config.policies() && config.compact_tool_catalog;
-    let mut tools: Vec<serde_json::Value> = catalog
-        .descriptors(mode)
+    let mut tools: Vec<serde_json::Value> = descriptors
         .filter(|descriptor| allow_delegation || !delegation_tool(descriptor.id))
         .filter(|descriptor| !compact || inline_tool_schema(descriptor.id))
         .map(|descriptor| {
@@ -757,6 +792,18 @@ pub fn resolve_tool_call(
     allow_delegation: bool,
     compact: bool,
 ) -> Result<(CapabilityId, serde_json::Value), String> {
+    resolve_tool_call_ref(catalog, name, arguments, mode, allow_delegation, compact)
+        .map(|(id, arguments)| (id, arguments.clone()))
+}
+
+fn resolve_tool_call_ref<'a>(
+    catalog: &dyn ToolCatalog,
+    name: &str,
+    arguments: &'a serde_json::Value,
+    mode: CapabilityRunMode,
+    allow_delegation: bool,
+    compact: bool,
+) -> Result<(CapabilityId, &'a serde_json::Value), String> {
     let (actual_name, actual_arguments) = if name == COMPACT_INVOKE {
         if !compact {
             return Err("Tool is not available in this run. No action was executed.".into());
@@ -783,7 +830,7 @@ pub fn resolve_tool_call(
     {
         return Err("This tool is not offered in the current mode. Discover permitted tools with gyro_tool_catalog. No action was executed.".into());
     }
-    Ok((id, actual_arguments.clone()))
+    Ok((id, actual_arguments))
 }
 
 pub fn prepare_routed_tool_call(
@@ -796,7 +843,30 @@ pub fn prepare_routed_tool_call(
     allow_delegation: bool,
     compact: bool,
 ) -> Option<(CapabilityId, serde_json::Value)> {
-    match resolve_tool_call(catalog, name, arguments, mode, allow_delegation, compact) {
+    prepare_routed_tool_call_ref(
+        catalog,
+        messages,
+        name,
+        arguments,
+        call_id,
+        mode,
+        allow_delegation,
+        compact,
+    )
+    .map(|(id, arguments)| (id, arguments.clone()))
+}
+
+pub(super) fn prepare_routed_tool_call_ref<'a>(
+    catalog: &dyn ToolCatalog,
+    messages: &mut Vec<serde_json::Value>,
+    name: &str,
+    arguments: &'a serde_json::Value,
+    call_id: Option<&str>,
+    mode: CapabilityRunMode,
+    allow_delegation: bool,
+    compact: bool,
+) -> Option<(CapabilityId, &'a serde_json::Value)> {
+    match resolve_tool_call_ref(catalog, name, arguments, mode, allow_delegation, compact) {
         Ok(result) => Some(result),
         Err(error) => {
             let mut reply = serde_json::json!({"role":"tool", "content":error});
@@ -1089,10 +1159,36 @@ fn may_spill_result(capability: &str, data: &serde_json::Value, minimum: usize) 
                     .is_some_and(|pane| may_spill_result(capability, pane, minimum))))
 }
 
+fn model_spill_window(
+    config: &crate::efficiency::Config,
+    capability: &str,
+    exact_workspace_page: bool,
+) -> Option<usize> {
+    let normal = config.fresh_read_window(capability)?;
+    // Only the default read window yields to a caller's explicit page budget.
+    // A saved inline window and the disabled policy retain their precedence.
+    Some(
+        if exact_workspace_page && config.fresh_read_inline_bytes == 0 {
+            crate::efficiency::spill::FRESH_READ_MAX_BYTES
+        } else {
+            normal
+        },
+    )
+}
+
 /// Replace oversized string fields with a head/tail preview and a spill:// address.
 /// A failed persist keeps the original text. Errors and image bytes are not passed here.
-pub fn spill_result_data(capability: &str, tool: &str, data: &mut serde_json::Value) {
-    let window = efficiency_config().fresh_read_window(capability);
+pub fn spill_result_data(
+    capability: &str,
+    tool: &str,
+    data: &mut serde_json::Value,
+    exact_workspace_page: bool,
+) {
+    // The default minimum is below every configured fresh-read window.
+    if !may_spill_result(capability, data, spill_minimum(None)) {
+        return;
+    }
+    let window = model_spill_window(&efficiency_config(), capability, exact_workspace_page);
     spill_result_data_within(capability, tool, data, window);
 }
 
@@ -1258,12 +1354,26 @@ fn harness_feedback_preserves_evidence_and_respects_denials() {
 /// Keep actionable capability evidence in provider context without repeatedly
 /// sending the desktop IPC envelope, duplicate call ids, or absent fields.
 pub fn model_response_text(response: &CapabilityResponse) -> anyhow::Result<String> {
+    encode_model_response(Cow::Borrowed(response), None)
+}
+
+pub(crate) fn owned_model_response_text(
+    response: CapabilityResponse,
+    efficiency: Option<&crate::efficiency::Config>,
+) -> anyhow::Result<String> {
+    encode_model_response(Cow::Owned(response), efficiency)
+}
+
+fn encode_model_response(
+    mut response: Cow<'_, CapabilityResponse>,
+    efficiency: Option<&crate::efficiency::Config>,
+) -> anyhow::Result<String> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Evidence<'a> {
         capability_id: CapabilityId,
         summary: &'a str,
-        data: Cow<'a, serde_json::Value>,
+        data: &'a serde_json::Value,
         #[serde(skip_serializing_if = "Option::is_none")]
         resource: Option<&'a CapabilityResourceRef>,
     }
@@ -1283,31 +1393,46 @@ pub fn model_response_text(response: &CapabilityResponse) -> anyhow::Result<Stri
         #[serde(skip_serializing_if = "Option::is_none")]
         app_version: Option<&'a str>,
     }
-    // Borrow potentially large evidence instead of cloning its JSON tree.
-    let payload = Payload {
-        status: response.status,
-        call_id: response.call_id,
-        result: response.result.as_ref().map(|result| {
-            let capability = result.capability_id.as_str();
-            let window = efficiency_config().fresh_read_window(capability);
-            let data = if may_spill_result(capability, &result.data, spill_minimum(window)) {
-                let mut data = result.data.clone();
+    // The runners already own their results. Shorten an owned result in place,
+    // or make a copy only when a caller supplied borrowed evidence to shorten.
+    if let Some(result) = response.result.as_ref() {
+        let capability = result.capability_id.as_str();
+        if may_spill_result(capability, &result.data, spill_minimum(None)) {
+            let window = efficiency.map_or_else(
+                || {
+                    model_spill_window(
+                        &efficiency_config(),
+                        capability,
+                        response.exact_workspace_page,
+                    )
+                },
+                |efficiency| {
+                    model_spill_window(efficiency, capability, response.exact_workspace_page)
+                },
+            );
+            if may_spill_result(capability, &result.data, spill_minimum(window)) {
+                let result = response
+                    .to_mut()
+                    .result
+                    .as_mut()
+                    .expect("result to shorten");
                 spill_result_data_within(
                     capability,
                     result.capability_id.provider_tool_name(),
-                    &mut data,
+                    &mut result.data,
                     window,
                 );
-                Cow::Owned(data)
-            } else {
-                Cow::Borrowed(&result.data)
-            };
-            Evidence {
-                capability_id: result.capability_id,
-                summary: &result.summary,
-                data,
-                resource: result.resource.as_ref(),
             }
+        }
+    }
+    let payload = Payload {
+        status: response.status,
+        call_id: response.call_id,
+        result: response.result.as_ref().map(|result| Evidence {
+            capability_id: result.capability_id,
+            summary: &result.summary,
+            data: &result.data,
+            resource: result.resource.as_ref(),
         }),
         error: response.error.as_ref(),
         compatible: (!response.compatible).then_some(false),
@@ -1320,7 +1445,7 @@ pub fn model_response_text(response: &CapabilityResponse) -> anyhow::Result<Stri
 pub(super) fn execute_with_reused_tests(
     calls: &[(CapabilityId, serde_json::Value)],
     slots: impl Iterator<Item = usize>,
-    user_message: &str,
+    instructions: &[&str],
     execute: impl FnOnce(
         &[(CapabilityId, serde_json::Value)],
     ) -> anyhow::Result<Vec<CapabilityResponse>>,
@@ -1330,8 +1455,8 @@ pub(super) fn execute_with_reused_tests(
     let mut first = 0;
     for (index, slot) in slots.enumerate() {
         if previous_slot.is_some_and(|previous| previous.checked_add(1) == Some(slot))
-            && calls[index] == calls[index - 1]
             && is_reusable_foreground_test(&calls[index])
+            && same_test_with_defaults(&calls[index - 1], &calls[index])
         {
             duplicates.push((index, first));
         } else {
@@ -1339,7 +1464,11 @@ pub(super) fn execute_with_reused_tests(
         }
         previous_slot = Some(slot);
     }
-    if duplicates.is_empty() || requests_repeated_tests(user_message) {
+    if duplicates.is_empty()
+        || instructions
+            .iter()
+            .any(|message| requests_repeated_tests(message))
+    {
         return execute(calls);
     }
 
@@ -1376,6 +1505,51 @@ pub(super) fn execute_with_reused_tests(
     Ok(results)
 }
 
+fn same_test_with_defaults(
+    (left_id, left): &(CapabilityId, serde_json::Value),
+    (right_id, right): &(CapabilityId, serde_json::Value),
+) -> bool {
+    if left_id != right_id {
+        return false;
+    }
+    if left == right {
+        return true;
+    }
+    let (Some(left), Some(right)) = (left.as_object(), right.as_object()) else {
+        return false;
+    };
+    // Execution arguments and output windows must match. Ignore only
+    // representations that the workspace broker treats as the same default.
+    let matches_arguments =
+        |from: &serde_json::Map<String, serde_json::Value>,
+         to: &serde_json::Map<String, serde_json::Value>| {
+            from.iter().all(|(key, value)| {
+                to.get(key) == Some(value)
+                    || (is_default_test_argument(*left_id, key, value)
+                        && to
+                            .get(key)
+                            .is_none_or(|other| is_default_test_argument(*left_id, key, other)))
+            })
+        };
+    matches_arguments(left, right) && matches_arguments(right, left)
+}
+
+fn is_default_test_argument(id: CapabilityId, key: &str, value: &serde_json::Value) -> bool {
+    match (id, key) {
+        (_, "maxBytes") => {
+            value.is_null()
+                || value.as_u64()
+                    == Some(crate::capabilities::DEFAULT_WORKSPACE_RESULT_BYTES as u64)
+        }
+        (CapabilityId::WorkspaceRunTest, "background") => value == false,
+        (CapabilityId::WorkspaceRunCommand, "cwd") => value == ".",
+        (CapabilityId::WorkspaceRunCommand, "args" | "networkDestinations") => {
+            value.as_array().is_some_and(Vec::is_empty)
+        }
+        _ => false,
+    }
+}
+
 fn is_reusable_foreground_test((id, arguments): &(CapabilityId, serde_json::Value)) -> bool {
     !arguments["background"].as_bool().unwrap_or(false)
         && arguments["networkDestinations"]
@@ -1385,8 +1559,8 @@ fn is_reusable_foreground_test((id, arguments): &(CapabilityId, serde_json::Valu
 }
 
 fn requests_repeated_tests(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
     message
-        .to_ascii_lowercase()
         .split(|character: char| !character.is_ascii_alphabetic() && character != '-')
         .any(|word| {
             matches!(
@@ -1395,12 +1569,14 @@ fn requests_repeated_tests(message: &str) -> bool {
                     | "repeat"
                     | "repeated"
                     | "repeatedly"
+                    | "repeating"
                     | "repetition"
                     | "rerun"
                     | "reruns"
                     | "re-run"
                     | "twice"
                     | "thrice"
+                    | "multiple"
                     | "times"
                     | "iterations"
                     | "consecutive"
@@ -1409,6 +1585,13 @@ fn requests_repeated_tests(message: &str) -> bool {
                     | "flakiness"
             )
         })
+        || message
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '×')
+            .any(|word| {
+                word.strip_suffix(['x', '×'])
+                    .and_then(|count| count.parse::<u64>().ok())
+                    .is_some_and(|count| count > 1)
+            })
 }
 
 fn reused_test_response(original: &CapabilityResponse) -> CapabilityResponse {
@@ -1421,6 +1604,7 @@ fn reused_test_response(original: &CapabilityResponse) -> CapabilityResponse {
         status: original.status,
         result: None,
         error: original.error.clone(),
+        exact_workspace_page: false,
     };
     if let Some(result) = &original.result {
         let mut data = serde_json::json!({"reusedCallId": original.call_id, "executed": false});
@@ -1461,7 +1645,7 @@ fn reuses_one_observed_result_for_adjacent_identical_tests() {
         ),
     ];
     let source_id = Uuid::new_v4();
-    let results = execute_with_reused_tests(&calls, 0..3, "Run the test", |unique| {
+    let results = execute_with_reused_tests(&calls, 0..3, &["Run the test"], |unique| {
         assert_eq!(unique, &calls[..1]);
         Ok(vec![CapabilityResponse::completed(
             "fixture",
@@ -1492,6 +1676,100 @@ fn reuses_one_observed_result_for_adjacent_identical_tests() {
 }
 
 #[test]
+fn adjacent_tests_reuse_an_execution_when_only_defaults_differ() {
+    use serde_json::json;
+    let budget = crate::capabilities::DEFAULT_WORKSPACE_RESULT_BYTES;
+    for calls in [
+        [
+            (
+                CapabilityId::WorkspaceRunCommand,
+                json!({"program":"pytest"}),
+            ),
+            (
+                CapabilityId::WorkspaceRunCommand,
+                json!({"program":"pytest","cwd":".","args":[],"networkDestinations":[],"maxBytes":budget}),
+            ),
+        ],
+        [
+            (
+                CapabilityId::WorkspaceRunTest,
+                json!({"taskId":"unit","maxBytes":null}),
+            ),
+            (
+                CapabilityId::WorkspaceRunTest,
+                json!({"taskId":"unit","background":false,"maxBytes":budget}),
+            ),
+        ],
+    ] {
+        for (instructions, dispatched) in [
+            (["Run the test", ""], 1),
+            (["Run the test 2x", ""], 2),
+            (["Run the test 2×", ""], 2),
+            (["Check the test", "I'll repeat it to check flakiness."], 2),
+        ] {
+            let original = CapabilityResponse::completed(
+                "fixture",
+                crate::CapabilityResult {
+                    call_id: Uuid::new_v4(),
+                    capability_id: calls[0].0,
+                    summary: "Test passed".into(),
+                    data: json!({"status":"done","exitCode":0,"stdout":"Full test evidence"}),
+                    resource: None,
+                },
+            );
+            let results = execute_with_reused_tests(&calls, 0..2, &instructions, |unique| {
+                assert_eq!(unique, &calls[..dispatched]);
+                Ok(vec![original.clone(); dispatched])
+            })
+            .unwrap();
+            assert_eq!(results.len(), calls.len());
+            assert_eq!(results[0], original);
+            if dispatched == 1 {
+                let data = &results[1].result.as_ref().unwrap().data;
+                assert_eq!(data["reusedCallId"], json!(original.call_id));
+                assert_eq!(data["executed"], false);
+                assert_eq!(data["exitCode"], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn workspace_identity_commands_and_output_windows_are_not_defaults() {
+    use serde_json::json;
+    let base = (
+        CapabilityId::WorkspaceRunTest,
+        json!({"taskId":"unit","rootId":"first"}),
+    );
+    for (key, value) in [
+        ("rootId", json!("second")),
+        ("taskId", json!("integration")),
+        ("background", json!(true)),
+        ("maxBytes", json!(4096)),
+        ("stdoutOffset", json!(0)),
+        ("stderrOffset", json!(0)),
+    ] {
+        let mut other = base.clone();
+        other.1[key] = value;
+        assert!(!same_test_with_defaults(&base, &other), "{key}");
+    }
+    let command = (
+        CapabilityId::WorkspaceRunCommand,
+        json!({"program":"node","args":["--test"]}),
+    );
+    for (key, value) in [
+        ("cwd", json!("sub-project")),
+        ("program", json!("bun")),
+        ("args", json!(["--test", "another.test.mjs"])),
+        ("networkDestinations", json!(["example.com"])),
+    ] {
+        let mut other = command.clone();
+        other.1[key] = value;
+        assert!(!same_test_with_defaults(&command, &other), "{key}");
+    }
+}
+
+#[test]
 fn preserves_explicit_repeats_and_test_boundaries() {
     use serde_json::json;
     let test = (CapabilityId::WorkspaceRunTest, json!({"taskId":"test"}));
@@ -1515,7 +1793,7 @@ fn preserves_explicit_repeats_and_test_boundaries() {
         (other, [0, 1], "Run the command."),
     ] {
         let calls = [call.clone(), call];
-        execute_with_reused_tests(&calls, slots.into_iter(), prompt, |unique| {
+        execute_with_reused_tests(&calls, slots.into_iter(), &[prompt], |unique| {
             assert_eq!(unique, calls);
             Ok(vec![])
         })
@@ -1531,7 +1809,7 @@ fn a_denied_test_is_not_resent_for_duplicate_approval() {
     );
     let denied = CapabilityResponse::failed("fixture", Uuid::new_v4(), "denied", "Approval denied");
     let calls = [call.clone(), call];
-    let results = execute_with_reused_tests(&calls, 0..2, "Run the test", |unique| {
+    let results = execute_with_reused_tests(&calls, 0..2, &["Run the test"], |unique| {
         assert_eq!(unique, &calls[..1]);
         Ok(vec![denied.clone()])
     })
@@ -1621,6 +1899,84 @@ mod terminal_evidence_tests {
     use super::*;
     use crate::efficiency::spill;
     use serde_json::json;
+
+    #[test]
+    fn explicitly_sized_pages_yield_to_saved_windows() {
+        use crate::efficiency::Config;
+
+        let default = Config::default();
+        assert_eq!(
+            model_spill_window(&default, "workspace.read_range", true),
+            Some(spill::FRESH_READ_MAX_BYTES)
+        );
+        assert_eq!(
+            model_spill_window(&default, "workspace.read_range", false),
+            Some(spill::FRESH_READ_DEFAULT_BYTES)
+        );
+        assert_eq!(model_spill_window(&default, "terminal.read", true), None);
+        let saved = Config {
+            fresh_read_inline_bytes: 4096,
+            ..default.clone()
+        };
+        assert_eq!(
+            model_spill_window(&saved, "workspace.read", true),
+            Some(4096)
+        );
+        let disabled = Config {
+            enabled: false,
+            ..default
+        };
+        assert_eq!(model_spill_window(&disabled, "workspace.read", true), None);
+    }
+
+    #[test]
+    fn owned_tool_reply_keeps_exact_bytes_and_the_configured_recovery_window() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("gyro"));
+        let _scope = spill::SessionScope::start(&paths, Uuid::new_v4());
+        let text = "Read this source 🦀\n".repeat(340);
+        let response = CapabilityResponse::completed(
+            "test",
+            crate::CapabilityResult {
+                call_id: Uuid::new_v4(),
+                capability_id: CapabilityId::WorkspaceRead,
+                summary: "Read source.rs".into(),
+                data: json!({"path":"source.rs", "content":text, "contentHash":"fixture"}),
+                resource: None,
+            },
+        );
+        for (window, spills) in [(8_192, false), (4_096, true)] {
+            let config = crate::efficiency::Config {
+                enabled: true,
+                fresh_read_inline_bytes: window,
+                ..Default::default()
+            };
+            let encoded = owned_model_response_text(response.clone(), Some(&config)).unwrap();
+            assert_eq!(
+                encoded,
+                encode_model_response(Cow::Borrowed(&response), Some(&config)).unwrap()
+            );
+            let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+            let data = &wire["result"]["data"];
+            assert_eq!(data["contentHash"], "fixture");
+            assert_eq!(data["path"], "source.rs");
+            if spills {
+                let preview = data["content"].as_str().unwrap();
+                let address = spill::address("workspace.read", "gyro_workspace_read", &text);
+                assert!(preview.contains(&address));
+                assert_eq!(
+                    spill::read_scoped_window(&address, 0, text.len())
+                        .unwrap()
+                        .unwrap()
+                        .text,
+                    text
+                );
+            } else {
+                assert_eq!(data["content"], text);
+            }
+        }
+        assert_eq!(response.result.unwrap().data["content"], text);
+    }
 
     #[test]
     fn nested_terminal_output_is_bounded_recoverable_and_idempotent() {

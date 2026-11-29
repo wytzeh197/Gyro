@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import {
   terminalOutputUpdate,
   mergeTerminalOutput,
@@ -117,3 +120,49 @@ console.log(
 );
 
 assert.deepEqual(terminalOutputUpdate("", "\ufeff", cursor(0, 0), cursor(0, 3)), { reset: false, data: "\ufeff" }, "terminal byte positions must preserve a leading BOM too");
+
+// Simulate native output arriving while a read is active, with React still
+// holding its previous render when the trailing read starts.
+const app = readFileSync(new URL("../apps/desktop/src/App.tsx", import.meta.url), "utf8");
+const start = app.indexOf("  const syncTerminalSnapshot = useCallback(");
+const end = app.indexOf("  const writeTerminalInputToPane = useCallback(", start);
+assert.ok(start > 0 && end > start);
+const pending = [];
+const paneUpdates = [];
+const context = {
+  useCallback: (fn) => fn,
+  isTauriRuntime: () => true,
+  terminalOutputRevisionRef: { current: { pane: 0 } },
+  terminalReadInFlightRef: { current: new Set() },
+  terminalReadQueuedRef: { current: new Set() },
+  terminalPanesRef: { current: [{ id: "pane", output: "A", outputCursor: cursor(0, 1) }] },
+  selectedTerminalPaneIdRef: { current: "pane" },
+  document: { visibilityState: "visible" },
+  terminalStatusFromSnapshot: (status) => status,
+  setTerminalOutput: () => {},
+  dispatchWorkbench: (action) => paneUpdates.push(action),
+  mergeTerminalOutput,
+  notify: () => assert.fail("read failed"),
+  invoke: (name, args) => {
+    assert.equal(name, "read_terminal_output");
+    return new Promise((resolve) => pending.push({ resolve, args }));
+  },
+};
+runInNewContext(ts.transpileModule(app.slice(start, end), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText + "\nglobalThis.refresh = refreshTerminalPane;", context);
+const burst = context.refresh("pane");
+for (let index = 0; index < 20; index++) void context.refresh("pane", true);
+assert.equal(pending.length, 1);
+assert.equal(pending[0].args.knownOutputCursor.end, 1);
+pending.shift().resolve({ paneId: "pane", status: "running", output: "B", outputRevision: 1, outputCursor: cursor(1, 2) });
+await new Promise(setImmediate);
+assert.equal(pending.length, 1);
+assert.equal(pending[0].args.knownOutputRevision, 1);
+assert.equal(pending[0].args.knownOutputCursor.end, 2);
+pending.shift().resolve({ paneId: "pane", status: "done", output: "😀", outputRevision: 2, outputCursor: cursor(2, 6), outputComplete: true });
+await burst;
+assert.deepEqual(paneUpdates.map((action) => action.output), ["AB", "AB😀"]);
+assert.equal(paneUpdates.at(-1).status, "done");
+assert.equal(pending.length, 0);
+console.log("Terminal output notifications coalesce slow reads and retain the final cursor and exit.");

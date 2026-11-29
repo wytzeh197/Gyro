@@ -209,7 +209,9 @@ fn read_git_log(root: &Path, arguments: &Value) -> anyhow::Result<Value> {
 fn validated_revision(value: &str) -> anyhow::Result<String> {
     let value = value.trim();
     if value.is_empty() {
-        anyhow::bail!("capability argument `revision` is required");
+        anyhow::bail!(
+            "capability argument `revision` is required. Nothing was read. Pass a commit, branch, or range."
+        );
     }
     if value.len() > MAX_REVISION_CHARS {
         anyhow::bail!("capability argument `revision` is too long");
@@ -558,7 +560,7 @@ pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                     "type": "string",
                     "description": "Revision or range to walk back from, such as HEAD, main, v0.1.0-alpha.48.7, or HEAD~5..HEAD. Defaults to HEAD. Must not start with a dash."
                 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LOG_ENTRIES },
+                "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LOG_ENTRIES, "description": "Commits on this page, default 20." },
                 "offset": { "type": "integer", "minimum": 0, "description": "Number of matching commits to skip. Defaults to 0. Continue with nextOffset from the previous result, keeping revision and path unchanged." },
                 "path": { "type": "string", "description": "Optional workspace-relative path to limit history to." },
                 "maxBytes": workspace_result_bytes_schema()

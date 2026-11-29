@@ -96,7 +96,7 @@ export function CouncilPreflight({
     </span>
   );
   const models = resolution.seats.map((seat, index) => (
-    <span key={seat.providerId}>
+    <span key={`${seat.providerId}-${seat.modelId ?? ""}-${index}`}>
       {index > 0 ? ", " : null}
       {named(seat.providerId, seat.modelLabel ?? seat.providerLabel ?? seat.providerId)}
     </span>

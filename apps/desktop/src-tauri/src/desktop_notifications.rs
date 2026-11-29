@@ -447,6 +447,35 @@ pub(crate) fn notify_chat_outcome(app: &tauri::AppHandle, outcome: &MenuBarOutco
     });
 }
 
+pub(crate) fn remote_access_notification_content(
+    kind: &str,
+    device_name: &str,
+) -> (&'static str, String) {
+    let name = short_chat_title(device_name);
+    let label = if name.is_empty() {
+        "A remote device".to_string()
+    } else {
+        format!("“{name}”")
+    };
+    match kind {
+        "pair" => (
+            "Remote pairing request",
+            format!("{label} wants to connect to this Mac. Open Gyro to approve or reject."),
+        ),
+        _ => (
+            "Remote control request",
+            format!("{label} asked for control of a session. Open Gyro to review."),
+        ),
+    }
+}
+
+pub(crate) fn notify_remote_access_request(app: &tauri::AppHandle, kind: &str, device_name: &str) {
+    let (title, body) = remote_access_notification_content(kind, device_name);
+    deliver(app, NoticeKind::Approval, title, body, move |app| {
+        let _ = app.emit_to("main", "gyro://remote-access-open-settings", ());
+    });
+}
+
 fn open_menu_bar_target(app: &tauri::AppHandle, kind: &str, id: String) {
     let target = crate::menu_bar::MenuBarTarget {
         kind: kind.into(),
@@ -589,5 +618,15 @@ mod tests {
         assert!(short.ends_with('…'));
         assert!(short.chars().count() <= CHAT_TITLE_LIMIT + 1);
         assert!(!short.contains("queue"));
+    }
+
+    #[test]
+    fn remote_access_notifications_sanitize_device_names() {
+        let (title, body) = remote_access_notification_content("pair", "Wytze's\nMacBook  Air");
+        assert_eq!(title, "Remote pairing request");
+        assert!(body.contains("“Wytze's MacBook Air”"));
+        let (title, body) = remote_access_notification_content("control", "   ");
+        assert_eq!(title, "Remote control request");
+        assert!(body.starts_with("A remote device"));
     }
 }

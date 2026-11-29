@@ -51,8 +51,9 @@ impl Admission {
     fn trusts(&self, peer: &str) -> bool {
         match self.trust.read().ok().and_then(|t| t.clone()) {
             Some(check) => check(peer),
-            // Without a policy (tests, tools) every authenticated identity is admitted.
-            None => true,
+            // Fail closed when no trust policy is installed so unpaired peers
+            // are always constrained to the short-lived guest pool.
+            None => false,
         }
     }
     fn track(&self, peer: &str, c: &Connection) {
@@ -85,18 +86,48 @@ pub struct Node {
 impl Node {
     /// An isolated loopback endpoint for deterministic integration checks.
     pub async fn bind_loopback(secret: [u8; 32], handler: Handler) -> Result<Arc<Self>> {
+        Self::bind_loopback_inner(secret, handler, None).await
+    }
+    /// An isolated loopback endpoint with its trust policy installed before accepting peers.
+    pub async fn bind_loopback_with_trust(
+        secret: [u8; 32],
+        handler: Handler,
+        trust: TrustCheck,
+    ) -> Result<Arc<Self>> {
+        Self::bind_loopback_inner(secret, handler, Some(trust)).await
+    }
+    async fn bind_loopback_inner(
+        secret: [u8; 32],
+        handler: Handler,
+        trust: Option<TrustCheck>,
+    ) -> Result<Arc<Self>> {
         let endpoint = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![ALPN.to_vec()])
             .bind_addr("127.0.0.1:0")?
             .bind()
             .await?;
-        Self::from_endpoint(endpoint, handler)
+        Self::from_endpoint(endpoint, handler, trust)
     }
     /// Direct UDP first (LAN via mDNS, internet via hole punching and port mapping); the
     /// public relays only carry traffic when no direct path exists, and stay end-to-end
     /// encrypted.
     pub async fn bind(secret: [u8; 32], handler: Handler) -> Result<Arc<Self>> {
+        Self::bind_inner(secret, handler, None).await
+    }
+    /// Bind with the host's trust policy installed before any incoming connection is accepted.
+    pub async fn bind_with_trust(
+        secret: [u8; 32],
+        handler: Handler,
+        trust: TrustCheck,
+    ) -> Result<Arc<Self>> {
+        Self::bind_inner(secret, handler, Some(trust)).await
+    }
+    async fn bind_inner(
+        secret: [u8; 32],
+        handler: Handler,
+        trust: Option<TrustCheck>,
+    ) -> Result<Arc<Self>> {
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(SecretKey::from_bytes(&secret))
             .alpns(vec![ALPN.to_vec()])
@@ -105,12 +136,16 @@ impl Node {
             )
             .bind()
             .await?;
-        Self::from_endpoint(endpoint, handler)
+        Self::from_endpoint(endpoint, handler, trust)
     }
-    fn from_endpoint(endpoint: Endpoint, handler: Handler) -> Result<Arc<Self>> {
+    fn from_endpoint(
+        endpoint: Endpoint,
+        handler: Handler,
+        trust: Option<TrustCheck>,
+    ) -> Result<Arc<Self>> {
         let (events, _) = broadcast::channel(256);
         let admission = Arc::new(Admission {
-            trust: std::sync::RwLock::new(None),
+            trust: std::sync::RwLock::new(trust),
             handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
             trusted: Arc::new(Semaphore::new(TRUSTED_CONNECTIONS)),
             guests: Arc::new(Semaphore::new(GUEST_CONNECTIONS)),
@@ -268,7 +303,17 @@ impl Node {
         tokio::time::timeout(REQUEST_TIMEOUT, async {
             let c = self.connection(peer).await?;
             match exchange(&c, &request).await {
-                Err(_) if c.close_reason().is_some() => {
+                Err(_)
+                    if c.close_reason().is_some()
+                        && !matches!(
+                            request.operation,
+                            Operation::Pair { .. }
+                                | Operation::Claim { .. }
+                                | Operation::Release { .. }
+                                | Operation::RequestControl { .. }
+                                | Operation::TransferControl { .. }
+                        ) =>
+                {
                     // The connection died under us (sleep, network change, host restart).
                     // Resending the same request id is safe: the host fences mutations by id
                     // and replays a finished result instead of running it twice.
@@ -861,8 +906,9 @@ mod tests {
                 ])))
                 .clear_ip_transports()
         };
-        let host = Node::from_endpoint(build().bind().await.unwrap(), handler.clone()).unwrap();
-        let client = Node::from_endpoint(build().bind().await.unwrap(), handler).unwrap();
+        let host =
+            Node::from_endpoint(build().bind().await.unwrap(), handler.clone(), None).unwrap();
+        let client = Node::from_endpoint(build().bind().await.unwrap(), handler, None).unwrap();
         client
             .remember(
                 &host.id(),

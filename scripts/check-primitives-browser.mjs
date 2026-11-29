@@ -134,6 +134,37 @@ try {
     evaluate(
       "document.querySelector(" + JSON.stringify(selector) + ").click()",
     );
+  // Run in the page so the real cascade, UI scale and subpixel layout participate.
+  function measureSwitches() {
+    return [...document.querySelectorAll(".gyro-switch")].filter(el => el.offsetWidth).map(el => {
+      const track = el.getBoundingClientRect();
+      const thumb = el.querySelector(".gyro-switch__thumb").getBoundingClientRect();
+      const checked = el.getAttribute("aria-checked") === "true";
+      return {
+        state: el.dataset.size + (checked ? "-on" : "-off"),
+        top: thumb.top - track.top,
+        bottom: track.bottom - thumb.bottom,
+        end: checked ? track.right - thumb.right : thumb.left - track.left,
+        diameter: thumb.width,
+        height: thumb.height,
+      };
+    });
+  }
+  async function checkSwitches(label, sizes) {
+    const measurements = await evaluate("(" + measureSwitches + ")()");
+    const tolerance = 1 / await evaluate("devicePixelRatio");
+    for (const size of sizes) {
+      for (const state of ["on", "off"]) {
+        assert.ok(measurements.some(m => m.state === size + "-" + state), label + ": missing " + size + "-" + state);
+      }
+    }
+    for (const m of measurements) {
+      const gaps = [m.top, m.bottom, m.end];
+      assert.ok(m.diameter > 0 && Math.abs(m.height - m.diameter) <= tolerance &&
+        Math.min(...gaps) > 0 && Math.max(...gaps) - Math.min(...gaps) <= tolerance,
+        label + ": " + JSON.stringify(m));
+    }
+  }
   for (const theme of ["light", "dark"]) {
     for (const width of [390, 1280]) {
       await call("Emulation.setDeviceMetricsOverride", {
@@ -142,8 +173,39 @@ try {
         deviceScaleFactor: 1,
         mobile: false,
       });
-      await call("Page.navigate", { url: fixture + "?theme=" + theme });
+      const settings = new URL("/settings-preview.html", origin);
+      settings.search = new URLSearchParams({ section: "general", theme });
+      await call("Page.navigate", { url: settings.href });
+      await waitFor('!!document.querySelector(".gyro-settings-switch")', "General switches");
+      await checkSwitches("General, " + theme + ", " + width, ["md"]);
+
+      await call("Page.navigate", { url: fixture + "?theme=" + theme + "&reduce-motion=1" });
       await waitFor('!!document.querySelector("#buttons")', "gallery");
+      for (const density of ["compact", "comfortable", "spacious"]) {
+        for (const size of ["small", "default", "large"]) {
+          await evaluate("Object.assign(document.documentElement.dataset, " +
+            JSON.stringify({ density, interfaceSize: size }) + "); true");
+          await checkSwitches([theme, width, density, size].join(", "), ["sm", "md"]);
+        }
+      }
+      await evaluate('document.documentElement.dataset.interfaceSize = "default"; document.documentElement.dataset.density = "comfortable"');
+      const offSwitch = '.gyro-switch[aria-label="Switch off"]';
+      await evaluate('document.querySelector(' + JSON.stringify(offSwitch) + ').focus()');
+      await key(" ", "Space", 32);
+      await waitFor('document.activeElement.getAttribute("aria-checked") === "true"', "Space toggles focused switch");
+      assert.equal(await evaluate('document.querySelector(".gyro-switch[data-disabled]").matches(":disabled")'), true);
+      assert.ok(await evaluate(`(() => {
+        const icon = document.querySelector(".gyro-select-trigger__icon");
+        const box = icon.getBoundingClientRect();
+        const glyph = icon.querySelector("svg").getBoundingClientRect();
+        const tolerance = 1 / devicePixelRatio;
+        return glyph.width > 0 && glyph.height > 0 &&
+          Math.abs(box.left + box.right - glyph.left - glyph.right) <= tolerance &&
+          Math.abs(box.top + box.bottom - glyph.top - glyph.bottom) <= tolerance;
+      })()`), "select chevron centered");
+      assert.notEqual(await evaluate('getComputedStyle(document.querySelector(".gyro-slider__thumb")).backgroundColor'),
+        "rgba(0, 0, 0, 0)", "slider thumb has a fill");
+      await evaluate('delete document.documentElement.dataset.reduceMotion');
       await evaluate("document.fonts.ready.then(() => true)");
       assert.equal(
         await evaluate("document.documentElement.dataset.theme"),

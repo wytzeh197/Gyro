@@ -570,7 +570,25 @@ export {
   readyCouncilProviders,
   resolveCouncilSeatRequests,
 } from "./council";
+export { ModelRolesSettings } from "./model-roles-settings";
+export { RoleTargetPicker } from "./role-target-picker";
 export type { CouncilSeatRequest, CouncilSeatResolution } from "./council";
+export {
+  DEFAULT_MAX_ADVISOR_CALLS_PER_TURN,
+  MAX_ADVISOR_CALLS_PER_TURN,
+  MAX_REVIEWER_ROLES,
+  MIN_ADVISOR_CALLS_PER_TURN,
+  configuredModelRoleCount,
+  configuredRoleSummary,
+  defaultModelRolesConfig,
+  formatModelRoleTarget,
+  formatReviewerTargets,
+  isRoleTargetProviderReady,
+  modelRoleTargetKey,
+  normalizeModelRoleTarget,
+  normalizedModelRolesConfig,
+  roleTargetSupportsFastMode,
+} from "./model-roles";
 export {
   DAILY_PACE_NOTICE_PERCENT,
   dailyPaceNotice,
@@ -657,6 +675,8 @@ export {
 } from "./workspace-mode";
 export {
   MAX_WORKSPACE_FOLDERS,
+  artifactsTabPath,
+  artifactsTabWorkspace,
   absoluteWorkspaceFilePath,
   mergeWorkspaceRootFiles,
   normalizedWorkspaceFolderPath,
@@ -730,6 +750,19 @@ export {
   updateSizeLabel,
   updateVersionTag,
 } from "./update-state";
+export { ArtifactsPage } from "./artifacts/artifacts-page";
+export type { ArtifactsPageProps } from "./artifacts/artifacts-page";
+export type {
+  ArtifactCanvasFormat,
+  ArtifactDetailResponse,
+  ArtifactListPage,
+  ArtifactListParams,
+  ArtifactRevision,
+  ArtifactsRuntime,
+  ArtifactUpdatedEvent,
+  StoredArtifact,
+  StoredArtifactSummary,
+} from "./artifacts/types";
 export {
   AppChrome,
   AutomationsSurface,

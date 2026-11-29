@@ -490,4 +490,24 @@ assert.ok(
   "the waiting line is shown only while a summary call is actually in flight",
 );
 
+const app = readRepoSource(new URL("../apps/desktop/src/App.tsx", import.meta.url), "utf8");
+const diffLoaderStart = app.indexOf("  const loadInlineChangeDiff = useCallback(");
+const diffLoaderEnd = app.indexOf("  const loadComparisonDiff = useCallback(", diffLoaderStart);
+assert.ok(diffLoaderStart > 0 && diffLoaderEnd > diffLoaderStart);
+const loadReviewDiff = new Function(
+  "useCallback", "isTauriRuntime", "activeSession", "workspacePath",
+  "workbench", "sourceControlForWorkspace", "invoke",
+  ts.transpileModule(app.slice(diffLoaderStart, diffLoaderEnd), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText + "\nreturn loadInlineChangeDiff;",
+);
+const reviewDiff = (output) => loadReviewDiff(
+  (fn) => fn, () => true, undefined, "/workspace", { ide: {} }, () => undefined,
+  () => Promise.resolve(output),
+)("src/a.ts");
+assert.equal(await reviewDiff({ status: "done", stdout: "", stderr: "" }), "");
+assert.equal(await reviewDiff({ status: "failed", stdout: "", stderr: "Git diagnostic" }), "");
+const observedDiff = "@@ -1 +1 @@\n-before\n+after\n";
+assert.equal(await reviewDiff({ status: "done", stdout: observedDiff, stderr: "warning" }), observedDiff);
+
 console.log("file review checks passed");

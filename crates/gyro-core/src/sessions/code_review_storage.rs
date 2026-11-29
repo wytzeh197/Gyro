@@ -16,7 +16,32 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<()> {
         revision integer not null, status text not null, created_at text not null,
         primary key(review_id,revision));")?;
     conn.execute_batch("create table if not exists feature_session_roles (session_id text primary key not null references sessions(id) on delete cascade,role text not null);")?;
-    conn.execute_batch("create table if not exists code_review_operations (operation_id text primary key not null,review_id text not null references code_reviews(id) on delete cascade);")?;
+    conn.execute_batch("create table if not exists code_review_operations (operation_id text not null,review_id text not null references code_reviews(id) on delete cascade, primary key(operation_id, review_id));")?;
+    // Migrate legacy single-column PK `(operation_id)` to composite PK `(operation_id, review_id)`
+    // so one turn or batch operation can track multiple parallel reviewers cleanly.
+    let review_id_pk: i64 = conn
+        .query_row(
+            "select coalesce(max(pk), 0) from pragma_table_info('code_review_operations') where name='review_id'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if review_id_pk == 0 {
+        conn.execute_batch(
+            "begin immediate;
+             create table code_review_operations_v2 (
+               operation_id text not null,
+               review_id text not null references code_reviews(id) on delete cascade,
+               primary key(operation_id, review_id)
+             );
+             insert or ignore into code_review_operations_v2(operation_id, review_id)
+               select operation_id, review_id from code_review_operations;
+             drop table code_review_operations;
+             alter table code_review_operations_v2 rename to code_review_operations;
+             commit;",
+        )?;
+    }
+    conn.execute_batch("create index if not exists idx_code_review_operations_op on code_review_operations(operation_id);")?;
     conn.execute_batch("create table if not exists code_review_captures(id text primary key not null,source_session_id text not null references sessions(id) on delete cascade,root_id text not null,manifest_hash text not null);")?;
     Ok(())
 }
@@ -112,7 +137,9 @@ impl SessionStore {
             "select o.operation_id, r.id, r.status,
                     exists(select 1 from code_review_transitions t where t.review_id=r.id and t.status='running'),
                     json_extract(r.run_json, '$.providerId'), json_extract(r.run_json, '$.modelId'),
-                    json_extract(r.run_json, '$.suppliedFiles')
+                    json_extract(r.run_json, '$.suppliedFiles'),
+                    json_extract(r.run_json, '$.batchId'),
+                    json_extract(r.run_json, '$.reasoningEffort')
              from code_review_operations o join code_reviews r on r.id=o.review_id
              where r.source_session_id=?1 and o.operation_id in (select value from json_each(?2))"
         )?;
@@ -124,25 +151,108 @@ impl SessionStore {
                     "status": row.get::<_, String>(2)?, "started": row.get::<_, bool>(3)?,
                     "providerId": row.get::<_, String>(4)?, "modelId": row.get::<_, String>(5)?,
                     "fileCount": row.get::<_, u64>(6)?,
+                    "batchId": row.get::<_, Option<String>>(7)?,
+                    "reasoningEffort": row.get::<_, Option<String>>(8)?,
                 }))
             },
         )?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn code_review_for_operation(&self, operation: Uuid) -> Result<Option<CodeReviewRun>> {
-        let id: Option<String> = self
-            .conn
-            .query_row(
-                "select review_id from code_review_operations where operation_id=?1",
-                [operation.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match id {
-            Some(id) => self.code_review(Uuid::parse_str(&id)?),
-            None => Ok(None),
+    pub fn code_reviews_for_operation(&self, operation: Uuid) -> Result<Vec<CodeReviewRun>> {
+        let mut statement = self.conn.prepare(
+            "select review_id from code_review_operations where operation_id=?1 order by rowid asc",
+        )?;
+        let ids: Vec<String> = statement
+            .query_map([operation.to_string()], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut runs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(run) = self.code_review(Uuid::parse_str(&id)?)? {
+                runs.push(run);
+            }
         }
+        Ok(runs)
+    }
+
+    pub fn code_review_for_operation(&self, operation: Uuid) -> Result<Option<CodeReviewRun>> {
+        Ok(self
+            .code_reviews_for_operation(operation)?
+            .into_iter()
+            .next())
+    }
+
+    pub fn create_code_review_batch_with_operation(
+        &self,
+        operation: Uuid,
+        snapshot: &ReviewSnapshot,
+        reviewers: &[crate::ModelRoleTarget],
+        previous: Option<Uuid>,
+        origin: crate::UsageOrigin,
+    ) -> Result<Vec<CodeReviewRun>> {
+        ensure!(
+            !reviewers.is_empty() && reviewers.len() <= crate::MAX_REVIEWER_ROLES,
+            "choose between 1 and {} reviewers",
+            crate::MAX_REVIEWER_ROLES
+        );
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let existing = self.code_reviews_for_operation(operation)?;
+        let runs = if !existing.is_empty() {
+            ensure!(
+                existing.len() == reviewers.len()
+                    && existing.iter().zip(reviewers.iter()).all(|(run, target)| {
+                        run.source_session_id == snapshot.source_session_id
+                            && run.snapshot_id == Some(snapshot.id)
+                            && run.provider_id == target.provider_id
+                            && Some(run.model_id.as_str()) == target.model_id.as_deref()
+                            && run.previous_review_id == previous
+                            && run.origin == origin
+                    }),
+                "review operation ID belongs to a different request"
+            );
+            existing
+        } else {
+            let active: u64 = transaction.query_row(
+                "select count(*) from code_reviews where status in ('queued','capturing','running')",
+                [],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                active + (reviewers.len() as u64) <= 100,
+                "review queue is full; wait or cancel a queued review"
+            );
+            let batch_id = (reviewers.len() > 1).then(Uuid::new_v4);
+            let mut created = Vec::with_capacity(reviewers.len());
+            for target in reviewers {
+                let model_id = target
+                    .model_id
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("reviewer model is required"))?;
+                let run = self.create_code_review_detailed(
+                    snapshot,
+                    &target.provider_id,
+                    model_id,
+                    previous,
+                    origin,
+                    None,
+                    batch_id,
+                    target.reasoning_effort.clone(),
+                    target.fast_mode,
+                )?;
+                transaction.execute(
+                    "insert into code_review_operations(operation_id,review_id) values (?1,?2)",
+                    params![operation.to_string(), run.id.to_string()],
+                )?;
+                created.push(run);
+            }
+            created
+        };
+        transaction.commit()?;
+        Ok(runs)
     }
 
     pub fn create_code_review_with_operation(
@@ -204,6 +314,7 @@ impl SessionStore {
             InternalRequestPurpose::CodeReview => "code-review",
             InternalRequestPurpose::BrowserTrace => "browser-trace",
             InternalRequestPurpose::WorkflowExtraction => "workflow-extraction",
+            InternalRequestPurpose::Advisor => "advisor",
             _ => anyhow::bail!("unsupported advisory session purpose"),
         };
         self.conn.execute("insert into feature_session_roles(session_id,role) values (?1,?2) on conflict(session_id) do nothing",params![session.to_string(),role])?;
@@ -230,6 +341,7 @@ impl SessionStore {
             "code-review" => Ok(InternalRequestPurpose::CodeReview),
             "browser-trace" => Ok(InternalRequestPurpose::BrowserTrace),
             "workflow-extraction" => Ok(InternalRequestPurpose::WorkflowExtraction),
+            "advisor" => Ok(InternalRequestPurpose::Advisor),
             _ => anyhow::bail!("unknown restricted session purpose"),
         })
         .transpose()
@@ -291,6 +403,31 @@ impl SessionStore {
         previous_review_id: Option<Uuid>,
         origin: crate::UsageOrigin,
         workflow_run_id: Option<Uuid>,
+    ) -> Result<CodeReviewRun> {
+        self.create_code_review_detailed(
+            snapshot,
+            provider_id,
+            model_id,
+            previous_review_id,
+            origin,
+            workflow_run_id,
+            None,
+            None,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn create_code_review_detailed(
+        &self,
+        snapshot: &ReviewSnapshot,
+        provider_id: &str,
+        model_id: &str,
+        previous_review_id: Option<Uuid>,
+        origin: crate::UsageOrigin,
+        workflow_run_id: Option<Uuid>,
+        batch_id: Option<Uuid>,
+        reasoning_effort: Option<String>,
+        fast_mode: Option<bool>,
     ) -> Result<CodeReviewRun> {
         ensure!(
             previous_review_id == snapshot.previous_review_id,
@@ -367,6 +504,9 @@ impl SessionStore {
             snapshot_id: Some(snapshot.id),
             provider_id: provider_id.into(),
             model_id: model_id.into(),
+            batch_id,
+            reasoning_effort,
+            fast_mode,
             status: ReviewStatus::Queued,
             summary: None,
             findings: Vec::new(),

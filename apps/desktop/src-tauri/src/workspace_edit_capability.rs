@@ -161,9 +161,14 @@ pub(super) fn execute(
         &bound.session_id,
         load_config_blocking().map_err(anyhow::Error::msg)?,
     );
-    let apply_immediately = bound.policy.mode == CapabilityRunMode::Normal
+    let touches_sensitive = crate::capabilities::access::capability_path_is_sensitive_in_workspace(
+        &bound.workspace,
+        &path,
+    )?;
+    let apply_immediately = !touches_sensitive
+        && bound.policy.mode == CapabilityRunMode::Normal
         && (capability_full_access_enabled(&config)
-            || approve_for_me_applies_file_changes(&config, &bound.provider_id, bound.policy.mode))
+            || approve_for_me_applies_file_changes(&config, bound.policy.mode))
         && delegated_agents::file_edit_ceiling(app, &bound.session_id);
 
     let store = open_store().map_err(anyhow::Error::msg)?;
@@ -369,6 +374,88 @@ fn string_replacement(
 
 const MAX_BATCHED_EDITS: usize = 50;
 
+/// A failed match writes nothing. Quote the line with the longest overlap,
+/// and only when that overlap is long and unique. A short shared fragment
+/// such as `const value` is not quoted.
+fn missed_match_note(text: &str, old: &str) -> String {
+    let needle = old
+        .lines()
+        .map(str::trim)
+        .find(|line| line.chars().count() >= 8);
+    let Some(needle) = needle else {
+        return "No close line.".into();
+    };
+    let min_score = distinctive_overlap(needle.chars().count());
+    let lines: Vec<&str> = text.lines().collect();
+    let mut best: Option<(usize, usize)> = None;
+    let mut tied = false;
+    for (index, line) in lines.iter().enumerate() {
+        let score = contained_window_score(line, needle);
+        if score < min_score {
+            continue;
+        }
+        match best {
+            Some((_, previous)) if score == previous => tied = true,
+            Some((_, previous)) if score < previous => {}
+            _ => {
+                best = Some((index, score));
+                tied = false;
+            }
+        }
+    }
+    if tied {
+        return "No close line.".into();
+    }
+    let Some((index, _)) = best else {
+        return "No close line.".into();
+    };
+    let start = index.saturating_sub(1);
+    let end = (index + 1).min(lines.len().saturating_sub(1));
+    let mut excerpt = String::from("Close lines:");
+    for (number, line) in lines.iter().enumerate().take(end + 1).skip(start) {
+        let rendered = format!("\n{}| {line}", number + 1);
+        if excerpt.len() + rendered.len() > 480 {
+            excerpt.push_str("\n…");
+            break;
+        }
+        excerpt.push_str(&rendered);
+    }
+    excerpt
+}
+
+/// Half the missing line, at least 16 characters and at most 32.
+fn distinctive_overlap(needle_len: usize) -> usize {
+    let half = needle_len / 2;
+    16.max(half.min(32))
+}
+
+/// Longest contiguous piece of `needle` that occurs in `line`.
+/// The overlap may begin anywhere in the missing line. A shared prefix is
+/// not preferred over a longer match that starts later.
+fn contained_window_score(line: &str, needle: &str) -> usize {
+    let line: Vec<char> = line.chars().take(2_000).collect();
+    let needle: Vec<char> = needle.chars().take(400).collect();
+    if line.len() < 8 || needle.len() < 8 {
+        return 0;
+    }
+    let mut previous = vec![0u16; needle.len() + 1];
+    let mut current = vec![0u16; needle.len() + 1];
+    let mut best = 0usize;
+    for &left in &line {
+        current.fill(0);
+        for (index, &right) in needle.iter().enumerate() {
+            if left != right {
+                continue;
+            }
+            let length = previous[index].saturating_add(1);
+            current[index + 1] = length;
+            best = best.max(length as usize);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    best
+}
+
 /// Apply one oldString/newString pair. Read both strings verbatim: leading
 /// indentation and a trailing newline are part of what the model matches.
 fn replace_exactly(
@@ -397,7 +484,8 @@ fn replace_exactly(
     let count = text.matches(old).count();
     if count == 0 {
         anyhow::bail!(
-            "{label}oldString was not found in {path}; re-read the file and match it exactly, including indentation. No edits in this call were applied"
+            "{label}oldString was not found in {path}; re-read the file and match it exactly, including indentation. No edits in this call were applied. {}",
+            missed_match_note(text, old)
         );
     }
     if count > 1 && !replace_all {
@@ -554,7 +642,7 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
             json!({
                 "path": { "type": "string", "description": "Exact path relative to the workspace root. Preserve paths supplied by the user. A missing file is created only when the task calls for a new file; a failed read alone does not justify creation." },
                 "content": { "type": "string", "description": "Complete new file content, replacing the whole file." },
-                "createIfMissing": { "type": "boolean", "default": false, "description": "Required true to propose creating a missing file. Set only when the user's task calls for a new file at this exact path, not to work around a failed read of an existing file." },
+                "createIfMissing": { "type": "boolean", "default": false, "description": "Pass true to create a missing file; omit it and nothing is created. Use it only when the task calls for a new file at this path." },
                 "expectedHash": { "type": "string", "description": "Required for an existing file: contentHash from a prior read, rejected if the file changed since. Omit for a new file." },
                 "documentVersion": { "type": "string", "description": DOCUMENT_VERSION }
             }),
@@ -565,7 +653,7 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                 "path": { "type": "string", "description": "Workspace-relative path of an existing file." },
                 "oldString": {
                     "type": "string",
-                    "description": "Exact text to replace, copied from the file including indentation. It must match exactly once unless replaceAll is true."
+                    "description": "Exact text to replace, copied from a read including indentation. A miss writes nothing and includes a close excerpt when one exists."
                 },
                 "newString": {
                     "type": "string",
@@ -581,9 +669,9 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "oldString": { "type": "string" },
-                            "newString": { "type": "string" },
-                            "replaceAll": { "type": "boolean" }
+                            "oldString": { "type": "string", "description": "Exact text to replace, including indentation." },
+                            "newString": { "type": "string", "description": "Replacement text. An empty string deletes the match." },
+                            "replaceAll": { "type": "boolean", "description": "Replace every occurrence of this oldString." }
                         },
                         "required": ["oldString", "newString"],
                         "additionalProperties": false
@@ -784,6 +872,104 @@ mod tests {
     }
 
     #[test]
+    fn a_missed_edit_quotes_the_close_line_and_writes_nothing() {
+        let (_temp, target) = workspace_with_file("    const value = compute();\n");
+        let root = target.parent().unwrap();
+        let error = string_replacement(
+            root,
+            &target,
+            "sample.ts",
+            &json!({
+                "oldString": "    const value = comput();",
+                "newString": "    const value = compute();"
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("No edits in this call were applied"),
+            "{error}"
+        );
+        assert!(error.contains("Close lines:"), "{error}");
+        assert!(error.contains("const value = compute();"), "{error}");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "    const value = compute();\n"
+        );
+    }
+
+    #[test]
+    fn a_short_shared_fragment_is_not_quoted_and_writes_nothing() {
+        let (_temp, target) = workspace_with_file("    const value = other();\n");
+        let error = string_replacement(
+            target.parent().unwrap(),
+            &target,
+            "sample.ts",
+            &json!({
+                "oldString": "    const value = comput();",
+                "newString": "    const value = compute();"
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("No edits in this call were applied"),
+            "{error}"
+        );
+        assert!(error.contains("No close line."), "{error}");
+        assert!(!error.contains("const value = other();"), "{error}");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "    const value = other();\n"
+        );
+    }
+
+    #[test]
+    fn a_tied_excerpt_is_not_quoted_and_writes_nothing() {
+        let original = "const value = compute_left();\nconst value = compute_right();\n";
+        let (_temp, target) = workspace_with_file(original);
+        let error = string_replacement(
+            target.parent().unwrap(),
+            &target,
+            "sample.ts",
+            &json!({
+                "oldString": "const value = compute_missing();",
+                "newString": "const value = compute_left();"
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("No close line."), "{error}");
+        assert!(!error.contains("Close lines:"), "{error}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    }
+
+    #[test]
+    fn a_shorter_shared_prefix_does_not_hide_the_closer_line() {
+        let original = "    const value = compute_other();\n\n    let value = compute_missing();\n";
+        let (_temp, target) = workspace_with_file(original);
+        let error = string_replacement(
+            target.parent().unwrap(),
+            &target,
+            "sample.ts",
+            &json!({
+                "oldString": "    const value = compute_missing();",
+                "newString": "    let value = compute_missing();"
+            }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("No edits in this call were applied"),
+            "{error}"
+        );
+        assert!(error.contains("Close lines:"), "{error}");
+        assert!(error.contains("let value = compute_missing();"), "{error}");
+        assert!(!error.contains("compute_other"), "{error}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    }
+
+    #[test]
     fn batched_edits_apply_in_order_or_not_at_all() {
         let (_temp, target) = workspace_with_file("one\ntwo\nthree\n");
         let root = target.parent().unwrap();
@@ -820,6 +1006,7 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("No edits in this call were applied"));
+        assert!(error.contains("No close line."), "{error}");
         assert_eq!(fs::read_to_string(&target).unwrap(), "one\ntwo\nthree\n");
 
         for bad in [

@@ -42,7 +42,7 @@ pub(crate) async fn project_memory_request(
     .map_err(|error| error.to_string())?
 }
 
-fn request(
+pub(crate) fn request(
     app: &tauri::AppHandle,
     session_id: &str,
     root_id: Option<&str>,

@@ -211,6 +211,12 @@ runInNewContext(usage, {
   document,
   navigator,
   require: (id) => {
+    if (id === "./mac-resources") return {
+      routineRefresh(fn, ms) {
+        const timer = window.setInterval(fn, ms);
+        return () => window.clearInterval(timer);
+      },
+    };
     if (id === "react")
       return {
         useCallback: (fn) => fn,

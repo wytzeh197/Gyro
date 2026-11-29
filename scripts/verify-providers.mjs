@@ -1,7 +1,14 @@
 // Readiness for every shipped provider; --live adds bounded real CLI prompts.
 // Uses a disposable Gyro store and workspaces, never the user's Gyro config.
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,12 +17,15 @@ import { providerCatalog } from "../packages/ui/src/provider-catalog.ts";
 
 const { values } = parseArgs({
   options: {
+    "artifact-roundtrip": { type: "boolean", default: false },
     live: { type: "boolean", default: false },
     output: { type: "string" },
     providers: { type: "string" },
     "ollama-model": { type: "string" },
   },
 });
+const verifyArtifacts = values["artifact-roundtrip"];
+const live = values.live || verifyArtifacts;
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const selected = values.providers?.split(",");
 if (
@@ -25,8 +35,14 @@ if (
 )
   throw new Error("Unknown provider in --providers");
 const catalog = providerCatalog.filter(
-  (provider) => !selected || selected.includes(provider.id),
+  (provider) =>
+    (!selected || selected.includes(provider.id)) &&
+    (!verifyArtifacts ||
+      !["antigravity-cli", "readiness-only"].includes(
+        provider.capabilities.executionKind,
+      )),
 );
+if (!catalog.length) throw new Error("No tool-capable providers selected");
 const binary = join(repo, "target/debug/gyro");
 const root = await mkdtemp(join(tmpdir(), "gyro-provider-verification-"));
 const env = { ...process.env, GYRO_TEST_DATA_DIR: root };
@@ -35,10 +51,13 @@ const profiles = {
   anthropic: "claude-code",
   kimi: "kimi-code",
   xai: "grok-build",
-  gemini: "gemini-cli",
   cursor: "cursor",
   opencode: "opencode",
   ollama: "ollama",
+  antigravity: "antigravity",
+  deepseek: "deepseek",
+  mistral: "mistral",
+  openrouter: "openrouter",
 };
 async function run(args, timeout = 150_000, cwd = root) {
   const started = Date.now();
@@ -89,12 +108,26 @@ for (const provider of catalog) {
 const configPath = join(root, "config.json");
 const config = JSON.parse(await readFile(configPath, "utf8"));
 for (const provider of config.modelProviders) {
-  const catalog = providerCatalog.find((item) => item.id === provider.id);
+  const entry = catalog.find((item) => item.id === provider.id);
+  if (!entry) continue;
   provider.defaultModelId =
     (provider.id === "ollama"
       ? values["ollama-model"]
-      : catalog.defaultModelId) || null;
-  provider.modelIds = catalog.models.map((item) => item.id);
+      : entry.defaultModelId) || null;
+  provider.modelIds = entry.models.map((item) => item.id);
+  const profile = profiles[provider.id];
+  if (profile && !config.commandProfiles.some((item) => item.id === profile)) {
+    config.commandProfiles.push({
+      id: profile,
+      displayName: entry.displayName,
+      command: provider.id === "antigravity" ? "agy" : "openai-compatible-api",
+      args: [],
+      workingDirectory: null,
+      providerId: provider.id,
+      defaultModel: provider.defaultModelId,
+      readiness: "waiting",
+    });
+  }
 }
 await writeFile(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
 const health = await run(["setup", "--json"]);
@@ -104,9 +137,10 @@ const report = {
   schema: "gyro.provider-verification.v1",
   checkedAt: new Date().toISOString(),
   temporaryRoot: root,
-  live: values.live,
+  live,
+  artifactRoundtrip: verifyArtifacts,
   scope:
-    "Shipped providers; readiness is distinct from generation. CLI live probes do not validate desktop rendering or every listed model.",
+    "Shipped providers checked through Gyro's CLI. A live probe checks one model and does not validate desktop rendering.",
   providers: [],
 };
 async function save() {
@@ -139,12 +173,11 @@ for (const provider of catalog) {
   report.providers.push(record);
   console.log(`${provider.id}: ${check.status} — ${record.summary}`);
   await save();
-  if (!values.live || check.status !== "ready") continue;
+  if (!live || check.status !== "ready") continue;
   const profile = profiles[provider.id];
   if (!profile) {
     record.live = {
-      status: "not-supported-by-cli",
-      reason: "Use the desktop OpenAI-compatible runner for generation.",
+      status: "missing-probe-profile",
     };
     await save();
     continue;
@@ -172,25 +205,99 @@ for (const provider of catalog) {
     provider.id === "ollama" ? "120" : "60",
   ];
   if (record.model) args.push("--model", record.model);
-  const result = await run(
-    [
-      ...args,
-      "Reply exactly GYRO_OK. Do not use tools, access files, or change anything.",
-    ],
-    provider.id === "ollama" ? 135_000 : 75_000,
-    workspace,
-  );
-  record.live = {
-    status:
-      result.code !== 0
-        ? "failed"
-        : result.result?.run?.response?.trim() === "GYRO_OK"
+  if (verifyArtifacts) {
+    const token = randomUUID();
+    const create = await run(
+      [
+        ...args,
+        `Call gyro_artifact_save now with these arguments: ${JSON.stringify({ id: "roundtrip", title: "Roundtrip", kind: "document", content: { text: token } })}. Confirm only after the tool returns a saved revision.`,
+      ],
+      150_000,
+      workspace,
+    );
+    const read =
+      create.code === 0
+        ? await run(
+            [
+              ...args,
+              'Call gyro_artifact_read with {"id":"roundtrip"}. Reply with only the returned document text.',
+            ],
+            150_000,
+            workspace,
+          )
+        : undefined;
+    async function completed(result, capabilityId) {
+      const sessionId = result?.result?.sessionId;
+      if (!sessionId || result.code !== 0) return false;
+      const log = await readFile(
+        join(root, "sessions", sessionId + ".jsonl"),
+        "utf8",
+      );
+      return log
+        .trim()
+        .split("\n")
+        .some((line) => {
+          const { payload } = JSON.parse(line);
+          return (
+            payload?.capabilityId === capabilityId &&
+            payload.status === "completed"
+          );
+        });
+    }
+    const saved = await completed(create, "artifact-save");
+    const retrieved = await completed(read, "artifact-read");
+    const distinctChats =
+      !!read && read.result?.sessionId !== create.result?.sessionId;
+    const key = createHash("sha256")
+      .update(await realpath(workspace))
+      .digest("hex");
+    const stored = await readFile(
+      join(root, "artifacts", key, "roundtrip", "0001.json"),
+      "utf8",
+    )
+      .then(JSON.parse)
+      .catch(() => undefined);
+    const attributed =
+      stored?.summary.sourceProvider === provider.id &&
+      stored?.summary.sourceModel === record.model;
+    const matched =
+      stored?.content.text === token &&
+      read?.result?.run?.response?.includes(token) === true;
+    record.live = {
+      status:
+        saved && retrieved && distinctChats && matched && attributed
           ? "passed"
-          : "incorrect-response",
-    ...result,
-  };
+          : "failed",
+      durationMs: create.durationMs + (read?.durationMs ?? 0),
+      attributed,
+      saved,
+      retrieved,
+      distinctChats,
+      matched,
+      createExit: create.code,
+      readExit: read?.code,
+    };
+  } else {
+    const result = await run(
+      [
+        ...args,
+        "Reply exactly GYRO_OK. Do not use tools, access files, or change anything.",
+      ],
+      provider.id === "ollama" ? 135_000 : 75_000,
+      workspace,
+    );
+    record.live = {
+      status:
+        result.code !== 0
+          ? "failed"
+          : result.result?.run?.response?.trim() === "GYRO_OK"
+            ? "passed"
+            : "incorrect-response",
+      ...result,
+    };
+  }
   console.log(
-    `${provider.id}: live ${record.live.status} (${result.durationMs}ms)`,
+    `${provider.id}: live ${record.live.status} (${record.live.durationMs}ms)`,
   );
   await save();
 }
@@ -202,7 +309,7 @@ if (
   report.providers.some(
     (provider) =>
       provider.readiness !== "ready" ||
-      (values.live && provider.live.status !== "passed"),
+      (live && provider.live.status !== "passed"),
   )
 )
   process.exitCode = 1;

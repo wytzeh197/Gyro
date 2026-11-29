@@ -38,7 +38,9 @@ export function createPreviewPorts() {
     pending: [],
     invitationActive: false,
     projects: [],
+    excludedProjects: [],
     controls: {},
+    sessionTitles: { "existing-chat": "Existing remote chat" },
   };
   const syncedProjects: unknown[] = [];
   const sessions = [makeSession("existing-chat", "Existing remote chat")];
@@ -69,7 +71,7 @@ export function createPreviewPorts() {
   const receipts = new Map<string, unknown>();
   let generation = 0;
   let online = true;
-  let watchId: unknown;
+  const watches = new Map<unknown, {session: string; host: string}>();
   let control: Snapshot["control"] = { owner: "local", generation: 1 };
   const running = new Set<string>();
   const frames = new Map<string, ProviderChatStreamEvent[]>();
@@ -78,8 +80,6 @@ export function createPreviewPorts() {
   const pendingFileReads: Array<() => void> = [];
   let failNextInvite = false;
   let inviteSeconds = 300;
-  let watchedSession: string | undefined;
-  let watchedHost = hostId;
   let approvals: Snapshot["approvals"] = [];
   let mutations: Snapshot["mutations"] = [];
   function emit(
@@ -87,15 +87,17 @@ export function createPreviewPorts() {
     topic: HostEvent["topic"],
     payload: HostEvent["payload"],
   ) {
-    if (sessionId !== watchedSession) return;
+    for (const [watchId, watch] of watches) {
+      if (watch.session !== sessionId) continue;
     for (const handler of listeners.get("gyro://remote-host-event") ?? [])
       handler({
         payload: {
-          hostId: watchedHost,
+          hostId: watch.host,
           watchId,
           event: { sessionId, topic, payload },
         },
       });
+    }
   }
   const port: NativePorts = {
     async invoke<T>(
@@ -120,10 +122,8 @@ export function createPreviewPorts() {
         return structuredClone(status) as T;
       if (command === "remote_host_watch") {
         if (args?.sessionId) {
-          watchId = args.watchId;
-          watchedSession = String(args.sessionId);
-          watchedHost = String(args.hostId);
-        } else if (args?.watchId === watchId) watchedSession = undefined;
+          watches.set(args.watchId, {session: String(args.sessionId), host: String(args.hostId)});
+        } else watches.delete(args?.watchId);
         return undefined as T;
       }
       if (command === "remote_access_action") {
@@ -177,9 +177,47 @@ export function createPreviewPorts() {
           };
         if (request.action === "syncProjects") {
           syncedProjects.push(request.projects);
+          const excluded = new Set(
+            (status.excludedProjects ?? []).map((p) => p.path),
+          );
           status.projects = (
             request.projects as Array<{ path: string; name: string }>
-          ).map((p, i) => ({ ...p, id: `local-${i}` }));
+          )
+            .filter((p) => !excluded.has(p.path))
+            .map((p, i) => ({ ...p, id: `local-${i}` }));
+        }
+        if (request.action === "unshare") {
+          const found = status.projects.find((p) => p.id === request.projectId);
+          if (found) {
+            status.projects = status.projects.filter(
+              (p) => p.id !== request.projectId,
+            );
+            status.excludedProjects = [
+              ...(status.excludedProjects ?? []).filter(
+                (p) => p.path !== found.path,
+              ),
+              { name: found.name, path: found.path },
+            ];
+          }
+        }
+        if (request.action === "share") {
+          const path = String(request.path);
+          const restored = (status.excludedProjects ?? []).find(
+            (p) => p.path === path,
+          );
+          status.excludedProjects = (status.excludedProjects ?? []).filter(
+            (p) => p.path !== path,
+          );
+          if (!status.projects.some((p) => p.path === path)) {
+            status.projects = [
+              ...status.projects,
+              {
+                id: `local-${status.projects.length}`,
+                name: restored?.name ?? path.split("/").pop() ?? path,
+                path,
+              },
+            ];
+          }
         }
         if (request.action === "cancelInvitation")
           status.invitationActive = false;
@@ -236,7 +274,7 @@ export function createPreviewPorts() {
             hostId,
             name: "Remote Mac · Fixture",
             experimental: true,
-            capabilities: ["liveCatchup", "chat", "files", "git", "terminal", "sessionModel", "attachments", "imagePreviews", "chatModes"],
+            capabilities: ["liveCatchup", "chat", "files", "git", "terminal", "sessionModel", "deleteSession", "attachments", "imagePreviews", "chatModes", ...(args.hostId === hostId ? ["workspaceCatalog", "projectWorkbench", "multiWatch"] : [])],
             selectedProviderId: "openai",
             fullAccess: true,
             requireCommandApproval: false,
@@ -257,6 +295,21 @@ export function createPreviewPorts() {
               },
             ],
           };
+          break;
+        case "focusedSession":
+          result = {projectId:"project", sessionId:"existing-chat"};
+          break;
+        case "workspaceCatalog":
+          result = {active: {projectId: "project", sessionId: "existing-chat"}, projects: [{
+            project: {id: "project", name: "remote-project", path: "/fixture/remote-project"},
+            sessions: sessions.map(session => ({...session, running: running.has(session.id)})),
+          }]};
+          break;
+        case "projectTool":
+          if (op.tool === "tasks" && op.action === "list") result = [{id:"check", label:"Project checks", command:"check", args:[]}];
+          else if (op.tool === "tasks" && op.action === "run") result = {status:"done", stdout:"Checked on host", stderr:""};
+          else if (op.action === "list") result = [];
+          else result = null;
           break;
         case "projects":
           result = [
@@ -282,6 +335,22 @@ export function createPreviewPorts() {
           histories.set(session.id, []);
           control = { owner: clientId, generation: ++generation };
           result = { session, control };
+          break;
+        }
+        case "renameSession": {
+          if (request.lease !== control?.generation) throw new Error("Stale rename");
+          const session = sessions.find((item) => item.id === op.sessionId);
+          if (!session) throw new Error("Session not found");
+          session.title = op.title;
+          result = { ...session };
+          break;
+        }
+        case "deleteSession": {
+          if (request.lease !== control?.generation) throw new Error("Stale delete");
+          const index = sessions.findIndex((item) => item.id === op.sessionId);
+          if (index >= 0) sessions.splice(index, 1);
+          histories.delete(op.sessionId);
+          result = { deleted: index >= 0 };
           break;
         }
         case "setModel": {
@@ -456,6 +525,12 @@ export function createPreviewPorts() {
                     ],
                   },
                 }
+              : op.action === "branches"
+                ? {
+                    available: true,
+                    current: "main",
+                    branches: ["main", "feature/remote-control"],
+                  }
               : {
                   stdout:
                     "diff --git a/src/main.ts b/src/main.ts\n+export const greeting = 'hello';\n",
@@ -464,7 +539,7 @@ export function createPreviewPorts() {
         case "terminal": {
           if (op.action === "input" && new TextEncoder().encode(op.input ?? "").length > 64 * 1024)
             throw new Error("Terminal input exceeds the host frame limit (fixture)");
-          if (op.action === "create") {
+          if (op.action === "create" || op.action === "createShared") {
             const terminal: TerminalSnapshot = {
               paneId: crypto.randomUUID(),
               title: "Remote terminal · Fixture",
@@ -538,6 +613,7 @@ export function createPreviewPorts() {
     port,
     syncedProjects,
     requests,
+    watchedSessions: () => [...watches.values()].map(watch => watch.session),
     pauseFileReads() { holdFileReads = true; },
     pendingFileReadCount() { return pendingFileReads.length; },
     resumeFileReads() {
@@ -648,6 +724,7 @@ export function createPreviewPorts() {
     addPending(name: string, id = "a1b2c3d4e5f60718293a4b5c6d7e8f90") {
       status.invitationActive = false;
       status.pending.push({ id, name, role: "client" });
+      for (const callback of listeners.get("gyro://remote-access-changed") ?? []) callback({payload: null});
     },
     /** Fixture-only: make the next invitation fail to be created. */
     failNextInvite() {

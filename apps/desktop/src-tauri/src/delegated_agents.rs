@@ -334,17 +334,20 @@ impl<'a> ApprovalWait<'a> {
         let Some(manager) = self.app.try_state::<AgentManager>() else {
             return false;
         };
-        let Ok(mut entries) = manager.entries.lock() else {
-            return false;
+        let snapshot = {
+            let Ok(mut entries) = manager.entries.lock() else {
+                return false;
+            };
+            let Some(entry) = entries.get_mut(&self.agent_id) else {
+                return false;
+            };
+            let Some(changed) = update_approval_wait(entry, &self.run_id, entering) else {
+                return false;
+            };
+            changed.then(|| entry.snapshot.clone())
         };
-        let Some(entry) = entries.get_mut(&self.agent_id) else {
-            return false;
-        };
-        let Some(changed) = update_approval_wait(entry, &self.run_id, entering) else {
-            return false;
-        };
-        if changed {
-            if let Err(error) = publish(self.app, &entry.snapshot, true) {
+        if let Some(snapshot) = snapshot {
+            if let Err(error) = publish(self.app, &snapshot, true) {
                 eprintln!("could not persist sub-agent approval state: {error}");
             }
         }
@@ -414,9 +417,29 @@ pub(super) fn validate_caller(
 fn task_text(value: &str) -> anyhow::Result<String> {
     let text = value.trim();
     if text.is_empty() || text.chars().count() > MAX_TASK_CHARS {
-        anyhow::bail!("agent tasks must contain 1–{MAX_TASK_CHARS} characters");
+        anyhow::bail!(
+            "agent tasks must contain 1–{MAX_TASK_CHARS} characters. Nothing was assigned. Pass a task inside that length."
+        );
     }
     Ok(gyro_core::security::redact_secrets(text))
+}
+
+fn validate_agent_name(name: &str) -> anyhow::Result<()> {
+    if name.is_empty() || name.chars().count() > 60 {
+        anyhow::bail!(
+            "agent name must contain 1–60 characters. Nothing was spawned. Pass a name of 1–60 characters."
+        );
+    }
+    Ok(())
+}
+
+fn validate_wait_count(count: usize) -> anyhow::Result<()> {
+    if count == 0 || count > 32 {
+        anyhow::bail!(
+            "wait requires 1–32 agent IDs. Nothing was waited. Pass between 1 and 32 ids."
+        );
+    }
+    Ok(())
 }
 
 fn persist_snapshot(
@@ -482,13 +505,23 @@ fn active_parent_request(
         !control.cancellation.is_cancelled(),
         "parent turn was stopped"
     );
-    let request = control
+    let mut request = control
         .request
         .lock()
         .map_err(|_| anyhow::anyhow!("run request unavailable"))?
         .clone()
         .ok_or_else(|| anyhow::anyhow!("parent has no active request"))?;
     anyhow::ensure!(request.turn_id == bound.turn_id, "parent turn changed");
+    if control.live_full_access.get().is_some() {
+        let config = crate::chat_permissions::for_active_turn(
+            app,
+            &bound.session_id,
+            crate::app::config::load_config_blocking().map_err(anyhow::Error::msg)?,
+        );
+        request.full_access = config.full_access;
+        request.require_command_approval = config.require_command_approval;
+        request.require_file_edit_approval = config.require_file_edit_approval;
+    }
     Ok((request, control))
 }
 
@@ -516,10 +549,16 @@ pub(super) fn spawn_with_runtime(
     let (parent_request, parent_control) = active_parent_request(app, bound)?;
     let task = task_text(task)?;
     let name = gyro_core::sanitize_capability_summary(name.trim());
-    if name.is_empty() || name.chars().count() > 60 {
-        anyhow::bail!("agent name must contain 1–60 characters");
-    }
+    validate_agent_name(&name)?;
     let mut request = parent_request.clone();
+    let config = GyroConfig::load(store.paths()).ok();
+    let worker_resolution = resolve_worker_target(config.as_ref(), &parent_request);
+    request.provider_id = worker_resolution.provider_id.clone();
+    request.provider_label = worker_resolution.provider_label.clone();
+    request.model_id = worker_resolution.model_id.clone();
+    request.model_label = worker_resolution.model_label.clone();
+    request.reasoning_effort = worker_resolution.reasoning_effort.clone();
+    request.fast_mode = worker_resolution.fast_mode;
     let read_only = inherit_parent_permissions(&mut request, &parent_request, &bound.policy);
     let child = store.create_subagent_session(
         &parent.workspace_path,
@@ -529,11 +568,11 @@ pub(super) fn spawn_with_runtime(
             workspace_mode: parent.workspace_mode,
             branch: parent.branch.clone(),
             worktree_name: parent.worktree_name.clone(),
-            provider_id: Some(parent_request.provider_id.clone()),
-            provider_label: parent_request.provider_label.clone(),
-            model_id: parent_request.model_id.clone(),
-            model_label: parent_request.model_label.clone(),
-            reasoning_effort: parent_request.reasoning_effort.clone(),
+            provider_id: Some(request.provider_id.clone()),
+            provider_label: request.provider_label.clone(),
+            model_id: request.model_id.clone(),
+            model_label: request.model_label.clone(),
+            reasoning_effort: request.reasoning_effort.clone(),
         },
         parent.id,
     )?;
@@ -556,10 +595,25 @@ pub(super) fn spawn_with_runtime(
             "fullAccess": request.full_access,
             "requireCommandApproval": request.require_command_approval,
             "requireFileEditApproval": request.require_file_edit_approval,
+            "fastMode": request.fast_mode,
         }),
     ) {
         let _ = store.delete_session(child.id);
         return Err(error);
+    }
+    if let Some((event_kind, summary)) = worker_resolution.audit_notice {
+        let _ = store.append_event(
+            child.id,
+            SessionEventKind::SystemEvent,
+            summary,
+            json!({
+                "kind": event_kind,
+                "providerId": request.provider_id,
+                "modelId": request.model_id,
+                "reasoningEffort": request.reasoning_effort,
+                "fastMode": request.fast_mode,
+            }),
+        );
     }
     let id = child.id.to_string();
     let control = match subagent_capability::ChildRunControl::claim(
@@ -599,15 +653,6 @@ pub(super) fn spawn_with_runtime(
         error: None,
         queued_followups: 0,
     };
-    let manager = app.state::<AgentManager>();
-    let mut entries = match manager.entries.lock() {
-        Ok(entries) => entries,
-        Err(_) => {
-            drop(control);
-            let _ = store.delete_session(child.id);
-            anyhow::bail!("agent state unavailable");
-        }
-    };
     let event = match persist_snapshot(&store, &snapshot) {
         Ok(event) => event,
         Err(error) => {
@@ -616,24 +661,115 @@ pub(super) fn spawn_with_runtime(
             return Err(error);
         }
     };
-    entries.insert(
-        id.clone(),
-        AgentEntry {
-            snapshot: snapshot.clone(),
-            request,
-            ceiling: bound.policy.clone(),
-            previous_tokens: None,
-            pending: VecDeque::new(),
-            approval_waits: 0,
-            continuations: 0,
-            delivered: false,
-        },
-    );
+    let manager = app.state::<AgentManager>();
+    {
+        let mut entries = match manager.entries.lock() {
+            Ok(entries) => entries,
+            Err(_) => {
+                drop(control);
+                let _ = store.delete_session(child.id);
+                anyhow::bail!("agent state unavailable");
+            }
+        };
+        entries.insert(
+            id.clone(),
+            AgentEntry {
+                snapshot: snapshot.clone(),
+                request,
+                ceiling: bound.policy.clone(),
+                previous_tokens: None,
+                pending: VecDeque::new(),
+                approval_waits: 0,
+                continuations: 0,
+                delivered: false,
+            },
+        );
+    }
     let _ = app.emit(PROVIDER_CAPABILITY_EVENT, event);
     let _ = app.emit(EVENT, &snapshot);
-    drop(entries);
     start_worker(app.clone(), id, control)?;
     Ok(snapshot)
+}
+
+/// Resolved provider/model/effort/speed for a delegated worker subagent.
+struct WorkerTargetResolution {
+    provider_id: String,
+    provider_label: Option<String>,
+    model_id: Option<String>,
+    model_label: Option<String>,
+    reasoning_effort: Option<String>,
+    fast_mode: Option<bool>,
+    audit_notice: Option<(&'static str, String)>,
+}
+
+fn resolve_worker_target(
+    config: Option<&GyroConfig>,
+    parent: &ProviderChatRequest,
+) -> WorkerTargetResolution {
+    let fallback = |notice: Option<(&'static str, String)>| WorkerTargetResolution {
+        provider_id: parent.provider_id.clone(),
+        provider_label: parent.provider_label.clone(),
+        model_id: parent.model_id.clone(),
+        model_label: parent.model_label.clone(),
+        reasoning_effort: parent.reasoning_effort.clone(),
+        fast_mode: parent.fast_mode,
+        audit_notice: notice,
+    };
+    let Some(config) = config else {
+        return fallback(None);
+    };
+    let Some(target) = config.model_roles.workers.as_ref() else {
+        return fallback(None);
+    };
+    let Some(provider) = config
+        .model_providers
+        .iter()
+        .find(|item| item.id == target.provider_id && item.enabled)
+    else {
+        return fallback(Some((
+            "subagent-role-fallback",
+            format!(
+                "Workers role provider '{}' is unavailable; using Orchestrator model.",
+                target.provider_id
+            ),
+        )));
+    };
+    if !gyro_core::provider_capability_support_with_kind(&provider.id, provider.kind.as_deref())
+        .available
+    {
+        return fallback(Some((
+            "subagent-role-fallback",
+            format!(
+                "Workers role provider '{}' does not support Gyro tool execution; using Orchestrator model.",
+                provider.display_name
+            ),
+        )));
+    }
+    let model_id = target
+        .model_id
+        .clone()
+        .or_else(|| provider.default_model_id.clone());
+    let model_label = model_id.clone();
+    WorkerTargetResolution {
+        provider_id: provider.id.clone(),
+        provider_label: Some(provider.display_name.clone()),
+        model_id,
+        model_label,
+        reasoning_effort: target.reasoning_effort.clone(),
+        fast_mode: target.fast_mode,
+        audit_notice: Some((
+            "subagent-role-routed",
+            format!(
+                "Routed worker to {}{}",
+                provider.display_name,
+                target
+                    .model_id
+                    .as_deref()
+                    .map(|model| format!(" ({model})"))
+                    .unwrap_or_default()
+            ),
+        )),
+    }
 }
 
 /// The parent's backend-bound permissions are the child's authority, including
@@ -884,6 +1020,11 @@ fn worker_loop(app: tauri::AppHandle, id: &str, mut control: subagent_capability
             run_provider_chat_blocking(app.clone(), request, UsageOrigin::SubAgent)
         }))
         .unwrap_or_else(|_| Err("the sub-agent worker exited unexpectedly".into()));
+        let fetched_tokens = Uuid::parse_str(id).ok().and_then(|child_id| {
+            open_store()
+                .ok()
+                .and_then(|store| store.session_usage_tokens(child_id).ok().flatten())
+        });
         let manager = app.state::<AgentManager>();
         let mut entries = match manager.entries.lock() {
             Ok(entries) => entries,
@@ -894,17 +1035,14 @@ fn worker_loop(app: tauri::AppHandle, id: &str, mut control: subagent_capability
             }
         };
         let Some(entry) = entries.get_mut(id) else {
+            drop(entries);
             release_private_browser(&app, id);
             return;
         };
         let stopped = control.is_cancelled() || entry.snapshot.status == "stopping";
         settle(entry, outcome, stopped);
-        if let Ok(store) = open_store() {
-            if let Ok(child_id) = Uuid::parse_str(id) {
-                if let Ok(Some(tokens)) = store.session_usage_tokens(child_id) {
-                    entry.snapshot.tokens = Some(tokens);
-                }
-            }
+        if let Some(tokens) = fetched_tokens {
+            entry.snapshot.tokens = Some(tokens);
         }
         if !stopped && can_continue(entry) {
             match control.renew(&entry.snapshot.parent_session_id) {
@@ -913,8 +1051,9 @@ fn worker_loop(app: tauri::AppHandle, id: &str, mut control: subagent_capability
                     if let Err(error) = publish(&app, &entry.snapshot, true) {
                         settle(entry, Err(error.to_string()), false);
                         let _ = publish(&app, &entry.snapshot, true);
-                        release_private_browser(&app, id);
                         drop(control);
+                        drop(entries);
+                        release_private_browser(&app, id);
                         return;
                     }
                     drop(entries);
@@ -959,14 +1098,39 @@ fn worker_loop(app: tauri::AppHandle, id: &str, mut control: subagent_capability
                 }
             }
         }
-        release_private_browser(&app, id);
         if let Err(error) = publish(&app, &entry.snapshot, true) {
             eprintln!("could not persist sub-agent settlement: {error}");
         }
         // Keep settlement, durable publication, and release serialized with
         // send. A completed entry is never visible with its old run booked.
         drop(control);
+        // Bound settled in-memory entries so long-lived desktop sessions do not
+        // accumulate unbounded sub-agent snapshots (settled state lives in SQLite).
+        const MAX_SETTLED_ENTRIES: usize = 128;
+        let is_settled =
+            |status: &str| matches!(status, "completed" | "cancelled" | "failed" | "interrupted");
+        let settled_count = entries
+            .values()
+            .filter(|item| is_settled(&item.snapshot.status) && item.delivered)
+            .count();
+        if settled_count > MAX_SETTLED_ENTRIES {
+            let mut evictable: Vec<(String, String)> = entries
+                .iter()
+                .filter(|(key, item)| {
+                    key.as_str() != id && is_settled(&item.snapshot.status) && item.delivered
+                })
+                .map(|(key, item)| (key.clone(), item.snapshot.updated_at.clone()))
+                .collect();
+            evictable.sort_by(|left, right| left.1.cmp(&right.1));
+            for (evict_id, _) in evictable
+                .into_iter()
+                .take(settled_count - MAX_SETTLED_ENTRIES)
+            {
+                entries.remove(&evict_id);
+            }
+        }
         drop(entries);
+        release_private_browser(&app, id);
         return;
     }
 }
@@ -1123,12 +1287,26 @@ pub(super) fn restrict_context(
 }
 
 pub(super) fn restrict_request(app: &tauri::AppHandle, request: &mut ProviderChatRequest) {
+    let live_parent = app
+        .state::<ProviderCancellationManager>()
+        .flags
+        .lock()
+        .ok()
+        .is_some_and(|runs| {
+            runs.get(&request.session_id)
+                .is_some_and(|run| run.parent_access.is_some())
+        });
     if let Ok(entries) = app.state::<AgentManager>().entries.lock() {
         if let Some(entry) = entries.get(&request.session_id) {
             request.full_access &= entry.request.full_access;
+            request.mode = entry.request.mode;
+            // The binder already applied current native project restrictions.
+            // A live child follows the same saved regular mode as the parent.
+            if live_parent && request.mode == ChatMode::Normal {
+                return;
+            }
             request.require_command_approval |= entry.request.require_command_approval;
             request.require_file_edit_approval |= entry.request.require_file_edit_approval;
-            request.mode = entry.request.mode;
         }
     }
 }
@@ -1166,6 +1344,9 @@ pub(super) fn can_delegate(session: &str) -> bool {
 }
 
 pub(super) fn full_access_ceiling(app: &tauri::AppHandle, session: &str) -> bool {
+    if let Some(full) = crate::chat_permissions::live_full_access(app, session) {
+        return full;
+    }
     app.state::<AgentManager>()
         .entries
         .lock()
@@ -1178,14 +1359,17 @@ pub(super) fn full_access_ceiling(app: &tauri::AppHandle, session: &str) -> bool
 }
 
 pub(super) fn file_edit_ceiling(app: &tauri::AppHandle, session: &str) -> bool {
+    if crate::chat_permissions::live_full_access(app, session).is_some() {
+        return true;
+    }
     app.state::<AgentManager>()
         .entries
         .lock()
         .ok()
         .is_some_and(|entries| {
-            entries.get(session).is_none_or(|entry| {
-                entry.request.full_access && !entry.request.require_file_edit_approval
-            })
+            entries
+                .get(session)
+                .is_none_or(|entry| !entry.request.require_file_edit_approval)
         })
 }
 
@@ -1404,6 +1588,7 @@ fn restore_entry(
         model_id: child.model_id,
         model_label: child.model_label,
         reasoning_effort: child.reasoning_effort,
+        fast_mode: authority["fastMode"].as_bool(),
         require_command_approval: authority["requireCommandApproval"]
             .as_bool()
             .unwrap_or(true),
@@ -1446,7 +1631,7 @@ fn stop(app: &tauri::AppHandle, parent: &str, id: &str) -> anyhow::Result<AgentS
     stop_for_turn(app, parent, id, None)
 }
 
-fn stop_for_turn(
+pub(crate) fn stop_for_turn(
     app: &tauri::AppHandle,
     parent: &str,
     id: &str,
@@ -1779,7 +1964,7 @@ fn recover_saved_agent(
     Ok(receipts)
 }
 
-fn list(app: &tauri::AppHandle, parent: &str) -> anyhow::Result<Vec<AgentSnapshot>> {
+pub(crate) fn list(app: &tauri::AppHandle, parent: &str) -> anyhow::Result<Vec<AgentSnapshot>> {
     let store = open_store().map_err(anyhow::Error::msg)?;
     let parent_id = Uuid::parse_str(parent)?;
     let manager = app.state::<AgentManager>();
@@ -1967,9 +2152,7 @@ pub(super) fn execute(
                         .ok_or_else(|| anyhow::anyhow!("invalid agent ID"))
                 })
                 .collect::<anyhow::Result<Vec<_>>>()?;
-            if ids.is_empty() || ids.len() > 32 {
-                anyhow::bail!("wait requires 1–32 agent IDs");
-            }
+            validate_wait_count(ids.len())?;
             wait(
                 app,
                 bound,
@@ -2009,20 +2192,23 @@ fn bounded_reports(snapshots: &[AgentSnapshot]) -> anyhow::Result<Vec<Value>> {
 pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     Some(match id {
         CapabilityId::AgentSpawn => (
-            json!({"name":{"type":"string","minLength":1,"maxLength":60},"task":{"type":"string","minLength":1,"maxLength":16000}}),
+            json!({"name":{"type":"string","minLength":1,"maxLength":60,"description":"Short name for the sub-agent, shown in this chat."},"task":{"type":"string","minLength":1,"maxLength":16000,"description":"Self-contained assignment, including the files it owns and what done means."}}),
             vec!["name", "task"],
         ),
         CapabilityId::AgentWait => (
-            json!({"agentIds":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"}},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000},
+            json!({"agentIds":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string"},"description":"agentId values returned by gyro_agent_spawn for the agents to read or wait on."},"timeoutMs":{"type":"integer","minimum":0,"maximum":60000,"description":"How long to wait, in milliseconds, default 30000, or 0 to read without waiting."},
                 "knownRevisions":{"type":"object","additionalProperties":{"type":"string"},"description":"Map agentId to its last returned revision to omit unchanged reports. Omit an ID to retrieve its summary again."},
                 "maxBytes":workspace_result_bytes_schema()}),
             vec!["agentIds"],
         ),
         CapabilityId::AgentSend => (
-            json!({"agentId":{"type":"string"},"message":{"type":"string","minLength":1,"maxLength":16000}}),
+            json!({"agentId":{"type":"string","description":"agentId of one sub-agent this chat spawned."},"message":{"type":"string","minLength":1,"maxLength":16000,"description":"Follow-up for that sub-agent, delivered after its current task if it is still running."}}),
             vec!["agentId", "message"],
         ),
-        CapabilityId::AgentStop => (json!({"agentId":{"type":"string"}}), vec!["agentId"]),
+        CapabilityId::AgentStop => (
+            json!({"agentId":{"type":"string","description":"agentId of one sub-agent this chat spawned. Siblings keep running."}}),
+            vec!["agentId"],
+        ),
         _ => return None,
     })
 }
@@ -2044,6 +2230,19 @@ mod tests {
         CapabilityClass, GyroPaths, ProjectCapabilityPolicy, WorkspaceContextSnapshot,
     };
     use std::path::Path;
+
+    #[test]
+    fn a_bad_agent_argument_assigns_nothing() {
+        let task = task_text("  ").unwrap_err().to_string();
+        assert!(task.contains("Nothing was assigned"), "{task}");
+        let name = validate_agent_name("").unwrap_err().to_string();
+        assert!(name.contains("Nothing was spawned"), "{name}");
+        let wait = validate_wait_count(0).unwrap_err().to_string();
+        assert!(wait.contains("Nothing was waited"), "{wait}");
+        assert!(validate_wait_count(33).is_err());
+        assert!(validate_wait_count(1).is_ok());
+        assert!(validate_agent_name("reader").is_ok());
+    }
 
     #[test]
     fn reasoning_effort_does_not_authorize_delegation() {
@@ -2285,7 +2484,8 @@ mod tests {
             status: "active".into(),
         });
         entry.request.plan = Some(json!({"items":[{"title":"unrelated parent step"}]}));
-        entry.request.workspace_context = Some(WorkspaceContextSnapshot::empty("parent-pane"));
+        entry.request.workspace_context =
+            Some(WorkspaceContextSnapshot::empty("parent-pane").into());
         let policy = entry.ceiling.clone();
         prepare_child_request(&mut entry.request, "Implement and verify parser", true);
         assert_eq!(entry.request.model_id.as_deref(), Some("selected-model"));
@@ -3050,6 +3250,7 @@ mod tests {
             .unwrap();
         let policy = ProjectCapabilityPolicy::defaults(temp.path().display().to_string());
         let mut bound = BoundProviderCapabilityContext {
+            model_id: None,
             session_id: child.id.to_string(),
             turn_id: None,
             provider_id: "openai".into(),
@@ -3059,6 +3260,7 @@ mod tests {
             workspace_identity_revision: 1,
             allow_delegation: true,
             policy: CapabilityPolicySnapshot::from_policy(&policy, CapabilityRunMode::Normal),
+            root_policies: Default::default(),
             workspace_context: WorkspaceContextSnapshot::empty(policy.workspace_key.clone()).into(),
             workspace_check: gyro_core::check_workspace(temp.path()),
         };
@@ -3118,6 +3320,63 @@ mod tests {
                 .capabilities
                 .contains(&id));
         }
+    }
+
+    #[test]
+    fn worker_role_routes_model_effort_fast_mode_and_falls_back_safely() {
+        let mut config = GyroConfig::default();
+        if let Some(deepseek) = config
+            .model_providers
+            .iter_mut()
+            .find(|p| p.id == "deepseek")
+        {
+            deepseek.enabled = true;
+        }
+        config.model_roles.workers = Some(gyro_core::ModelRoleTarget {
+            provider_id: "deepseek".into(),
+            model_id: Some("deepseek-flash".into()),
+            reasoning_effort: Some("low".into()),
+            fast_mode: Some(true),
+        });
+        let parent: ProviderChatRequest = serde_json::from_value(json!({
+            "sessionId": Uuid::new_v4().to_string(),
+            "message": "edit it",
+            "turnId": Uuid::new_v4().to_string(),
+            "providerId": "anthropic",
+            "providerLabel": "Anthropic",
+            "modelId": "sonnet",
+            "modelLabel": "Claude Sonnet",
+            "requireCommandApproval": true,
+            "requireFileEditApproval": true,
+            "fullAccess": false,
+            "suggestTitle": false,
+        }))
+        .unwrap();
+        let resolved = resolve_worker_target(Some(&config), &parent);
+        assert_eq!(resolved.provider_id, "deepseek");
+        assert_eq!(resolved.model_id.as_deref(), Some("deepseek-flash"));
+        assert_eq!(resolved.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(resolved.fast_mode, Some(true));
+        assert_eq!(
+            resolved.audit_notice.map(|(kind, _)| kind),
+            Some("subagent-role-routed")
+        );
+
+        // Disabled Worker provider falls back cleanly to Orchestrator parent.
+        if let Some(deepseek) = config
+            .model_providers
+            .iter_mut()
+            .find(|p| p.id == "deepseek")
+        {
+            deepseek.enabled = false;
+        }
+        let fallback = resolve_worker_target(Some(&config), &parent);
+        assert_eq!(fallback.provider_id, parent.provider_id);
+        assert_eq!(fallback.model_id, parent.model_id);
+        assert_eq!(
+            fallback.audit_notice.map(|(kind, _)| kind),
+            Some("subagent-role-fallback")
+        );
     }
 }
 

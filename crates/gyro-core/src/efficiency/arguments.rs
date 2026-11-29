@@ -35,15 +35,28 @@ pub(super) fn retire(
             ) {
                 continue;
             }
+            // Only the paired result can establish completion. Encoded
+            // arguments can contain entire files, so check their outcome
+            // before decoding. Structured arguments can be inspected in place.
+            let completion = OnceCell::new();
+            let completed_edit = || {
+                *completion.get_or_init(|| {
+                    let replies = replies.get_or_init(|| {
+                        after
+                            .iter()
+                            .take_while(|m| m["role"] != "assistant")
+                            .filter(|m| m["role"] == "tool")
+                            .collect::<Vec<_>>()
+                    });
+                    paired_tool_reply(replies, call, name, call_index, call_count)
+                        .and_then(completed_edit_capability)
+                })
+            };
             let arguments = &call["function"]["arguments"];
-            if arguments
-                .as_str()
-                .is_some_and(|text| text.len() < MIN_FIELD_BYTES)
-            {
-                continue;
-            }
             let parsed = match arguments {
-                Value::String(text) => {
+                Value::String(text)
+                    if text.len() >= MIN_FIELD_BYTES && completed_edit().is_some() =>
+                {
                     let Ok(parsed) = serde_json::from_str::<Value>(text) else {
                         continue;
                     };
@@ -80,41 +93,7 @@ pub(super) fn retire(
                     );
                 }
             }
-            if fields.is_empty() {
-                continue;
-            }
-            // Only the result paired with this call can establish completion.
-            // Stop at the next assistant exchange so a later call cannot qualify it.
-            // Read-only rounds and small edits never need to collect replies.
-            let replies = replies.get_or_init(|| {
-                after
-                    .iter()
-                    .take_while(|m| m["role"] != "assistant")
-                    .filter(|m| m["role"] == "tool")
-                    .collect::<Vec<_>>()
-            });
-            let reply = match call.get("id") {
-                Some(Value::String(id)) if !id.is_empty() => replies
-                    .iter()
-                    .copied()
-                    .find(|m| m["tool_call_id"].as_str() == Some(id)),
-                // Ollama has no call IDs. Its runner emits one result per call
-                // in order; require the complete batch and matching outer name.
-                None | Some(Value::Null) if replies.len() == call_count => replies
-                    .get(call_index)
-                    .copied()
-                    .filter(|m| m["tool_call_id"].is_null() && m["tool_name"] == name),
-                _ => None,
-            };
-            let completed = reply
-                .and_then(|m| m["content"].as_str())
-                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                .is_some_and(|result| {
-                    result["status"] == "completed"
-                        && result["error"].is_null()
-                        && result["result"]["capabilityId"] == capability
-                });
-            if !completed {
+            if fields.is_empty() || completed_edit() != Some(capability) {
                 continue;
             }
             let original = match arguments.as_str() {
@@ -151,6 +130,39 @@ pub(super) fn retire(
         }
     }
     saved
+}
+
+fn paired_tool_reply<'a>(
+    replies: &[&'a Value],
+    call: &Value,
+    name: &str,
+    call_index: usize,
+    call_count: usize,
+) -> Option<&'a Value> {
+    match call.get("id") {
+        Some(Value::String(id)) if !id.is_empty() => replies
+            .iter()
+            .copied()
+            .find(|reply| reply["tool_call_id"].as_str() == Some(id)),
+        // Ollama emits one result per call in order, without IDs.
+        None | Some(Value::Null) if replies.len() == call_count => replies
+            .get(call_index)
+            .copied()
+            .filter(|reply| reply["tool_call_id"].is_null() && reply["tool_name"] == name),
+        _ => None,
+    }
+}
+
+fn completed_edit_capability(reply: &Value) -> Option<&'static str> {
+    let result: Value = serde_json::from_str(reply["content"].as_str()?).ok()?;
+    if result["status"] != "completed" || !result["error"].is_null() {
+        return None;
+    }
+    match result["result"]["capabilityId"].as_str() {
+        Some("workspace-propose-edit") => Some("workspace-propose-edit"),
+        Some("workspace-edit") => Some("workspace-edit"),
+        _ => None,
+    }
 }
 
 fn is_large_string(value: &Value) -> bool {
@@ -453,6 +465,47 @@ mod tests {
         let before = messages.clone();
         assert_eq!(retire(&mut messages, 5, |_, _| panic!("unanswered")), 0);
         assert_eq!(messages, before);
+    }
+
+    #[test]
+    fn encoded_edits_use_their_own_receipts_even_when_replies_are_reordered() {
+        let first = json!({"path":"failed.rs","content":"first proposal\n".repeat(500)});
+        let second = json!({"path":"ready.rs","content":"second proposal\n".repeat(500)});
+        let first_text = first.to_string();
+        let second_text = second.to_string();
+        let mut messages = exchange("gyro_workspace_propose_edit", json!(first_text));
+        messages[2]["tool_calls"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"call-2",
+                "function":{"name":"gyro_workspace_propose_edit","arguments":second_text}
+            }));
+        messages[3]["content"] = json!(json!({"status":"failed"}).to_string());
+        let completed =
+            json!({"status":"completed","result":{"capabilityId":"workspace-propose-edit"}});
+        messages.insert(
+            3,
+            json!({
+                "role":"tool","tool_call_id":"call-2","content":completed.to_string()
+            }),
+        );
+        let before = messages.clone();
+        let writes = std::cell::Cell::new(0);
+        assert!(
+            retire(&mut messages, 5, |_, text| {
+                assert_eq!(text, second_text);
+                writes.set(writes.get() + 1);
+                true
+            }) > 0
+        );
+        assert_eq!(writes.get(), 1);
+        assert_eq!(messages[2]["tool_calls"][0], before[2]["tool_calls"][0]);
+        assert!(messages[2]["tool_calls"][1]["function"]["arguments"]
+            .as_str()
+            .unwrap()
+            .contains("spill://"));
+        assert_eq!(&messages[3..], &before[3..]);
     }
 
     #[test]

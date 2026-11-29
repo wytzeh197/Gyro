@@ -47,7 +47,7 @@ const helpArticleGroups: { label: string; articles: HelpArticle[] }[] = [
       {
         title: "What does Approve for Me allow?",
         answer:
-          "Lets routine work run without asking each time, while riskier actions still ask. Codex stays in the project sandbox: commands that leave it are blocked and edits outside it still ask. Claude uses its auto mode, and Grok and Kimi approve their routine calls; anything they escalate still asks. Cursor works in its sandbox and asks before leaving it. OpenCode edits and reads the project freely and asks for shell commands, web access, and paths outside the project. Gemini and Antigravity work inside their sandboxes, and Gyro approves Gemini's other requests for you. Ollama and the other API providers run workspace commands freely, but HTTPS commands, terminals, and file edits still ask or go to review.",
+          "Lets routine work run without asking each time, while riskier actions still ask. In-project file edits Gyro applies itself go through on every provider. Codex stays in the project sandbox: commands that leave it are blocked and edits outside it still ask. Claude, Grok, Kimi, and Antigravity run routine edits and safe commands in their auto modes; anything they escalate still asks. Cursor works in its sandbox and asks before leaving it. OpenCode edits and reads the project freely and asks for shell commands, web access, and paths outside the project. Gemini works inside its sandbox, and Gyro approves its other requests for you. Ollama and the other API providers run bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts; HTTPS commands, deletes, and Git commits still ask.",
       },
       {
         title: "What does Full Access allow?",

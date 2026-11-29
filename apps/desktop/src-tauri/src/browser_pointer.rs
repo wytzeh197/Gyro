@@ -124,17 +124,21 @@ pub(super) fn execute<R: Runtime>(
     if !moving_only
         && (target["targetToken"] != initial_target["targetToken"]
             || destination.as_ref().map(|target| &target["targetToken"])
-                != initial_destination.as_ref().map(|target| &target["targetToken"]))
+                != initial_destination
+                    .as_ref()
+                    .map(|target| &target["targetToken"]))
     {
         return Err("browser target changed while moving; take a new screenshot before clicking or dragging".into());
     }
     if action != "move" && !(background_only && action == "hover") {
-        let expectation = (!moving_only && background_only).then(|| json!({
-            "url": reference.url,
-            "viewport": reference.viewport,
-            "source": target["targetToken"],
-            "destination": destination.as_ref().map(|target| &target["targetToken"]),
-        }));
+        let expectation = (!moving_only && background_only).then(|| {
+            json!({
+                "url": reference.url,
+                "viewport": reference.viewport,
+                "source": target["targetToken"],
+                "destination": destination.as_ref().map(|target| &target["targetToken"]),
+            })
+        });
         session_browser::mouse_session_browser_for(
             app,
             lease.clone(),

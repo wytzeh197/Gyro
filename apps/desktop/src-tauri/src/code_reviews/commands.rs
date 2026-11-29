@@ -204,28 +204,124 @@ fn queue_snapshot(
     )
 }
 
-#[derive(Clone, serde::Deserialize)]
+fn queue_snapshot_batch(
+    store: &SessionStore,
+    snapshot: &ReviewSnapshot,
+    reviewers: &[gyro_core::ModelRoleTarget],
+    operation: Uuid,
+    previous: Option<Uuid>,
+    accept_captured: bool,
+) -> Result<Vec<CodeReviewRun>> {
+    ensure!(
+        !reviewers.is_empty() && reviewers.len() <= gyro_core::MAX_REVIEWER_ROLES,
+        "Choose between 1 and {} reviewers",
+        gyro_core::MAX_REVIEWER_ROLES
+    );
+    let config = GyroConfig::load(store.paths())?;
+    let mut resolved = Vec::with_capacity(reviewers.len());
+    let mut min_budget = 192 * 1024usize;
+    for target in reviewers {
+        let model = target
+            .model_id
+            .clone()
+            .or_else(|| {
+                config
+                    .model_providers
+                    .iter()
+                    .find(|provider| provider.id == target.provider_id)
+                    .and_then(|provider| provider.default_model_id.clone())
+            })
+            .ok_or_else(|| anyhow::anyhow!("Choose a reviewer model"))?;
+        super::execution::validate_reviewer(&config, &target.provider_id, &model)?;
+        let budget = crate::provider_context::provider_model_context_window(
+            &target.provider_id,
+            Some(&model),
+        )
+        .map(|tokens| (tokens.saturating_mul(3) / 2).min(192 * 1024) as usize)
+        .unwrap_or(48 * 1024);
+        min_budget = min_budget.min(budget);
+        resolved.push(gyro_core::ModelRoleTarget {
+            provider_id: target.provider_id.clone(),
+            model_id: Some(model),
+            reasoning_effort: target.reasoning_effort.clone(),
+            fast_mode: target.fast_mode,
+        });
+    }
+    pack_review_input(snapshot, min_budget)?;
+    let (current, _) = freshness(store, snapshot);
+    ensure!(
+        current != "source-unavailable",
+        "review source is unavailable"
+    );
+    ensure!(
+        current == "current"
+            || matches!(snapshot.scope, ReviewScope::Turn { .. })
+            || accept_captured,
+        "Source changed since capture; capture again or explicitly review the captured revision"
+    );
+    store.create_code_review_batch_with_operation(
+        operation,
+        snapshot,
+        &resolved,
+        previous,
+        UsageOrigin::CodeReview,
+    )
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnReviewer {
     pub provider_id: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
 }
 
-impl TurnReviewer {
+#[derive(Clone)]
+pub(crate) struct TurnReviewerBatch {
+    pub reviewers: Vec<TurnReviewer>,
+}
+
+impl TurnReviewerBatch {
+    pub(crate) fn from_inputs(
+        single: Option<TurnReviewer>,
+        many: Option<Vec<TurnReviewer>>,
+    ) -> Option<Self> {
+        let mut reviewers = many.unwrap_or_default();
+        if reviewers.is_empty() {
+            if let Some(one) = single {
+                reviewers.push(one);
+            }
+        }
+        reviewers.truncate(gyro_core::MAX_REVIEWER_ROLES);
+        (!reviewers.is_empty()).then_some(Self { reviewers })
+    }
+
     pub(crate) fn bind(&self, session: &str, turn: Uuid) -> Result<String> {
         let store = open_store().map_err(anyhow::Error::msg)?;
-        super::execution::validate_reviewer(
-            &GyroConfig::load(store.paths())?,
-            &self.provider_id,
-            &self.model_id,
-        )?;
+        let config = GyroConfig::load(store.paths())?;
+        for reviewer in &self.reviewers {
+            super::execution::validate_reviewer(
+                &config,
+                &reviewer.provider_id,
+                &reviewer.model_id,
+            )?;
+        }
         let (session, root, _) = root_scope(&store, session, None)?;
+        let first = &self.reviewers[0];
         store.append_event_with_turn_id(
             session.id,
             gyro_core::SessionEventKind::SystemEvent,
             "Second opinion selected",
-            json!({"kind":"turn-review-selection","rootId":root,
-            "providerId":self.provider_id,"modelId":self.model_id}),
+            json!({
+                "kind": "turn-review-selection",
+                "rootId": root,
+                "providerId": first.provider_id,
+                "modelId": first.model_id,
+                "reviewers": self.reviewers,
+            }),
             Some(turn),
         )?;
         Ok(root)
@@ -238,42 +334,65 @@ impl TurnReviewer {
             event.turn_id == Some(turn) && event.kind == gyro_core::SessionEventKind::SystemEvent
         }) {
             if event.payload["kind"] == "turn-second-opinion"
-                && event.payload["reviewId"].is_string()
+                && (event.payload["reviewId"].is_string()
+                    || event.payload["reviewIds"]
+                        .as_array()
+                        .is_some_and(|ids| !ids.is_empty()))
             {
                 return Ok(None);
             }
             if event.payload["kind"] == "turn-review-selection" {
-                let reviewer: Self = serde_json::from_value(event.payload.clone())?;
                 let root = event.payload["rootId"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("Missing second opinion root"))?;
-                return Ok(Some((reviewer, root.to_owned())));
+                let reviewers: Vec<TurnReviewer> = if event.payload["reviewers"].is_array() {
+                    serde_json::from_value(event.payload["reviewers"].clone())?
+                } else {
+                    vec![serde_json::from_value(event.payload.clone())?]
+                };
+                if reviewers.is_empty() {
+                    return Ok(None);
+                }
+                return Ok(Some((Self { reviewers }, root.to_owned())));
             }
         }
         Ok(None)
     }
 
-    fn queue(
+    fn queue_all(
         &self,
         store: &SessionStore,
         session: Uuid,
         turn: Uuid,
         root: &str,
-    ) -> Result<CodeReviewRun> {
-        if let Some(run) = store.code_review_for_operation(turn)? {
+    ) -> Result<Vec<CodeReviewRun>> {
+        let existing = store.code_reviews_for_operation(turn)?;
+        if !existing.is_empty() {
             ensure!(
-                run.source_session_id == session
-                    && run.root_id == root
-                    && run.provider_id == self.provider_id
-                    && run.model_id == self.model_id,
+                existing.len() == self.reviewers.len()
+                    && existing
+                        .iter()
+                        .zip(self.reviewers.iter())
+                        .all(|(run, rev)| {
+                            run.source_session_id == session
+                                && run.root_id == root
+                                && run.provider_id == rev.provider_id
+                                && run.model_id == rev.model_id
+                        }),
                 "The turn already has a different second opinion"
             );
-            return Ok(run);
+            return Ok(existing);
         }
-        let window = crate::provider_context::provider_model_context_window(
-            &self.provider_id,
-            Some(&self.model_id),
-        );
+        let window = self
+            .reviewers
+            .iter()
+            .filter_map(|rev| {
+                crate::provider_context::provider_model_context_window(
+                    &rev.provider_id,
+                    Some(&rev.model_id),
+                )
+            })
+            .min();
         let snapshot = super::capture::capture(
             store,
             &session.to_string(),
@@ -288,15 +407,17 @@ impl TurnReviewer {
             !snapshot.files.is_empty(),
             "No recorded file changes could be reviewed for this task"
         );
-        queue_snapshot(
-            store,
-            &snapshot,
-            &self.provider_id,
-            &self.model_id,
-            turn,
-            None,
-            false,
-        )
+        let targets: Vec<gyro_core::ModelRoleTarget> = self
+            .reviewers
+            .iter()
+            .map(|rev| gyro_core::ModelRoleTarget {
+                provider_id: rev.provider_id.clone(),
+                model_id: Some(rev.model_id.clone()),
+                reasoning_effort: rev.reasoning_effort.clone(),
+                fast_mode: rev.fast_mode,
+            })
+            .collect();
+        queue_snapshot_batch(store, &snapshot, &targets, turn, None, false)
     }
 
     pub(crate) fn after_turn(
@@ -307,21 +428,72 @@ impl TurnReviewer {
         root: &str,
     ) -> Result<gyro_core::SessionEvent> {
         let store = open_store().map_err(anyhow::Error::msg)?;
-        let (message, review_id) = match self.queue(&store, session, turn, root) {
-            Ok(run) => {
-                super::execution::notify(app, &run);
-                if run.status == ReviewStatus::Queued {
-                    super::execution::start(app.clone(), run.id);
+        let first = &self.reviewers[0];
+        let labels = self
+            .reviewers
+            .iter()
+            .map(|rev| rev.model_id.as_str())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let (message, review_id, review_ids, batch_id) =
+            match self.queue_all(&store, session, turn, root) {
+                Ok(runs) => {
+                    for run in &runs {
+                        super::execution::notify(app, run);
+                        if run.status == ReviewStatus::Queued {
+                            super::execution::start(app.clone(), run.id);
+                        }
+                    }
+                    let ids: Vec<Uuid> = runs.iter().map(|run| run.id).collect();
+                    let batch = runs.first().and_then(|run| run.batch_id);
+                    (
+                        format!("Second opinion requested from {labels}"),
+                        ids.first().copied(),
+                        ids,
+                        batch,
+                    )
                 }
-                (
-                    format!("Second opinion requested from {}", self.model_id),
-                    Some(run.id),
-                )
-            }
-            Err(error) => (format!("Second opinion could not start: {error}"), None),
-        };
-        store.append_event_with_turn_id(session, gyro_core::SessionEventKind::SystemEvent, message,
-            json!({"kind":"turn-second-opinion","reviewId":review_id,"providerId":self.provider_id,"modelId":self.model_id}), Some(turn))
+                Err(error) => (
+                    format!("Second opinion could not start: {error}"),
+                    None,
+                    Vec::new(),
+                    None,
+                ),
+            };
+        store.append_event_with_turn_id(
+            session,
+            gyro_core::SessionEventKind::SystemEvent,
+            message,
+            json!({
+                "kind": "turn-second-opinion",
+                "reviewId": review_id,
+                "reviewIds": review_ids,
+                "batchId": batch_id,
+                "providerId": first.provider_id,
+                "modelId": first.model_id,
+                "reviewers": self.reviewers,
+            }),
+            Some(turn),
+        )
+    }
+}
+
+impl TurnReviewer {
+    #[cfg(test)]
+    fn queue(
+        &self,
+        store: &SessionStore,
+        session: Uuid,
+        turn: Uuid,
+        root: &str,
+    ) -> Result<CodeReviewRun> {
+        TurnReviewerBatch {
+            reviewers: vec![self.clone()],
+        }
+        .queue_all(store, session, turn, root)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("review batch returned no runs"))
     }
 }
 
@@ -346,7 +518,7 @@ pub(crate) async fn code_review_request(
     .await
     .map_err(|error| error.to_string())?
 }
-fn request(
+pub(crate) fn request(
     app: &tauri::AppHandle,
     session_id: &str,
     root_id: Option<&str>,
@@ -395,8 +567,8 @@ fn request(
             Ok(
                 json!({"rootId":root_id,"roots":session.workspace_identity.roots.iter().map(|root|json!({"id":root.id,"path":root.path})).collect::<Vec<_>>(),"reviewers":config.model_providers.iter().map(|provider|{
                 let kind=provider_adapter_with_kind(&provider.id,provider.kind.as_deref()).kind;
-                let supported=gyro_core::provider_runtime::advisory::supports_code_review(kind);
-                json!({"id":provider.id,"label":provider.display_name,"available":supported&&provider.enabled,"reason":if !supported{Some("No-tool review unavailable for this adapter")}else if !provider.enabled{Some("Enable in Providers")}else{None},"transport":match kind {ProviderAdapterKind::Ollama=>"local",ProviderAdapterKind::AnthropicClaude=>"cli",_=>"API"},"modelIds":provider.model_ids,"defaultModelId":provider.default_model_id})
+                let supported=gyro_core::provider_runtime::advisory::supports_code_review_provider(&provider.id,kind);
+                json!({"id":provider.id,"label":provider.display_name,"available":supported&&provider.enabled,"reason":if !supported{Some("No-tool review unavailable for this adapter")}else if !provider.enabled{Some("Enable in Providers")}else{None},"transport":match kind {ProviderAdapterKind::Ollama=>"local",ProviderAdapterKind::AnthropicClaude|ProviderAdapterKind::OpenAiCodex|ProviderAdapterKind::KimiAcp|ProviderAdapterKind::AntigravityCli=>"cli",_=>"API"},"modelIds":provider.model_ids,"defaultModelId":provider.default_model_id})
             }).collect::<Vec<_>>()}),
             )
         }
@@ -449,6 +621,36 @@ fn request(
                 "snapshot belongs to another source"
             );
             Ok(json!({"input":pack_review_input(&snapshot,192*1024)?}))
+        }
+        "start-batch" => {
+            let snapshot_id: Uuid = serde_json::from_value(payload["snapshotId"].clone())?;
+            let snapshot = read_snapshot(store.paths(), snapshot_id)?;
+            ensure!(
+                snapshot.source_session_id == source,
+                "snapshot belongs to another source"
+            );
+            let reviewers: Vec<gyro_core::ModelRoleTarget> =
+                serde_json::from_value(payload["reviewers"].clone())?;
+            let operation = serde_json::from_value(payload["operationId"].clone())?;
+            let previous = payload
+                .get("previousReviewId")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?;
+            let runs = queue_snapshot_batch(
+                &store,
+                &snapshot,
+                &reviewers,
+                operation,
+                previous,
+                payload["reviewCapturedRevision"].as_bool() == Some(true),
+            )?;
+            for run in &runs {
+                super::execution::notify(app, run);
+                super::execution::start(app.clone(), run.id);
+            }
+            let batch_id = runs.first().and_then(|run| run.batch_id);
+            Ok(json!({ "batchId": batch_id, "runs": runs }))
         }
         "start" => {
             let snapshot_id: Uuid = serde_json::from_value(payload["snapshotId"].clone())?;
@@ -700,6 +902,8 @@ mod turn_review_tests {
         let reviewer = TurnReviewer {
             provider_id: "anthropic".into(),
             model_id: "claude-opus-5-5".into(),
+            reasoning_effort: None,
+            fast_mode: None,
         };
         store.append_event_with_turn_id(
             session.id,
@@ -727,6 +931,62 @@ mod turn_review_tests {
         assert_eq!(snapshot.request, "Fix duplicate saves");
         assert_eq!(snapshot.files.len(), 1);
         assert_eq!(snapshot.files[0].path, "save.ts");
+        // Verify multi-reviewer batch queues sibling runs against one shared snapshot.
+        let mut batch_config = GyroConfig::load(store.paths())?;
+        if let Some(openai) = batch_config
+            .model_providers
+            .iter_mut()
+            .find(|p| p.id == "openai")
+        {
+            openai.enabled = true;
+        }
+        batch_config.save(store.paths())?;
+        let batch_turn = Uuid::new_v4();
+        store.append_event_with_turn_id(
+            session.id,
+            SessionEventKind::UserMessage,
+            "Batch review change",
+            json!({}),
+            Some(batch_turn),
+        )?;
+        let proposal2 = store.create_mutation_proposal(
+            session.id,
+            Some(batch_turn),
+            "batch.ts",
+            "export const batch = 2;\n",
+            None,
+            false,
+        )?;
+        gyro_core::decide_mutation_proposal(&store, proposal2.id, MutationDecision::Approve)?;
+        let batch = TurnReviewerBatch {
+            reviewers: vec![
+                TurnReviewer {
+                    provider_id: "anthropic".into(),
+                    model_id: "claude-opus-5-5".into(),
+                    reasoning_effort: Some("high".into()),
+                    fast_mode: None,
+                },
+                TurnReviewer {
+                    provider_id: "openai".into(),
+                    model_id: "gpt-6.1-sol".into(),
+                    reasoning_effort: Some("xhigh".into()),
+                    fast_mode: Some(true),
+                },
+            ],
+        };
+        let runs = batch.queue_all(&store, session.id, batch_turn, root)?;
+        assert_eq!(runs.len(), 2);
+        assert!(runs[0].batch_id.is_some());
+        assert_eq!(runs[0].batch_id, runs[1].batch_id);
+        assert_eq!(runs[0].snapshot_id, runs[1].snapshot_id);
+        assert_eq!(runs[0].reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(runs[1].reasoning_effort.as_deref(), Some("xhigh"));
+        assert_eq!(runs[1].fast_mode, Some(true));
+        // Idempotent retry returns the same two runs.
+        let retry_runs = batch.queue_all(&store, session.id, batch_turn, root)?;
+        assert_eq!(retry_runs.len(), 2);
+        assert_eq!(retry_runs[0].id, runs[0].id);
+        assert_eq!(retry_runs[1].id, runs[1].id);
         assert_eq!(run.model_id, "claude-opus-5-5");
         assert!(store
             .turn_review_progress(Uuid::new_v4(), &[turn])?
@@ -738,8 +998,9 @@ mod turn_review_tests {
             || -> Result<Value> { Ok(store.turn_review_progress(session.id, &[turn])?.remove(0)) };
         assert_eq!(
             progress()?,
-            json!({"turnId":turn, "reviewId":run.id, "status":"queued",
-            "started":false, "providerId":"anthropic", "modelId":"claude-opus-5-5", "fileCount":1})
+            json!({"turnId":turn, "reviewId":run.id, "batchId": null, "status":"queued",
+            "started":false, "providerId":"anthropic", "modelId":"claude-opus-5-5",
+            "reasoningEffort": null, "fileCount":1})
         );
         let capturing = store.transition_code_review(
             run.id,

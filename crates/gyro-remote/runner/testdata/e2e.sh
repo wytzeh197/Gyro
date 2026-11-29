@@ -29,4 +29,4 @@ GYRO_RUNNER_E2E_PORT="$port" \
 GYRO_RUNNER_E2E_USER=dev \
 GYRO_RUNNER_E2E_IDENTITY="$work/id" \
 GYRO_RUNNER_E2E_KNOWN_HOSTS="$work/known_hosts" \
-  cargo test --manifest-path "$here/../../Cargo.toml" --lib server_runs::e2e_tests -- --nocapture
+  cargo test --manifest-path "$here/../../Cargo.toml" --lib server_runs::e2e_tests -- --ignored --nocapture

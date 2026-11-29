@@ -198,6 +198,22 @@ pub(crate) fn bind_provider_capability_context(
         .get_project_capability_policy(&workspace_key)
         .map_err(to_string)?;
     let mode = capability_run_mode_for_chat(request.mode);
+    let primary_snapshot = CapabilityPolicySnapshot::from_policy(&policy, mode);
+    let mut root_policies = std::collections::HashMap::new();
+    root_policies.insert(workspace_key.clone(), primary_snapshot.clone());
+    for root in &session.workspace_identity.roots {
+        if let Ok(canonical) = root.path.canonicalize() {
+            let root_key = canonical.display().to_string();
+            if !root_policies.contains_key(&root_key) {
+                if let Ok(root_policy) = store.get_project_capability_policy(&root_key) {
+                    root_policies.insert(
+                        root_key,
+                        CapabilityPolicySnapshot::from_policy(&root_policy, mode),
+                    );
+                }
+            }
+        }
+    }
     let persisted_context: Option<WorkspaceContextSnapshot> = if load_persisted_context {
         store
             .latest_workspace_context_event(
@@ -227,6 +243,10 @@ pub(crate) fn bind_provider_capability_context(
             .unwrap_or_else(|| WorkspaceContextSnapshot::empty(workspace_key.clone()).into())
     };
     let mut context = BoundProviderCapabilityContext {
+        model_id: request
+            .model_id
+            .clone()
+            .or_else(|| request.model_label.clone()),
         session_id: request.session_id.clone(),
         turn_id: Some(run_id.to_string()),
         provider_id: request.provider_id.clone(),
@@ -240,7 +260,8 @@ pub(crate) fn bind_provider_capability_context(
         workspace_identity_revision: session.workspace_identity.revision,
         allow_delegation: delegated_agents::request_allows_delegation(request)
             && delegated_agents::can_delegate(&request.session_id),
-        policy: CapabilityPolicySnapshot::from_policy(&policy, mode),
+        policy: primary_snapshot,
+        root_policies,
         workspace_context,
         workspace_check,
     };

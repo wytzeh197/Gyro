@@ -28,14 +28,14 @@
   --gyro-letter-spacing-start: -0.04em;
   /* Ink is the site's main action colour. It is separate from
      --gyro-primary-bg, which follows the user's accent at runtime. */
-  --gyro-ink-bg: #fafafa;
-  --gyro-ink-hover: #e4e4e7;
-  --gyro-ink-text: #111113;
+  --gyro-ink-bg: #f7f7f8;
+  --gyro-ink-hover: #e5e5ea;
+  --gyro-ink-text: #0b0b0c;
   /* A disabled send sits back in the composer instead of reading as ink. */
-  --gyro-send-disabled-bg: #2c2c2f;
-  --gyro-send-disabled-text: #7a7a80;
+  --gyro-send-disabled-bg: #27272b;
+  --gyro-send-disabled-text: #92929c;
   --gyro-lift-shadow:
-    0 1px 0 rgb(255 255 255 / 6%) inset, 0 10px 24px -14px rgb(0 0 0 / 80%);
+    0 1px 0 rgb(255 255 255 / 8%) inset, 0 12px 28px -12px rgb(0 0 0 / 88%);
 }
 
 html {
@@ -51,17 +51,6 @@ html {
 /* Geist is set slightly tighter than the system face, as on the site. */
 :root[data-theme] :is(h1, h2, h3) {
   letter-spacing: var(--gyro-letter-spacing-heading);
-}
-
-/* The first-run tour uses the neutral ink action. */
-:root[data-theme] .gyro-tour-primary {
-  background: var(--gyro-ink-bg);
-  box-shadow: var(--gyro-lift-shadow);
-  color: var(--gyro-ink-text);
-}
-
-:root[data-theme] .gyro-tour-primary:hover {
-  background: var(--gyro-ink-hover);
 }
 
 .gyro-brand-mark {

@@ -25,6 +25,7 @@ export type AppDestination =
   | "tools"
   | "settings"
   | "automations"
+  | "artifacts"
   | "cloud"
   | "providers"
   | "onboarding";
@@ -187,7 +188,13 @@ export type CapabilityId =
   | "web-search"
   | "memory-read"
   | "memory-write"
+  | "artifact-list"
+  | "artifact-read"
+  | "artifact-create"
+  | "artifact-update"
+  | "artifact-delete"
   | "research-run"
+  | "advisor-consult"
   | "agent-spawn"
   | "agent-wait"
   | "agent-send"
@@ -1332,7 +1339,8 @@ export type ChatArtifact =
       kind: "canvas";
       title: string;
       status?: ChatArtifactStatus;
-      format: "text" | "code" | "html";
+      format: "text" | "markdown" | "code" | "html";
+      language?: string;
       content: string;
     }
   | {
@@ -1398,7 +1406,7 @@ export type ChatArtifact =
       kind: "diagram";
       title: string;
       status?: ChatArtifactStatus;
-      nodes: Array<{ id: string; label: string }>;
+      nodes: Array<{ id: string; label: string; file?:string }>;
       edges: Array<{ from: string; to: string; label?: string }>;
     }
   | {
@@ -1574,6 +1582,8 @@ export type UsageOrigin =
   | "session-title"
   | "code-review"
   | "workflow-extraction"
+  | "sub-agent"
+  | "advisor"
   | "optimization"
   | "agent-session";
 
@@ -2291,8 +2301,11 @@ export type CouncilPreset = {
   description?: string;
   seatProviderIds: string[];
   seatModelIds?: Record<string, string | null>;
+  seats?: ModelRoleTarget[];
   synthesizerProviderId: string;
   synthesizerModelId?: string | null;
+  synthesizerReasoningEffort?: ReasoningEffort | null;
+  synthesizerFastMode?: boolean | null;
   toolPolicy: CouncilToolPolicy;
   builtIn?: boolean;
 };
@@ -2300,6 +2313,24 @@ export type CouncilPreset = {
 export type CouncilSynthesizerChoice = {
   providerId: string;
   modelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  fastMode?: boolean | null;
+};
+
+export type ModelRoleTarget = {
+  providerId: string;
+  modelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  fastMode?: boolean | null;
+};
+
+export type ModelRolesConfig = {
+  orchestrator?: ModelRoleTarget | null;
+  advisor?: ModelRoleTarget | null;
+  advisorAutoConsult?: boolean;
+  maxAdvisorCallsPerTurn?: number;
+  workers?: ModelRoleTarget | null;
+  reviewers?: ModelRoleTarget[];
 };
 
 export type CouncilConfig = {
@@ -2719,6 +2750,7 @@ export type GyroConfig = {
   modelProviders: ModelProviderConfig[];
   commandProfiles: CommandProfile[];
   council?: CouncilConfig;
+  modelRoles?: ModelRolesConfig;
   usageGuard?: UsageGuardConfig;
 };
 

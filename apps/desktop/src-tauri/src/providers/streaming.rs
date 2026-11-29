@@ -913,14 +913,14 @@ pub(crate) fn spawn_provider_chat_heartbeat(
         let stop = worker_stop;
         let mut quiet_clock = ProviderQuietClock::new(Instant::now());
         loop {
-            // Sleep in short slices so stop/cancel is noticed promptly at the
-            // end of a run instead of waiting out a full heartbeat interval.
+            // Finishing or cancelling the run drops its heartbeat guard, which
+            // explicitly unparks this worker before joining it.
             let deadline = Instant::now() + PROVIDER_CHAT_HEARTBEAT_INTERVAL;
-            while Instant::now() < deadline {
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
                 if stop.load(Ordering::Relaxed) || cancellation.is_cancelled() {
                     return;
                 }
-                std::thread::park_timeout(Duration::from_millis(250));
+                std::thread::park_timeout(remaining);
             }
             if stop.load(Ordering::Relaxed) || cancellation.is_cancelled() {
                 return;

@@ -27,8 +27,9 @@ pub use git::{project_name, Snapshot};
 
 /// The runner, embedded so the app and the server copy always match.
 pub const RUNNER: &str = include_str!("../../runner/gyro_runner.py");
-const RUNNER_COMMAND: &str = "python3 \"$HOME/.gyro/runner/gyro_runner.py\"";
-const INSTALL_COMMAND: &str = "umask 077 && mkdir -p \"$HOME/.gyro/runner\" && chmod 700 \"$HOME/.gyro\" \"$HOME/.gyro/runner\" && cat > \"$HOME/.gyro/runner/.gyro_runner.py.part\" && mv -f \"$HOME/.gyro/runner/.gyro_runner.py.part\" \"$HOME/.gyro/runner/gyro_runner.py\"";
+const RUNNER_COMMAND: &str =
+    "/bin/sh -c 'exec python3 \"$HOME/.gyro/runner/gyro_runner.py\" \"$@\"' _";
+const INSTALL_COMMAND: &str = "/bin/sh -c 'umask 077 && mkdir -p \"$HOME/.gyro/runner\" && chmod 700 \"$HOME/.gyro\" \"$HOME/.gyro/runner\" && tmp=$(mktemp \"$HOME/.gyro/runner/.gyro_runner.py.XXXXXX\") && trap \"rm -f \\\"$tmp\\\"\" EXIT && cat > \"$tmp\" && mv -f \"$tmp\" \"$HOME/.gyro/runner/gyro_runner.py\" && trap - EXIT'";
 /// Longest event line Gyro accepts. The runner caps output lines at 64K
 /// characters, so a JSON line stays well under this.
 const MAX_EVENT_LINE: u64 = 1024 * 1024;
@@ -283,7 +284,8 @@ pub fn needs_sign_in(cli: &str, event: &RunEvent) -> bool {
 pub struct Attach {
     child: Child,
     reader: BufReader<ChildStdout>,
-    stderr: tokio::task::JoinHandle<Vec<u8>>,
+    stderr: Option<tokio::task::JoinHandle<Vec<u8>>>,
+    finished: bool,
     offset: u64,
     line: Vec<u8>,
 }
@@ -295,6 +297,9 @@ impl Attach {
     /// the runner closes the stream. If it closes without one, the connection
     /// dropped: attach again from `offset()`.
     pub async fn next(&mut self) -> Result<Option<Event>> {
+        if self.finished {
+            return Ok(None);
+        }
         self.line.clear();
         let read = (&mut self.reader)
             .take(MAX_EVENT_LINE)
@@ -323,18 +328,43 @@ impl Attach {
         }))
     }
     async fn finish(&mut self) -> Result<()> {
+        if self.finished {
+            return Ok(());
+        }
+        self.finished = true;
         let status = self.child.wait().await?;
+        let stderr = match self.stderr.take() {
+            Some(handle) => handle.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
         if status.code() == Some(255) {
-            let stderr = (&mut self.stderr).await.unwrap_or_default();
             bail!(
                 "{}",
                 crate::ssh::exec::connect_failure(&String::from_utf8_lossy(&stderr))
+            );
+        }
+        if !status.success() {
+            let text = String::from_utf8_lossy(&stderr);
+            let hint = text
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("remote runner exited unexpectedly")
+                .chars()
+                .take(300)
+                .collect::<String>();
+            bail!(
+                "Server event stream failed (exit {:?}): {hint}",
+                status.code()
             );
         }
         Ok(())
     }
     pub fn close(mut self) {
         let _ = self.child.start_kill();
+        if let Some(handle) = self.stderr.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -604,7 +634,8 @@ impl RunnerHost {
         Ok(Attach {
             child,
             reader: BufReader::new(stdout),
-            stderr,
+            stderr: Some(stderr),
+            finished: false,
             offset: from,
             line: Vec::new(),
         })

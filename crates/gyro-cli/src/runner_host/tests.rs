@@ -15,6 +15,8 @@ fn fixture(approved: bool, mode: CapabilityRunMode) -> (tempfile::TempDir, CliRu
         .find(|p| p.provider_id.as_deref() == Some("anthropic"))
         .unwrap();
     let host = CliRunnerHost {
+        run_model: None,
+        run_provider: "test".into(),
         paths,
         session,
         profile,

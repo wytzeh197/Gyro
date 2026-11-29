@@ -137,7 +137,15 @@
   color: var(--gyro-muted);
 }
 
-.gyro-reviewer-search:focus-within { border-color: var(--gyro-focus-ring); }
+.gyro-reviewer-search:focus-within {
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
+}
+
+.gyro-reviewer-search > input:focus,
+.gyro-reviewer-search > input:focus-visible {
+  outline: none;
+}
 
 .gyro-reviewer-search > input {
   flex: 1;

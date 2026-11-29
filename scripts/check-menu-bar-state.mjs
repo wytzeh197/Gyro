@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 
 import {
   deriveLatestMenuBarOutcome,
@@ -166,6 +168,19 @@ assert.equal(
   jobs.some((job) => job.kind === "terminal"),
   false,
 );
+
+// A multi-line streamed response can reach 64k in the chat. The single-line
+// native preview stops changing once full, including at a UTF-16 boundary.
+const responseDetail = (message) => deriveMenuBarJobs({
+  automations: [], sendingSessionIds: [session.id], sessions: [session],
+  sessionEventsById: { [session.id]: [...runningEvents, {
+    ...runningEvents[0], kind: "assistant-message", message,
+  }] },
+})[0].detail;
+assert.equal(responseDetail("Proceeding"), "Proceeding");
+const longPreview = "x".repeat(239);
+assert.equal(responseDetail(longPreview + "🎯"), longPreview + "…");
+assert.equal(responseDetail(longPreview + "🎯 and still working"), longPreview + "…");
 
 const waitingJobs = deriveMenuBarJobs({
   automations: [],
@@ -546,4 +561,61 @@ const failed = deriveMenuBarSnapshot({
 });
 assert.equal(failed.state, "attention");
 
-console.log("Menu bar state checks passed.");
+const popoverSource = readFileSync(new URL("../apps/desktop/src/MenuBarPopover.tsx", import.meta.url), "utf8");
+const firstEffect = popoverSource.indexOf("  useEffect(() => {", popoverSource.indexOf("export function MenuBarPopover()"));
+const lastEffect = popoverSource.indexOf('    const hide = () => {', firstEffect);
+const end = popoverSource.lastIndexOf("  useEffect(() => {", lastEffect);
+assert.ok(firstEffect > 0 && end > firstEffect);
+const effects = [];
+const clock = new Map();
+const visibility = new Set();
+const statuses = [];
+let changed;
+let fetched;
+let disposed = false;
+const document = {
+  visibilityState: "hidden",
+  documentElement: { dataset: {} },
+  addEventListener: (event, handler) => { assert.equal(event, "visibilitychange"); visibility.add(handler); },
+  removeEventListener: (_event, handler) => visibility.delete(handler),
+};
+runInNewContext(ts.transpileModule(popoverSource.slice(firstEffect, end), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText, {
+  useEffect: (run) => effects.push(run()),
+  listen: async (name, handler) => {
+    assert.equal(name, "gyro://menu-bar-status");
+    changed = handler;
+    return () => { disposed = true; };
+  },
+  invoke: () => new Promise((resolve) => { assert.ok(changed); fetched = resolve; }),
+  setSnapshot: status => statuses.push(status),
+  setUnavailable: () => {},
+  snapshot: undefined,
+  hasRunningJobs: true,
+  setNow: () => {},
+  document,
+  window: {
+    setInterval: (run, ms) => { assert.equal(ms, 1000); clock.set(1, run); return 1; },
+    clearInterval: (id) => clock.delete(id),
+  },
+});
+await new Promise(setImmediate);
+changed({ payload: { state: "attention" } });
+fetched({ state: "idle" });
+await new Promise(setImmediate);
+assert.deepEqual(statuses, [{ state: "attention" }]);
+assert.equal(clock.size, 0, "the hidden popover must not run its clock");
+for (const handler of visibility) {
+  document.visibilityState = "visible";
+  handler();
+  assert.equal(clock.size, 1);
+  document.visibilityState = "hidden";
+  handler();
+  assert.equal(clock.size, 0);
+}
+for (const cleanup of effects) cleanup?.();
+assert.ok(disposed);
+assert.equal(visibility.size, 0);
+
+console.log("Menu bar state checks passed, including initial status ordering and hidden clock suspension.");

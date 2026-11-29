@@ -27,9 +27,11 @@ pub(super) fn start(
         let mut checks = Vec::new();
         let mut observations = Vec::new();
         let geometry_only = std::env::var("GYRO_BROWSER_GEOMETRY_SMOKE").as_deref() == Ok("1");
-        let site_permissions = std::env::var("GYRO_BROWSER_SITE_PERMISSIONS_SMOKE").as_deref() == Ok("1");
+        let site_permissions =
+            std::env::var("GYRO_BROWSER_SITE_PERMISSIONS_SMOKE").as_deref() == Ok("1");
         let result = if site_permissions {
-            check_site_permissions(&app, &owner, &mut checks).map_err(|error| error.to_string())
+            check_site_permissions(&app, &base, &owner, &mut checks)
+                .map_err(|error| error.to_string())
         } else if geometry_only {
             geometry::run(&app, &base, &owner, &path, &mut checks, &mut observations)
         } else {
@@ -189,7 +191,9 @@ fn with_model_browser_tools<T>(
     session: &str,
     workspace: &str,
     provider: &str,
-    run: impl FnOnce(&dyn Fn(gyro_core::CapabilityId, Value) -> anyhow::Result<Value>) -> anyhow::Result<T>,
+    run: impl FnOnce(
+        &dyn Fn(gyro_core::CapabilityId, Value) -> anyhow::Result<Value>,
+    ) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     use crate::{
         providers::session_lifecycle::ProviderSessionLease,
@@ -200,8 +204,8 @@ fn with_model_browser_tools<T>(
         stores::open_store,
     };
     use gyro_core::{
-        CapabilityInvocationContext, CapabilityPolicySnapshot, CapabilityRequest, CapabilityRunMode,
-        WorkspaceContextSnapshot, PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
+        CapabilityInvocationContext, CapabilityPolicySnapshot, CapabilityRequest,
+        CapabilityRunMode, WorkspaceContextSnapshot, PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
     };
     use uuid::Uuid;
 
@@ -211,6 +215,7 @@ fn with_model_browser_tools<T>(
         .get_session(id)?
         .ok_or_else(|| anyhow::anyhow!("missing fixture chat"))?;
     let bound = BoundProviderCapabilityContext {
+        model_id: None,
         session_id: session.into(),
         turn_id: Some(Uuid::new_v4().to_string()),
         provider_id: provider.into(),
@@ -223,19 +228,64 @@ fn with_model_browser_tools<T>(
             &store.get_project_capability_policy(workspace)?,
             CapabilityRunMode::Normal,
         ),
+        root_policies: Default::default(),
         workspace_context: WorkspaceContextSnapshot::empty(workspace).into(),
         workspace_check: gyro_core::check_workspace(workspace),
     };
     let lease = ProviderSessionLease::for_run(&store, id)?;
-    let control = Arc::new(ProviderRunControl::default());
+    // Child fixtures use the same control claim as a delegated provider.
+    let cancellation = app.state::<ProviderCancellationManager>();
+    let _child_control;
+    let control = if let Some(parent_id) = owner.parent_session_id {
+        let parent = parent_id.to_string();
+        let active = cancellation.flags.lock().unwrap()[&parent].clone();
+        _child_control = crate::subagent_capability::ChildRunControl::claim(
+            app, session, &parent, &active, None,
+        )?;
+        cancellation.flags.lock().unwrap()[session].clone()
+    } else {
+        let control = Arc::new(ProviderRunControl::default());
+        cancellation
+            .flags
+            .lock()
+            .unwrap()
+            .insert(session.into(), control.clone());
+        control
+    };
     *control.process_owner.lock().unwrap() = Some(lease.process_owner());
     *control.capability_context.lock().unwrap() = Some(bound.clone());
-    let cancellation = app.state::<ProviderCancellationManager>();
-    cancellation
-        .flags
-        .lock()
-        .unwrap()
-        .insert(session.into(), control.clone());
+    if std::env::var("GYRO_BROWSER_SITE_PERMISSIONS_SMOKE").as_deref() == Ok("1") {
+        let owner = store
+            .update_session_model(id, Some(provider.into()), None, None, None, None)?
+            .unwrap();
+        let config = gyro_core::GyroConfig::load(store.paths())?;
+        let mut request = serde_json::from_value(json!({
+            "sessionId":session, "turnId":bound.turn_id, "providerId":provider, "message":"permission fixture",
+        }))?;
+        crate::providers::binding::bind_provider_chat_request(
+            &mut request,
+            &owner,
+            &config,
+            &store,
+        )
+        .map_err(anyhow::Error::msg)?;
+        crate::delegated_agents::restrict_request(app, &mut request);
+        let origin = if owner.parent_session_id.is_some() {
+            gyro_core::UsageOrigin::SubAgent
+        } else {
+            gyro_core::UsageOrigin::Chat
+        };
+        crate::chat_permissions::bind_execution_access(
+            app,
+            &owner,
+            store.paths(),
+            origin,
+            true,
+            &mut request,
+        )
+        .map_err(anyhow::Error::msg)?;
+        *control.request.lock().unwrap() = Some(request);
+    }
     let invoke = |capability_id, arguments| {
         let response = app.state::<ProviderCapabilityBroker>().invoke(
             app,
@@ -448,41 +498,287 @@ fn check_model_browser_tools(
     })
 }
 
-fn check_site_permissions(app: &AppHandle, owner: &Value, checks: &mut Vec<Value>) -> anyhow::Result<()> {
+fn check_site_permissions(
+    app: &AppHandle,
+    base: &url::Url,
+    owner: &Value,
+    checks: &mut Vec<Value>,
+) -> anyhow::Result<()> {
     use crate::{
-        capabilities::{commands::save_project_capability_policy, types::SaveProjectCapabilityPolicyRequest},
+        capabilities::{
+            commands::save_project_capability_policy, types::SaveProjectCapabilityPolicyRequest,
+        },
         stores::open_store,
     };
-    use gyro_core::{CapabilityApprovalDecision, SessionOrigin};
+    use gyro_core::{CapabilityApprovalDecision, CapabilityId, GyroConfig, SessionOrigin};
 
-    let first = owner["id"].as_str().ok_or_else(|| anyhow::anyhow!("fixture chat missing"))?;
-    let workspace = owner["workspaceKey"].as_str().ok_or_else(|| anyhow::anyhow!("fixture workspace missing"))?;
+    let first = owner["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("fixture chat missing"))?;
+    let workspace = owner["workspaceKey"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("fixture workspace missing"))?;
     let store = open_store().map_err(anyhow::Error::msg)?;
+    GyroConfig::update(store.paths(), |config| {
+        for provider in &mut config.model_providers {
+            if matches!(provider.id.as_str(), "openai" | "openrouter") {
+                provider.enabled = true;
+            }
+        }
+        Ok(())
+    })?;
     let first_result = search_for_permission_check(
-        app, first, workspace, "openai", Some(CapabilityApprovalDecision::AllowProject),
+        app,
+        first,
+        workspace,
+        "openai",
+        Some(CapabilityApprovalDecision::AllowProject),
     )?;
-    record(checks, "OpenAI search starts after Allow for project",
-        first_result["url"].as_str().is_some_and(|url| url.starts_with("https://search.brave.com/search?")));
+    record(
+        checks,
+        "Allow for project covers two searches in the same OpenAI turn",
+        first_result["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://search.brave.com/search?")),
+    );
 
     let mut policy = store.get_project_capability_policy(workspace)?;
-    let grant = policy.grants.iter().find(|grant| {
-        grant.class == gyro_core::CapabilityClass::BrowserNavigate
-            && grant.scope_kind == "origin" && grant.scope_value == "https://search.brave.com"
-    }).ok_or_else(|| anyhow::anyhow!("project approval did not save an origin grant"))?.id;
-    let second = store.create_session(std::path::Path::new(workspace), SessionOrigin::Desktop, "Fresh search chat")?.id.to_string();
+    let grant = policy
+        .grants
+        .iter()
+        .find(|grant| {
+            grant.class == gyro_core::CapabilityClass::BrowserNavigate
+                && grant.scope_kind == "origin"
+                && grant.scope_value == "https://search.brave.com"
+        })
+        .ok_or_else(|| anyhow::anyhow!("project approval did not save an origin grant"))?
+        .id;
+    let second = store
+        .create_session(
+            std::path::Path::new(workspace),
+            SessionOrigin::Desktop,
+            "Fresh search chat",
+        )?
+        .id
+        .to_string();
     browser::set_session_browser_visible(app, first, false).map_err(anyhow::Error::msg)?;
     let second_result = search_for_permission_check(app, &second, workspace, "openrouter", None)?;
-    record(checks, "a fresh non-OpenAI chat uses the saved grant",
-        second_result["url"].as_str().is_some_and(|url| url.starts_with("https://search.brave.com/search?")));
+    record(
+        checks,
+        "a fresh non-OpenAI chat uses the saved grant",
+        second_result["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("https://search.brave.com/search?")),
+    );
 
     policy.grants.retain(|entry| entry.id != grant);
-    tauri::async_runtime::block_on(save_project_capability_policy(app.clone(), SaveProjectCapabilityPolicyRequest {
-        workspace_path: workspace.into(),
-        expected_revision: Some(policy.revision),
-        policy,
-    })).map_err(anyhow::Error::msg)?;
-    search_for_permission_check(app, &second, workspace, "openrouter", Some(CapabilityApprovalDecision::Deny))?;
-    record(checks, "revoking a saved site restores approval in an open chat", true);
+    tauri::async_runtime::block_on(save_project_capability_policy(
+        app.clone(),
+        SaveProjectCapabilityPolicyRequest {
+            workspace_path: workspace.into(),
+            expected_revision: Some(policy.revision),
+            policy,
+        },
+    ))
+    .map_err(anyhow::Error::msg)?;
+    search_for_permission_check(
+        app,
+        &second,
+        workspace,
+        "openrouter",
+        Some(CapabilityApprovalDecision::Deny),
+    )?;
+    record(
+        checks,
+        "revoking a saved site restores approval in an open chat",
+        true,
+    );
+    let set_approval_required = |required| {
+        GyroConfig::update(store.paths(), |config| {
+            config.require_command_approval = required;
+            config.require_file_edit_approval = required;
+            Ok(())
+        })
+    };
+    let mut policy = store.get_project_capability_policy(workspace)?;
+    policy.classes.insert(
+        gyro_core::CapabilityClass::TerminalExecute,
+        gyro_core::CapabilityAccess::Deny,
+    );
+    policy.classes.insert(
+        gyro_core::CapabilityClass::WorkspaceWrite,
+        gyro_core::CapabilityAccess::Deny,
+    );
+    store.save_project_capability_policy(policy.clone(), Some(policy.revision))?;
+    set_approval_required(false)?;
+    with_model_browser_tools(app, &second, workspace, "openai", |invoke| {
+        let mut next = base.clone();
+        next.set_query(Some("label=Original"));
+        invoke(CapabilityId::BrowserOpen, json!({"url": next.as_str()}))?;
+        wait_page(app, &second, next.as_str(), true).map_err(anyhow::Error::msg)?;
+        next.set_query(Some("label=Second"));
+        invoke(CapabilityId::BrowserNavigate, json!({"url": next.as_str()}))?;
+        wait_page(app, &second, next.as_str(), true).map_err(anyhow::Error::msg)?;
+        let button = invoke(
+            CapabilityId::BrowserFind,
+            json!({"selector":"#change-state"}),
+        )?;
+        invoke(
+            CapabilityId::BrowserClick,
+            json!({"ref":button["data"]["results"][0]["ref"]}),
+        )?;
+        let changed = invoke(CapabilityId::BrowserFind, json!({"query":"State: changed"}))?;
+        anyhow::ensure!(changed["data"]["results"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()));
+        Ok(())
+    })?;
+    record(checks, "Approve for Me opens, navigates and clicks while the project denies terminal use and file writes", true);
+    search_for_permission_check(app, &second, workspace, "openrouter", None)?;
+    set_approval_required(true)?;
+    search_for_permission_check(
+        app,
+        &second,
+        workspace,
+        "openrouter",
+        Some(CapabilityApprovalDecision::Deny),
+    )?;
+    record(
+        checks,
+        "returning to Ask prompts for a site previously searched under Approve for Me",
+        true,
+    );
+
+    search_with_review(app, &second, workspace, "openrouter", None, true)?;
+    set_approval_required(true)?;
+    search_for_permission_check(
+        app,
+        &second,
+        workspace,
+        "openrouter",
+        Some(CapabilityApprovalDecision::Deny),
+    )?;
+    record(
+        checks,
+        "a pending Ask card releases under Approve for Me without remembering the origin",
+        true,
+    );
+
+    set_approval_required(false)?;
+    let mut policy = store.get_project_capability_policy(workspace)?;
+    policy.classes.insert(
+        gyro_core::CapabilityClass::WorkspaceWrite,
+        gyro_core::CapabilityAccess::Ask,
+    );
+    policy.classes.insert(
+        gyro_core::CapabilityClass::BrowserNavigate,
+        gyro_core::CapabilityAccess::Deny,
+    );
+    tauri::async_runtime::block_on(save_project_capability_policy(
+        app.clone(),
+        SaveProjectCapabilityPolicyRequest {
+            workspace_path: workspace.into(),
+            expected_revision: Some(policy.revision),
+            policy,
+        },
+    ))
+    .map_err(anyhow::Error::msg)?;
+    let result = with_model_browser_tools(app, &second, workspace, "openai", |invoke| {
+        invoke(CapabilityId::BrowserOpen, json!({"url": base.as_str()}))
+    });
+    record(
+        checks,
+        "Approve for Me respects a project browser denial",
+        result.is_err_and(|error| error.to_string().contains("policy-denied")),
+    );
+    // Check actual child tool dispatch and launch flags without a paid provider call.
+    let child = store
+        .create_subagent_session(
+            workspace,
+            SessionOrigin::Desktop,
+            "Permission fixture child",
+            Default::default(),
+            uuid::Uuid::parse_str(&second)?,
+        )?
+        .id
+        .to_string();
+    set_approval_required(true)?;
+    with_model_browser_tools(app, &second, workspace, "openrouter", |invoke| {
+        let check_child = |file: &str, full: bool, applies: bool| {
+            with_model_browser_tools(app, &child, workspace, "openrouter", |child_tool| {
+                let manager = app.state::<crate::state::managers::ProviderCancellationManager>();
+                let run = manager.flags.lock().unwrap()[&child].clone();
+                anyhow::ensure!(
+                    run.request.lock().unwrap().as_ref().unwrap().full_access == full,
+                    "wrong child provider launch permissions in {file}"
+                );
+                let result = child_tool(
+                    CapabilityId::WorkspaceProposeEdit,
+                    json!({
+                        "path":file, "content":"fixture content", "createIfMissing":true
+                    }),
+                )?;
+                anyhow::ensure!(
+                    result["applied"] == applies
+                        && std::path::Path::new(workspace).join(file).exists() == applies,
+                    "child edit status and disk state must match the selected mode: {result}"
+                );
+                if full {
+                    child_tool(CapabilityId::BrowserOpen, json!({"url":base.as_str()}))?;
+                    tauri::async_runtime::block_on(crate::chat_permissions::set_chat_full_access(
+                        app.clone(),
+                        second.clone(),
+                        false,
+                        None,
+                    ))
+                    .map_err(anyhow::Error::msg)?;
+                    anyhow::ensure!(
+                        child_tool(CapabilityId::BrowserOpen, json!({"url":base.as_str()}))
+                            .is_err_and(|e| e.to_string().contains("policy-denied")),
+                        "a running child must honor the revoked parent grant"
+                    );
+                }
+                Ok(())
+            })
+        };
+        check_child("ask.txt", false, false)?;
+        set_approval_required(false)?;
+        check_child("auto.txt", false, true)?;
+        let scope = tauri::async_runtime::block_on(
+            crate::chat_permissions::get_chat_full_access_scope(second.clone()),
+        )
+        .map_err(anyhow::Error::msg)?;
+        tauri::async_runtime::block_on(crate::chat_permissions::set_chat_full_access(
+            app.clone(),
+            second.clone(),
+            true,
+            Some(scope.binding),
+        ))
+        .map_err(anyhow::Error::msg)?;
+        invoke(CapabilityId::BrowserOpen, json!({"url":base.as_str()}))?;
+        check_child("full.txt", true, true)?;
+        let result = invoke(CapabilityId::BrowserOpen, json!({"url":base.as_str()}));
+        anyhow::ensure!(
+            result.is_err_and(|e| e.to_string().contains("policy-denied")),
+            "revocation must restore policy inside this same response"
+        );
+        Ok(())
+    })?;
+    record(
+        checks,
+        "a confirmed Full Access grant takes effect during the parent response",
+        true,
+    );
+    record(
+        checks,
+        "a delegated provider inherits all three modes for file edits and Full Access browsing",
+        true,
+    );
+    record(
+        checks,
+        "revoking Full Access restores the project denial in the running child and parent",
+        true,
+    );
     Ok(())
 }
 
@@ -493,8 +789,21 @@ fn search_for_permission_check(
     provider: &str,
     expected: Option<gyro_core::CapabilityApprovalDecision>,
 ) -> anyhow::Result<Value> {
+    search_with_review(app, session, workspace, provider, expected, false)
+}
+
+fn search_with_review(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+    provider: &str,
+    expected: Option<gyro_core::CapabilityApprovalDecision>,
+    switch_to_auto: bool,
+) -> anyhow::Result<Value> {
     use crate::{
-        capabilities::{execute::resolve_capability_approval, types::CapabilityApprovalDecisionRequest},
+        capabilities::{
+            execute::resolve_capability_approval, types::CapabilityApprovalDecisionRequest,
+        },
         state::managers::{ProviderCancellationManager, ProviderCapabilityApprovalManager},
     };
     use gyro_core::{CapabilityApprovalDecision, CapabilityId};
@@ -505,10 +814,28 @@ fn search_for_permission_check(
             let deadline = Instant::now() + Duration::from_secs(10);
             let manager = app.state::<ProviderCapabilityApprovalManager>();
             loop {
-                let pending = manager.pending.lock().unwrap().iter()
+                let pending = manager
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .iter()
                     .find(|(_, approval)| approval.session_id.to_string() == session)
-                    .map(|(id, approval)| (id.clone(), approval.turn_id.map(|turn| turn.to_string())));
+                    .map(|(id, approval)| {
+                        (id.clone(), approval.turn_id.map(|turn| turn.to_string()))
+                    });
                 if let Some((approval_id, turn_id)) = pending {
+                    if switch_to_auto {
+                        let mut config = crate::app::config::load_config_blocking()
+                            .map_err(anyhow::Error::msg)?;
+                        config.require_command_approval = false;
+                        config.require_file_edit_approval = false;
+                        tauri::async_runtime::block_on(crate::app::config::save_config(
+                            app.clone(),
+                            config,
+                        ))
+                        .map_err(anyhow::Error::msg)?;
+                        return Ok(true);
+                    }
                     tauri::async_runtime::block_on(resolve_capability_approval(
                         app.clone(),
                         CapabilityApprovalDecisionRequest {
@@ -518,14 +845,21 @@ fn search_for_permission_check(
                             decision: expected.unwrap_or(CapabilityApprovalDecision::Deny),
                         },
                         manager,
-                    )).map_err(anyhow::Error::msg)?;
+                    ))
+                    .map_err(anyhow::Error::msg)?;
                     return Ok(true);
                 }
                 if completed.recv_timeout(Duration::from_millis(20)).is_ok() {
                     return Ok(false);
                 }
                 if Instant::now() >= deadline {
-                    if let Some(control) = app.state::<ProviderCancellationManager>().flags.lock().unwrap().get(session) {
+                    if let Some(control) = app
+                        .state::<ProviderCancellationManager>()
+                        .flags
+                        .lock()
+                        .unwrap()
+                        .get(session)
+                    {
                         control.cancellation.cancel();
                     }
                     anyhow::bail!("search approval fixture did not settle");
@@ -533,11 +867,26 @@ fn search_for_permission_check(
             }
         });
         let result = with_model_browser_tools(app, session, workspace, provider, |invoke| {
-            invoke(CapabilityId::WebSearch, json!({"query":"Rust language official documentation"}))
+            let result = invoke(
+                CapabilityId::WebSearch,
+                json!({"query":"Rust language official documentation"}),
+            )?;
+            if expected == Some(CapabilityApprovalDecision::AllowProject) {
+                invoke(
+                    CapabilityId::WebSearch,
+                    json!({"query":"Rust official reference"}),
+                )?;
+            }
+            Ok(result)
         });
         let _ = finished.send(());
-        let asked = reviewer.join().map_err(|_| anyhow::anyhow!("approval reviewer panicked"))??;
-        anyhow::ensure!(asked == expected.is_some(), "unexpected {provider} search approval state: {result:?}");
+        let asked = reviewer
+            .join()
+            .map_err(|_| anyhow::anyhow!("approval reviewer panicked"))??;
+        anyhow::ensure!(
+            asked == (expected.is_some() || switch_to_auto),
+            "unexpected {provider} search approval state: {result:?}"
+        );
         if expected == Some(CapabilityApprovalDecision::Deny) {
             let error = result.expect_err("denied search started");
             anyhow::ensure!(error.to_string().contains("user-denied"), "{error}");

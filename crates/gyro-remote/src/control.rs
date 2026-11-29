@@ -102,6 +102,9 @@ impl Controls {
             self.entries.remove(session);
         }
     }
+    pub fn remove_session(&mut self, session: &str) {
+        self.entries.remove(session);
+    }
     pub fn revoke(&mut self, peer: &str) {
         self.entries.retain(|_, c| c.owner != peer);
     }

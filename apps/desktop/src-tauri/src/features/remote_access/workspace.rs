@@ -14,7 +14,7 @@ use gyro_remote::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// A pending PTY occupies its device's slot before spawning. Revocation may
 /// remove that slot during creation; in that case the newly created process
@@ -227,21 +227,35 @@ pub(super) fn execute(
             let manager = runtime.app.state::<TerminalProcessManager>();
             if *action == TerminalAction::List {
                 let bindings = runtime.terminals.lock().map_err(err)?;
-                return value(
-                    bindings
+                let mut panes = bindings
+                    .iter()
+                    .filter(|(_, t)| t.session == session_id && t.peer == peer)
+                    .filter_map(|(id, _)| manager.observe(id, false).ok())
+                    .collect::<Vec<_>>();
+                drop(bindings);
+                let scope = Path::new(&root).canonicalize().map_err(err)?;
+                for pane in manager.shared_panes(session_id, &scope).map_err(err)? {
+                    if !panes
                         .iter()
-                        .filter(|(_, t)| t.session == session_id && t.peer == peer)
-                        .filter_map(|(id, _)| manager.observe(id, false).ok())
-                        .collect::<Vec<_>>(),
-                );
+                        .any(|existing| existing.pane_id == pane.pane_id)
+                    {
+                        panes.push(pane);
+                    }
+                }
+                return value(panes);
             }
-            if *action == TerminalAction::Create {
+            if matches!(
+                action,
+                TerminalAction::Create | TerminalAction::CreateShared
+            ) {
                 let mut slot = TerminalSlot::reserve(runtime, session_id, peer)?;
                 let snapshot = panes::create_terminal_pane_blocking(
                     &runtime.app,
                     &manager,
                     TerminalPaneRequest {
                         pane_id: slot.id.clone(),
+                        shared_session_id: (*action == TerminalAction::CreateShared)
+                            .then(|| session_id.to_owned()),
                         title: "Remote terminal".into(),
                         command: "/bin/zsh".into(),
                         args: {
@@ -274,6 +288,11 @@ pub(super) fn execute(
                     return Err("Remote terminal access was revoked while it was starting".into());
                 }
                 slot.retained = true;
+                if *action == TerminalAction::CreateShared {
+                    let _ = runtime
+                        .app
+                        .emit("gyro://shared-terminal-created", &snapshot);
+                }
                 return value(snapshot);
             }
             let pane = pane_id.as_deref().ok_or("Select a remote terminal")?;
@@ -284,7 +303,26 @@ pub(super) fn execute(
                 .get(pane)
                 .is_none_or(|t| t.session != session_id || t.peer != peer)
             {
-                return Err("This terminal belongs to another session or device".into());
+                let scope = Path::new(&root).canonicalize().map_err(err)?;
+                let result = manager
+                    .shared_action(
+                        pane,
+                        session_id,
+                        &scope,
+                        action,
+                        input.as_deref().unwrap_or_default(),
+                        (
+                            cols.unwrap_or(100).clamp(20, 500),
+                            rows.unwrap_or(30).clamp(5, 200),
+                        ),
+                        *revision,
+                    )
+                    .map_err(err)?;
+                if *action == TerminalAction::Close {
+                    runtime.terminals.lock().map_err(err)?.remove(pane);
+                    let _ = runtime.app.emit("gyro://shared-terminal-closed", pane);
+                }
+                return Ok(result);
             }
             match action {
                 TerminalAction::Read => value(manager.read(pane, *revision).map_err(err)?),
@@ -311,6 +349,7 @@ pub(super) fn execute(
                 TerminalAction::Close => {
                     manager.close(pane).map_err(err)?;
                     runtime.terminals.lock().map_err(err)?.remove(pane);
+                    let _ = runtime.app.emit("gyro://shared-terminal-closed", pane);
                     Ok(Value::Null)
                 }
                 _ => Err("Unsupported terminal action".into()),

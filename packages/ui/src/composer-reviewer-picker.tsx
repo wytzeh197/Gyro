@@ -36,18 +36,27 @@ export type ReviewerOption = ComposerReviewer & {
   contextWindowTokens?: number;
 };
 
+export function isSecondOpinionSupportedProvider(
+  provider: Pick<ModelProviderConfig, "id" | "capabilities">,
+): boolean {
+  const kind = provider.capabilities?.executionKind;
+  return (
+    kind === "claude-code" ||
+    kind === "codex-cli" ||
+    (kind === "acp-cli" && provider.id === "xai") ||
+    kind === "ollama-api" ||
+    kind === "openai-compatible-api"
+  );
+}
+
 export function connectedReviewerOptions(
   providers: ModelProviderConfig[],
   statuses?: ProviderStatus[],
+  configuredReviewers?: import("./types").ModelRoleTarget[],
 ): ReviewerOption[] {
-  return providers.flatMap((provider) => {
+  const singles: ReviewerOption[] = providers.flatMap((provider) => {
     const kind = provider.capabilities?.executionKind;
-    if (
-      kind !== "claude-code" &&
-      kind !== "ollama-api" &&
-      kind !== "openai-compatible-api"
-    )
-      return [];
+    if (!isSecondOpinionSupportedProvider(provider)) return [];
     if (
       !isProviderRuntimeUsable(
         provider,
@@ -69,6 +78,49 @@ export function connectedReviewerOptions(
       contextWindowTokens: model.contextWindowTokens,
     }));
   });
+  if (configuredReviewers && configuredReviewers.length > 1) {
+    const resolved = configuredReviewers
+      .map((target) => {
+        const provider = providers.find((item) => item.id === target.providerId);
+        if (!provider || !isSecondOpinionSupportedProvider(provider)) return null;
+        if (
+          !isProviderRuntimeUsable(
+            provider,
+            statuses?.find((status) => status.id === provider.id),
+          )
+        ) {
+          return null;
+        }
+        const model =
+          provider.models.find((m) => m.id === target.modelId) ??
+          provider.models.find((m) => m.id === provider.defaultModelId) ??
+          provider.models[0];
+        if (!model) return null;
+        return {
+          providerId: provider.id,
+          modelId: model.id,
+          label: model.displayName,
+          ...(target.reasoningEffort
+            ? { reasoningEffort: target.reasoningEffort }
+            : {}),
+          ...(typeof target.fastMode === "boolean"
+            ? { fastMode: target.fastMode }
+            : {}),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (resolved.length > 1) {
+      const first = resolved[0]!;
+      const panelOption: ReviewerOption = {
+        ...first,
+        label: resolved.map((item) => item.label).join(" + "),
+        providerLabel: "Model Roles · Review panel",
+        additionalReviewers: resolved.slice(1),
+      };
+      return [panelOption, ...singles];
+    }
+  }
+  return singles;
 }
 
 export function ComposerReviewerPicker({
@@ -106,13 +158,20 @@ export function ComposerReviewerPicker({
   );
 
   const providers = new Map(
-    options.map((option) => [option.providerId, option.providerLabel]),
+    options
+      .filter((option) => !option.additionalReviewers?.length)
+      .map((option) => [option.providerId, option.providerLabel]),
   );
   const provider = filter !== "all" && providers.has(filter) ? filter : "all";
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const groups = new Map<ProviderId, ReviewerOption[]>();
   const matches = options.filter((option) => {
-    if (provider !== "all" && option.providerId !== provider) return false;
+    if (
+      provider !== "all" &&
+      !option.additionalReviewers?.length &&
+      option.providerId !== provider
+    )
+      return false;
     const text = [
       option.label,
       option.modelId,
@@ -123,7 +182,11 @@ export function ComposerReviewerPicker({
       .toLowerCase();
     return words.every((word) => text.includes(word));
   });
+  const panelMatches = matches.filter((option) =>
+    Boolean(option.additionalReviewers?.length),
+  );
   for (const option of matches) {
+    if (option.additionalReviewers?.length) continue;
     const group = groups.get(option.providerId);
     if (group) group.push(option);
     else groups.set(option.providerId, [option]);
@@ -131,7 +194,9 @@ export function ComposerReviewerPicker({
   const current = matches.find(
     (option) =>
       option.providerId === selected?.providerId &&
-      option.modelId === selected.modelId,
+      option.modelId === selected.modelId &&
+      Boolean(option.additionalReviewers?.length) ===
+        Boolean(selected?.additionalReviewers?.length),
   );
   const preferred = current ?? matches[0];
 
@@ -159,8 +224,22 @@ export function ComposerReviewerPicker({
     if (active && !query) active.scrollIntoView({ block: "nearest" });
   }, [query, provider, list]);
 
-  function choose({ providerId, modelId, label }: ComposerReviewer) {
-    onChoose({ providerId, modelId, label });
+  function choose({
+    providerId,
+    modelId,
+    label,
+    reasoningEffort,
+    fastMode,
+    additionalReviewers,
+  }: ComposerReviewer) {
+    onChoose({
+      providerId,
+      modelId,
+      label,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...(typeof fastMode === "boolean" ? { fastMode } : {}),
+      ...(additionalReviewers?.length ? { additionalReviewers } : {}),
+    });
   }
 
   function navigateResults(event: KeyboardEvent<HTMLDivElement>) {
@@ -328,6 +407,36 @@ export function ComposerReviewerPicker({
           role="menu"
           aria-label="Reviewer models"
         >
+          {panelMatches.length > 0 && (
+            <div
+              className="gyro-reviewer-group"
+              role="group"
+              aria-label="Configured review panel"
+            >
+              <div className="gyro-reviewer-group-heading" aria-hidden="true">
+                <span>Model Roles · Parallel Review</span>
+              </div>
+              {panelMatches.map((option) => (
+                <button
+                  key={`panel:${option.label}`}
+                  type="button"
+                  role="menuitem"
+                  className="gyro-reviewer-option"
+                  tabIndex={option === preferred ? 0 : -1}
+                  aria-current={option === current || undefined}
+                  onClick={() => choose(option)}
+                >
+                  <span className="gyro-reviewer-check" aria-hidden="true">
+                    {option === current && <Check size={13} strokeWidth={2.5} />}
+                  </span>
+                  <span className="gyro-reviewer-model-name">{option.label}</span>
+                  <small>
+                    {1 + (option.additionalReviewers?.length ?? 0)} models
+                  </small>
+                </button>
+              ))}
+            </div>
+          )}
           {Array.from(groups, ([id, models]) => (
             <div
               className="gyro-reviewer-group"
@@ -375,7 +484,7 @@ export function ComposerReviewerPicker({
               {options.length
                 ? "No matching models"
                 : copy.emptyLabel ?? (normalChat
-                  ? "Set up Claude Code, an API provider, or Ollama in Settings → Models & accounts."
+                  ? "Set up OpenAI, Anthropic, xAI, an API provider, or Ollama in Settings → Models & accounts."
                   : "Switch to normal chat to send with a reviewer.")}
             </p>
           )}

@@ -1,5 +1,5 @@
 import { Folder } from "./workspace-folder-icons";
-import { Check, FileText, ShieldCheck, X } from "./icons";
+import { Check, ChevronRight, FileText, ShieldCheck, X } from "./icons";
 import { useId, type ReactNode } from "react";
 
 type ApprovalStatus =
@@ -8,6 +8,7 @@ type ApprovalStatus =
 /** A decision stays with its explanation in the transcript, never in the composer. */
 export function InlineApprovalCard({
   title,
+  resolvedLabel,
   icon,
   description,
   command,
@@ -19,6 +20,7 @@ export function InlineApprovalCard({
   actions,
 }: {
   title: string;
+  resolvedLabel: string;
   icon: ReactNode;
   description: string;
   command?: string;
@@ -40,7 +42,7 @@ export function InlineApprovalCard({
       ? "Expired — request approval again"
       : "Could not complete this action",
   }[status];
-  return (
+  const card = (
     <article
       aria-labelledby={titleId}
       className={`gyro-inline-approval is-${status}`}
@@ -114,5 +116,16 @@ export function InlineApprovalCard({
         ) : null}
       </footer>
     </article>
+  );
+  if (status !== "approved" && status !== "applied") return card;
+  return (
+    <details className="gyro-approval-disclosure">
+      <summary>
+        <Check aria-hidden="true" size={14} />
+        <span>{resolvedLabel}</span>
+        <ChevronRight aria-hidden="true" size={12} />
+      </summary>
+      {card}
+    </details>
   );
 }

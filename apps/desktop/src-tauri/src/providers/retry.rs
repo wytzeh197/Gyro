@@ -1,6 +1,6 @@
 use crate::{
     app::config::load_config_blocking,
-    conversation_history::PrefetchedHistory,
+    conversation_history::{PrefetchedHistory, PromptHistory},
     delegated_agents, efficiency, provider_accounting,
     provider_accounting::{provider_turn_tokens, record_provider_usage},
     provider_context, provider_reliability,
@@ -22,7 +22,9 @@ use crate::{
     },
     state::managers::ProviderCancellationManager,
     stores::parse_uuid,
-    usage::guard::{should_compact_before_turn, usage_guard_block, UsageContext},
+    usage::guard::{
+        should_compact_before_turn, should_compact_native_session, usage_guard_block, UsageContext,
+    },
 };
 use gyro_core::{
     timing, timing::Stage as TimingStage, ProviderSessionBinding, SessionStore, UsageOrigin,
@@ -118,32 +120,40 @@ pub(crate) fn auto_compact_owned_session(
             adapter.kind,
             ProviderAdapterKind::OpenAiCompatible | ProviderAdapterKind::Ollama
         );
-        let prefetch =
-            owned_transcript && !(config.efficiency.policies() && config.efficiency.task_state);
-        let recent = if owned_transcript {
-            store.read_prompt_history_events(session_id)
-        } else {
-            store.read_events(session_id).map(|events| (events, None))
-        };
-        let Ok((events, revision)) = recent else {
-            return Ok(result);
-        };
         let catalog_window = provider_context::provider_model_context_window(
             &request.provider_id,
             request.model_id.as_deref(),
         );
-        if !should_compact_before_turn(
+        if owned_transcript {
+            let Ok((events, revision)) = store.read_prompt_history_events(session_id) else {
+                return Ok(result);
+            };
+            let history = PromptHistory::new(&events);
+            if !should_compact_before_turn(
+                percent,
+                adapter.kind,
+                &request.provider_id,
+                request.model_id.as_deref(),
+                catalog_window,
+                &history,
+            ) {
+                if !(config.efficiency.policies() && config.efficiency.task_state) {
+                    result.history = revision.and_then(|revision| {
+                        PrefetchedHistory::new(session_id, revision, &history)
+                    });
+                }
+                return Ok(result);
+            }
+        } else if !should_compact_native_session(
+            store,
+            session_id,
             percent,
-            adapter.kind,
             &request.provider_id,
             request.model_id.as_deref(),
             catalog_window,
-            &events,
-        ) {
-            if prefetch {
-                result.history = revision
-                    .and_then(|revision| PrefetchedHistory::new(session_id, revision, events));
-            }
+        )
+        .unwrap_or(false)
+        {
             return Ok(result);
         }
     }

@@ -2,7 +2,9 @@ use crate::{
     app::limits::{MAX_BROWSER_PREVIEW_CAPTURE_BYTES, MAX_PERMISSION_MCP_MESSAGE_BYTES},
     browser::types::BROWSER_OBSERVATION_SCHEMA_V1,
     browser_viewport, capability_output_budget,
-    capability_workspace_helpers::{capability_uses_workspace_root, workspace_result_bytes_schema},
+    capability_workspace_helpers::{
+        capability_uses_workspace_root, workspace_read_bytes_schema, workspace_result_bytes_schema,
+    },
     code_mode, delegated_agents, efficiency,
     git::{branches as git_branch_service, history_capability as git_history_capability},
     ipc::cli::{desktop_provider_ipc_paths, write_bounded_json_line},
@@ -283,6 +285,39 @@ fn cached_tool_schemas_match_the_broker_definitions() {
     }
 }
 
+#[cfg(test)]
+fn require_argument_descriptions(schema: &serde_json::Value, path: &str) {
+    let Some(properties) = schema.get("properties").and_then(|value| value.as_object()) else {
+        return;
+    };
+    for (name, property) in properties {
+        let here = format!("{path}.{name}");
+        let description = property
+            .get("description")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        assert!(
+            !description.trim().is_empty(),
+            "{here} needs a description so the model knows what to pass"
+        );
+        require_argument_descriptions(property, &here);
+        if let Some(items) = property.get("items") {
+            require_argument_descriptions(items, &format!("{here}[]"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_tool_argument_tells_the_model_what_to_pass() {
+    for descriptor in gyro_core::CAPABILITY_DESCRIPTORS {
+        require_argument_descriptions(
+            &desktop_capability_tool_schema(descriptor.id),
+            descriptor.id.provider_tool_name(),
+        );
+    }
+}
+
 fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
     // Domain modules own their schemas so this function keeps one delegation
     // guard per module instead of one match arm per capability.
@@ -297,6 +332,8 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
         .or_else(|| web_fetch_capability::schema(id))
         .or_else(|| browser_viewport::schema(id))
         .or_else(|| memory_capability::schema(id))
+        .or_else(|| crate::features::artifacts::capability::schema(id))
+        .or_else(|| crate::features::advisor::schema(id))
         .or_else(|| subagent_capability::schema(id))
         .or_else(|| delegated_agents::schema(id))
         .or_else(|| code_mode::schema(id))
@@ -311,15 +348,20 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
     let properties = match id {
         CapabilityId::WorkspaceList => serde_json::json!({
             "path": { "type": "string", "description": "Optional workspace-relative directory to list." },
-            "depth": { "type": "integer", "minimum": 1, "maximum": 8 },
-            "offset": { "type": "integer", "minimum": 0 },
-            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "depth": { "type": "integer", "minimum": 1, "maximum": 8, "description": "Directory levels to include, from 1 to 8, default 2." },
+            "offset": { "type": "integer", "minimum": 0, "description": "Pass nextOffset from the previous page, or start again at 0 when the tree changes." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Entries on this page, default 100, continued with nextOffset." },
             "maxBytes": workspace_result_bytes_schema()
         }),
         CapabilityId::WorkspaceSearch => serde_json::json!({
             "query": {
                 "type": "string",
-                "description": "Ripgrep regular expression. Use | for alternation and .* for wildcards."
+                "description": "Ripgrep regular expression, unless literal is true. Use | for alternation and .* for wildcards."
+            },
+            "literal": {
+                "type": "boolean",
+                "default": false,
+                "description": "Search the query as exact text; omit it for a regex, since an invalid regex does not set this."
             },
             "path": {
                 "type": "string",
@@ -344,28 +386,29 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
                 "minimum": 0,
                 "description": "Byte offset into a spill:// address. Ignored for file paths; the reply names the next offset."
             },
-            "maxBytes": workspace_result_bytes_schema()
+            "maxBytes": workspace_read_bytes_schema()
         }),
         CapabilityId::WorkspaceReadEditor => serde_json::json!({
-            "path": { "type": "string" },
-            "selectionOnly": { "type": "boolean" },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "column": { "type": "integer", "minimum": 1 },
-            "endColumn": { "type": "integer", "minimum": 1 },
-            "maxBytes": workspace_result_bytes_schema()
+            "path": { "type": "string", "description": "Workspace-relative file whose unsaved editor buffer to read." },
+            "selectionOnly": { "type": "boolean", "description": "Pass true to return only the current selection. Omit it to read the unsaved buffer." },
+            "line": { "type": "integer", "minimum": 1, "description": "First line to read, 1-based." },
+            "endLine": { "type": "integer", "minimum": 1, "description": "Last line to read, 1-based and inclusive." },
+            "column": { "type": "integer", "minimum": 1, "description": "First column on line, 1-based, in UTF-16 units." },
+            "endColumn": { "type": "integer", "minimum": 1, "description": "Last column on endLine, 1-based, in UTF-16 units." },
+            "maxBytes": workspace_read_bytes_schema()
         }),
         CapabilityId::IdeReveal => serde_json::json!({
-            "path": { "type": "string" },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "column": { "type": "integer", "minimum": 1 },
-            "endColumn": { "type": "integer", "minimum": 1 }
+            "path": { "type": "string", "description": "Workspace-relative saved file to reveal." },
+            "line": { "type": "integer", "minimum": 1, "description": "First line to reveal, 1-based. Omit to open the file without a range." },
+            "endLine": { "type": "integer", "minimum": 1, "description": "Last line to reveal, 1-based and inclusive." },
+            "column": { "type": "integer", "minimum": 1, "description": "First column, 1-based." },
+            "endColumn": { "type": "integer", "minimum": 1, "description": "Last column, 1-based." }
         }),
         CapabilityId::IdeOpenPanel => serde_json::json!({
             "panel": {
                 "type": "string",
-                "enum": ["diff", "terminal", "browser", "problems", "test-results", "output"]
+                "enum": ["diff", "terminal", "browser", "problems", "test-results", "output"],
+                "description": "Panel to open: diff, terminal, browser, problems, test-results, or output."
             }
         }),
         CapabilityId::WebSearch => serde_json::json!({
@@ -377,7 +420,7 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
             }
         }),
         CapabilityId::BrowserOpen | CapabilityId::BrowserNavigate => serde_json::json!({
-            "url": { "type": "string" },
+            "url": { "type": "string", "description": "Absolute http(s) URL. A bare host is treated as https." },
             "reveal": {
                 "type": "boolean",
                 "default": false,
@@ -388,10 +431,12 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
             "targetId": {"type":"string","description":"ID returned by gyro_browser_targets, or web"}
         }),
         CapabilityId::BrowserPreviewClick => serde_json::json!({
-            "captureId":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}
+            "captureId":{"type":"string","description":"Filename from the latest gyro_browser_capture_preview for this chat."},
+            "x":{"type":"number","description":"Horizontal pixel in that framed image, from the left."},
+            "y":{"type":"number","description":"Vertical pixel in that framed image, from the top."}
         }),
         CapabilityId::BrowserScreenshot => serde_json::json!({
-            "device": { "type": "string", "enum": ["responsive", "desktop", "tablet", "mobile"] }
+            "device": { "type": "string", "enum": ["responsive", "desktop", "tablet", "mobile"], "description": "Layout to apply before capture: responsive, desktop, tablet, or mobile, or omit to keep the current viewport." }
         }),
         CapabilityId::BrowserClick => serde_json::json!({
             "ref": { "type": "string", "description": "Element ref from read_page or find" }
@@ -410,23 +455,23 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
             "submit": { "type": "boolean", "description": "Send Enter and request form submission if the page does not handle Enter. Verify the outcome separately." }
         }),
         CapabilityId::BrowserScroll => serde_json::json!({
-            "dx": { "type": "number" },
-            "dy": { "type": "number" },
-            "ref": { "type": "string" }
+            "dx": { "type": "number", "description": "Horizontal CSS pixels. Positive scrolls right." },
+            "dy": { "type": "number", "description": "Vertical CSS pixels. Positive scrolls down." },
+            "ref": { "type": "string", "description": "Element ref from read_page or find. Omit to scroll the page." }
         }),
         CapabilityId::BrowserFormInput => serde_json::json!({
-            "ref": { "type": "string" },
+            "ref": { "type": "string", "description": "Form control ref from read_page or find." },
             "value": { "type": "string", "description": "Exact text or option value, including an empty string, or true or false as text for a checkbox or radio button." }
         }),
         CapabilityId::GithubRerunWorkflow => serde_json::json!({
-            "runId": { "type": "integer", "minimum": 1 },
-            "failedOnly": { "type": "boolean" }
+            "runId": { "type": "integer", "minimum": 1, "description": "Actions run id from gyro_github_workflow_runs." },
+            "failedOnly": { "type": "boolean", "description": "Re-run only failed jobs, which is the default, or pass false to re-run the whole run." }
         }),
         CapabilityId::GithubCreatePullRequest => serde_json::json!({
-            "title": { "type": "string" },
-            "body": { "type": "string" },
-            "base": { "type": "string" },
-            "draft": { "type": "boolean" }
+            "title": { "type": "string", "description": "Pull request title collaborators will see." },
+            "body": { "type": "string", "description": "Pull request description, or omit for an empty body." },
+            "base": { "type": "string", "description": "Base branch to merge into, or omit for the repository default." },
+            "draft": { "type": "boolean", "description": "Open as a draft, default false." }
         }),
         CapabilityId::ToolCatalog => serde_json::json!({
             "prefix": {
@@ -614,6 +659,7 @@ pub(crate) fn capability_mcp_response(
             result.capability_id.as_str(),
             result.capability_id.provider_tool_name(),
             &mut result.data,
+            response.exact_workspace_page,
         );
         let mut payload = serde_json::json!({
             "callId": result.call_id,
@@ -680,11 +726,20 @@ pub fn run_provider_capability_server() -> anyhow::Result<()> {
     let paths = desktop_provider_ipc_paths()?;
     let allow_delegation =
         context.allow_delegation && delegated_agents::can_delegate(&context.session_id);
+    let allow_advisor = crate::features::advisor::can_advertise_advisor_tool(&context.session_id);
+    let mut tools =
+        provider_tool_batch::mcp_tools_for(context.mode, allow_delegation, context.compact_catalog);
+    if !allow_advisor {
+        tools.retain(|tool| {
+            tool.get("name").and_then(serde_json::Value::as_str)
+                != Some(CapabilityId::AdvisorConsult.provider_tool_name())
+        });
+    }
     provider_mcp::serve(
         &mut std::io::stdin().lock(),
         std::io::stdout(),
         "gyro-provider-capabilities",
-        provider_tool_batch::mcp_tools_for(context.mode, allow_delegation, context.compact_catalog),
+        tools,
         |params| desktop_capability_tool_call(&paths, &context, params),
     )
 }

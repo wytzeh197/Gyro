@@ -96,10 +96,12 @@ def now_ms():
 # ---------- files ----------
 
 def write_json(path, value):
-    temp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as handle:
         json.dump(value, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(str(temp), str(path))
 
 
@@ -246,6 +248,16 @@ def process_start(pid):
         stat = Path("/proc/%d/stat" % pid).read_text()
         return stat[stat.rindex(")") + 2:].split()[19]
     except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = subprocess.check_output(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+        return out or None
+    except (OSError, subprocess.SubprocessError):
         return None
 
 
@@ -323,21 +335,25 @@ def descendants(root):
 def kill_tree(proc, grace=KILL_GRACE_SECONDS):
     """Stops the agent, its process group and every descendant we can find."""
     pid = proc.pid
-    known = descendants(pid)
+    known = {child: process_identity(child) for child in descendants(pid)}
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        known |= descendants(pid)
+        for child in descendants(pid):
+            known.setdefault(child, process_identity(child))
         try:
             os.killpg(pid, sig)
         except (ProcessLookupError, PermissionError):
             pass
-        for child in list(known):
+        for child, ident in list(known.items()):
+            if not alive(ident):
+                known.pop(child, None)
+                continue
             try:
                 os.kill(child, sig)
             except (ProcessLookupError, PermissionError):
-                known.discard(child)
+                known.pop(child, None)
         deadline = time.monotonic() + grace
         while time.monotonic() < deadline:
-            if proc.poll() is not None and not any(alive({"pid": child}) for child in known):
+            if proc.poll() is not None and not any(alive(ident) for ident in known.values()):
                 return
             time.sleep(0.05)
 
@@ -510,15 +526,18 @@ def cmd_start(spec):
     branch = "gyro/cloud/" + run["id"]
     private_dir(RUNS)
     run_dir.mkdir(mode=0o700)
+    proc = None
+    events_lock_fd = None
     try:
         git("worktree", "add", "--quiet", "-b", branch, "--", str(run_dir / "work"), base_commit, cwd=repo)
         write_json(run_dir / "spec.json", run)
+        events_lock_fd = os.open(str(run_dir / "events.jsonl"), os.O_WRONLY | os.O_CREAT, 0o600)
+        fcntl.flock(events_lock_fd, fcntl.LOCK_EX)
         status = {"id": run["id"], "project": run["project"], "cli": run["cli"], "state": "starting",
                   "created_at": now_ms(), "updated_at": now_ms(), "base_commit": base_commit,
                   "result_branch": branch, "exit_code": None, "result_commit": None, "changed": None,
                   "reason": None}
         write_json(run_dir / "status.json", status)
-        os.close(os.open(str(run_dir / "events.jsonl"), os.O_WRONLY | os.O_CREAT, 0o600))
         log_fd = os.open(str(run_dir / "runner.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             proc = subprocess.Popen(
@@ -530,9 +549,16 @@ def cmd_start(spec):
             os.close(log_fd)
         write_json(run_dir / "pid.json", process_identity(proc.pid))
     except Exception:
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
         remove_run(run_dir, repo, run["id"], keep_branch=False)
         raise
     finally:
+        if events_lock_fd is not None:
+            os.close(events_lock_fd)
         if lock_fd is not None:
             os.close(lock_fd)  # The supervisor holds its own copy of the lock.
     return {"id": run["id"], "pid": proc.pid, "base_commit": base_commit, "result_branch": branch}
@@ -568,8 +594,12 @@ class Supervisor(object):
             if self.written + len(data) > self.run["max_log_bytes"]:
                 self.truncated = True
                 data = (json.dumps({"t": now_ms(), "kind": "truncated"}) + "\n").encode("utf-8")
-        self.events.write(data)
-        self.written += len(data)
+        fcntl.flock(self.events.fileno(), fcntl.LOCK_EX)
+        try:
+            self.events.write(data)
+            self.written += len(data)
+        finally:
+            fcntl.flock(self.events.fileno(), fcntl.LOCK_UN)
 
     def out_line(self, raw, cut=False):
         line = raw.decode("utf-8", "replace").rstrip("\r")
@@ -584,8 +614,15 @@ class Supervisor(object):
         self.status.update(fields)
         self.status["state"] = state
         self.status["updated_at"] = now_ms()
-        write_json(self.dir / "status.json", self.status)
-        self.emit("state", state=state)
+        record = {"t": now_ms(), "kind": "state", "state": state}
+        data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+        fcntl.flock(self.events.fileno(), fcntl.LOCK_EX)
+        try:
+            write_json(self.dir / "status.json", self.status)
+            self.events.write(data)
+            self.written += len(data)
+        finally:
+            fcntl.flock(self.events.fileno(), fcntl.LOCK_UN)
 
     def execute(self):
         run = self.run
@@ -695,9 +732,14 @@ def status_of(run_id):
         try:
             fcntl.flock(events, fcntl.LOCK_EX)
             status = read_json(run_dir / "status.json")
-            if status["state"] in ACTIVE:
+            if status["state"] in ACTIVE and not alive(read_json(run_dir / "pid.json")):
                 agent = status.get("agent")
                 if agent and alive(agent):
+                    for child in descendants(agent["pid"]):
+                        try:
+                            os.kill(child, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
                     try:
                         os.killpg(agent["pid"], signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
@@ -768,7 +810,10 @@ def cmd_stop(run_id):
             return status
         time.sleep(0.1)
     if alive(supervisor):
-        os.kill(supervisor["pid"], signal.SIGKILL)
+        try:
+            os.kill(supervisor["pid"], signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         time.sleep(0.2)
     return status_of(run_id)
 

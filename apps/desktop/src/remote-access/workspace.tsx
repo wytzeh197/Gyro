@@ -1,27 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
+  Dialog,
   Empty,
+  Input,
   Spinner,
   ChatSurface,
   confirmAction,
   ChatFileActionsContext,
   type ChatAttachment,
+  type ChatSidePanelId,
+  type CodeReviewRuntime,
   type ChatEnvironmentRemote,
   type GyroConfig,
   type ProviderId,
   type ReasoningEffort,
+  type WorkspaceFile,
 } from "@gyro-dev/ui";
 import {
   RemoteAccessSlots,
   useRemoteWorkspaceSlots,
 } from "../../../../packages/ui/src/remote-access-context";
 import {
-  FolderOpen,
+  Brain, CalendarClock, CirclePlay, FileText, FolderOpen, Globe, Layers, Monitor, Shapes,
   GitBranch,
   Terminal,
 } from "@gyro-dev/ui/icons";
 import { useRemoteAccess, useRemoteTheme } from "./context";
+import { createProjectMemoryClient } from "../project-memory-client";
+import { ProjectActivity, ProjectArtifacts, ProjectBrowser, ProjectPreview } from "./project-tools";
 import { useRemoteWorkspace } from "./use-workspace";
 import { useRemoteAttachments } from "./attachments";
 import { RemoteFiles, RemoteGit, RemoteTerminals } from "./workspace-panels";
@@ -68,9 +75,41 @@ const PANELS = [
   { id: "files", label: "Files", Icon: FolderOpen },
   { id: "git", label: "Source Control", Icon: GitBranch },
   { id: "terminal", label: "Terminal", Icon: Terminal },
+  { id: "canvas", label: "Canvas", Icon: Shapes },
+  { id: "browser", label: "Browser", Icon: Globe },
+  { id: "appPreview", label: "App Preview", Icon: Monitor },
+  { id: "output", label: "Output", Icon: Terminal },
+  { id: "problems", label: "Problems", Icon: FileText },
+  { id: "test-results", label: "Test results", Icon: CirclePlay },
+  { id: "tasks", label: "Run and test", Icon: CirclePlay },
+  { id: "artifacts", label: "Artifacts", Icon: Layers },
+  { id: "memory", label: "Project memory", Icon: Brain },
+  { id: "review", label: "Review", Icon: GitBranch },
+  { id: "automations", label: "Automations", Icon: CalendarClock },
+  { id: "agents", label: "Agents", Icon: FileText },
 ] as const;
 
 import type { RemoteSelection } from "./catalog";
+
+function WatchingChat({host, selection, focus, close}: {
+  host: Peer; selection: RemoteSelection; focus(): void; close(): void;
+}) {
+  const pane = useRemoteWorkspace(host.id, selection, true);
+  const session = pane.data.snapshot?.session;
+  return <section className="gyro-remote-watching" aria-label="Second chat">
+    <div className="gyro-remote-actions">
+      <Button size="sm" variant="outline" onClick={focus}>Work in this chat</Button>
+      <Button size="sm" variant="ghost" onClick={close}>Close split</Button>
+    </div>
+    {session ? <ChatSurface config={configFromHost(pane.data.info)} events={pane.events}
+      sessionTitle={session.title} workspacePath={session.workspacePath}
+      isTiled paneKey={JSON.stringify([host.id, session.id, "watch"])}
+      draft={pane.view.drafts[session.id] ?? ""} onDraftChange={() => {}}
+      onSend={() => {}} composerBlockedReason="Select Work in this chat to send a message."
+      isComposerSending={pane.data.snapshot?.running} isToolPanelAvailable={false} /> :
+      <p role="status">{pane.error ?? "Opening chat…"}</p>}
+  </section>;
+}
 
 export default function RemoteWorkspace({
   host,
@@ -99,8 +138,13 @@ export default function RemoteWorkspace({
     () => setSelected(undefined),
     [selection.projectId, selection.sessionId],
   );
+  const [artifact, setArtifact] = useState<{sessionId:string; artifactId:string}>();
   const [worktree, setWorktree] = useState(false);
   const [chatMode, setChatMode] = useState<"normal" | "plan">("normal");
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const [filePickerQuery, setFilePickerQuery] = useState("");
+  const [filePickerItems, setFilePickerItems] = useState<WorkspaceFile[]>([]);
+  const [filePickerLoading, setFilePickerLoading] = useState(false);
   const selectionRef = useRef(selection.sessionId);
   selectionRef.current = selection.sessionId;
   const homeDraftKey = `new:${view.projectId ?? ""}`;
@@ -118,7 +162,10 @@ export default function RemoteWorkspace({
   }, [selection]);
   // The chat's Environment card holds the connection and remote tools. A
   // tool panel takes its place on the right; the top bar brings it back.
-  const [environmentOpen, setEnvironmentOpen] = useState(true);
+  const [environmentOpen, setEnvironmentOpen] = useState(!selection.splitSessionId);
+  const [choosingSplit, setChoosingSplit] = useState(false);
+  const splitId = data.info?.capabilities.includes("multiWatch") && selection.splitSessionId !== view.sessionId
+    ? selection.splitSessionId : undefined;
   // A prompt typed on the home composer waits here until its new chat is
   // open and owned, then goes through the normal submit path.
   const [queued, setQueued] = useState<{
@@ -147,11 +194,45 @@ export default function RemoteWorkspace({
   );
   const selectedProject = data.projects.find((p) => p.id === view.projectId);
   const panel = view.panel;
+  const toolsAvailable = data.info?.capabilities.includes("projectWorkbench") === true;
+  const companionTab = panel === "canvas" || panel === "review" || panel === "memory" || panel === "plan" || panel === "trace" ? panel : undefined;
+  const toolSession = session?.id;
+  const projectClients = useMemo(() => {
+    if (!toolSession || !toolsAvailable) return;
+    const client = workspace.client;
+    const key = JSON.stringify([client.hostId, toolSession]);
+    const subscribe = (callback: () => void) => {
+      const refresh = () => { if (document.visibilityState === "visible") callback(); };
+      const timer = window.setInterval(refresh, 10_000);
+      window.addEventListener("focus", refresh);
+      return () => { window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+    };
+    const reviews: CodeReviewRuntime = {key, subscribe, request: (action, payload, rootId) =>
+      client.projectTool(toolSession, "reviews", action, payload, rootId)};
+    return {reviews, memory: createProjectMemoryClient(key,
+      (action, rootId, payload) => client.projectTool(toolSession, "memory", action, payload, rootId), subscribe)};
+  }, [workspace.client, toolsAvailable, toolSession]);
   const pendingSubmission = session
     ? view.pendingSubmissions[session.id]
     : undefined;
   const approvals = session ? (data.snapshot?.approvals ?? []) : [];
   const mutations = session ? (data.snapshot?.mutations ?? []) : [];
+  const ownDeviceId = host.id.startsWith("ssh:")
+    ? access.status?.sshClientId
+    : access.status?.deviceId;
+  const control = data.snapshot?.control;
+  const otherControlOwner =
+    session && control && ownDeviceId && control.owner !== ownDeviceId
+      ? control.owner
+      : undefined;
+  const controlRequestedBy =
+    session &&
+    control &&
+    ownDeviceId &&
+    control.owner === ownDeviceId &&
+    control.requestedBy
+      ? control.requestedBy
+      : undefined;
   const canDecide = canAct && online && !busy;
   const modelOptions =
     data.info?.providers.flatMap((p) =>
@@ -206,8 +287,19 @@ export default function RemoteWorkspace({
       setQueued({ sessionId: id, text, model: chosenModel, attachments, mode });
     }
   };
-  const openPanel = (value: (typeof PANELS)[number]["id"]) =>
+  const openPanel = (value: typeof view.panel) =>
     setView((previous) => ({ ...previous, panel: value }));
+  useEffect(() => {
+    if (selection.toolIntent) setView(previous => ({...previous, panel: selection.toolIntent!.panel}));
+  }, [selection.toolIntent, setView]);
+  const openWorkbenchPanel = (id: ChatSidePanelId) => {
+    if (id === "environment" || id === "tools") { openPanel("chat"); setEnvironmentOpen(true); return; }
+    if (id === "plan" || id === "trace") { openPanel(id); return; }
+    if (id === "changes") { openPanel("git"); return; }
+    const chosen = PANELS.find(row => row.id === id);
+    if (chosen) openPanel(chosen.id);
+    else workspace.setError("This tool is unavailable in this host session.");
+  };
   const toggleEnvironment = () => {
     if (panel !== "chat") {
       setView((previous) => ({ ...previous, panel: "chat" }));
@@ -296,6 +388,30 @@ export default function RemoteWorkspace({
         </Button>
       </div>
     ) : null,
+    controlRequestedBy && session ? (
+      <div
+        key="control-request"
+        className="gyro-remote-banner is-warning"
+        role="status"
+      >
+        <span>Another device asked for control of this session.</span>
+        <span className="gyro-remote-spacer" />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!online || busy}
+          onClick={() =>
+            void run({
+              op: "transferControl",
+              sessionId: session.id,
+              peerId: controlRequestedBy,
+            })
+          }
+        >
+          Transfer control
+        </Button>
+      </div>
+    ) : null,
     ...approvals.map((approval, index) => (
       <CommandApprovalCard
         key={approval.id}
@@ -335,6 +451,17 @@ export default function RemoteWorkspace({
           .filter(Boolean)
           .join(" · "),
         notices: [
+          ...(otherControlOwner
+            ? [
+                {
+                  id: "control-owner",
+                  text:
+                    otherControlOwner === "local"
+                      ? `Controlled on ${host.name}. Sending a message or editing takes control.`
+                      : "Controlled on another device. Sending a message or editing takes control.",
+                },
+              ]
+            : []),
           ...(workspace.storageWarning
             ? [
                 {
@@ -355,6 +482,9 @@ export default function RemoteWorkspace({
             }))
           : [],
         actions: [
+          ...(online && data.info?.capabilities.includes("multiWatch") && data.sessions.length > 1 ? [{
+            id:"split", label:"Split chat", onClick:() => setChoosingSplit(true),
+          }] : []),
           ...(!online
             ? [
                 {
@@ -384,11 +514,23 @@ export default function RemoteWorkspace({
         primary={canAct && !approvals.length}
         onDecide={(id, decision) => decide(id, "mutation", decision)}
       />
-    ) : session && panel !== "chat" ? (
+    ) : session && panel !== "chat" && (!companionTab || !toolsAvailable) ? (
       <aside
         className="gyro-remote-side"
         aria-label={PANELS.find((p) => p.id === panel)?.label}
       >
+        {!toolsAvailable && !["files","git","terminal"].includes(panel) ? (
+          <p role="status">Update Gyro on {host.name} to use this tool.</p>
+        ) : <>
+          {panel === "artifacts" && <ProjectArtifacts client={workspace.client} session={session} handoff={artifact} clearHandoff={() => setArtifact(undefined)}
+            sessions={data.sessions} openChat={id => access.selectRemote({hostId:host.id, projectId:view.projectId, sessionId:id})} />}
+          {panel === "browser" && <ProjectBrowser key={session.id} client={workspace.client} session={session} />}
+          {panel === "appPreview" && <ProjectPreview key={session.id} client={workspace.client} session={session} />}
+          {(panel === "tasks" || panel === "output" || panel === "problems" || panel === "test-results" || panel === "automations" || panel === "agents") && (
+            <ProjectActivity key={session.id + panel} client={workspace.client} session={session} tool={panel}
+              openChat={id => access.selectRemote({hostId:host.id, projectId:view.projectId, sessionId:id})} />
+          )}
+        </>}
         {panel === "files" && (
           <RemoteFiles
             workspace={workspace}
@@ -420,7 +562,28 @@ export default function RemoteWorkspace({
       "select-media": "media", "add-context": "workspace-file", "select-file": "workspace-file",
     } as const;
     if (action in picker) {
-      void media.pick(picker[action as keyof typeof picker]);
+      const kind = picker[action as keyof typeof picker];
+      if (kind === "workspace-file" && session && online) {
+        setFilePickerQuery("");
+        setFilePickerOpen(true);
+        const loaded = data.files.filter((item) => item.kind === "file");
+        if (loaded.length) {
+          setFilePickerItems(loaded);
+          setFilePickerLoading(false);
+        } else {
+          setFilePickerItems([]);
+          setFilePickerLoading(true);
+          void workspace.client
+            .request<WorkspaceFile[]>({ op: "files", sessionId: session.id })
+            .then((files) => {
+              setFilePickerItems(files.filter((item) => item.kind === "file"));
+            })
+            .catch((reason) => workspace.setError(String(reason)))
+            .finally(() => setFilePickerLoading(false));
+        }
+        return;
+      }
+      void media.pick(kind);
       return;
     }
     if (action === "set-chat-mode-normal" || action === "set-chat-mode-plan") {
@@ -473,6 +636,19 @@ export default function RemoteWorkspace({
   };
   const content = (
     <div className="gyro-remote-workspace">
+      {choosingSplit && <label className="gyro-remote-actions">Open beside this chat
+        <select autoFocus defaultValue="" onChange={e => {
+          if (e.target.value) {
+            setEnvironmentOpen(false);
+            access.selectRemote({...selection, splitSessionId:e.target.value});
+          }
+          setChoosingSplit(false);
+        }}>
+          <option value="">Select chat…</option>
+          {data.sessions.filter(s => s.id !== view.sessionId).map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
+        </select>
+        <Button size="sm" variant="ghost" onClick={() => setChoosingSplit(false)}>Cancel</Button>
+      </label>}
       {!session && workspace.loading && (
         <div className="gyro-remote-empty" role="status">
           <p><Spinner decorative size="xs" /> Connecting to {host.name}…</p>
@@ -534,7 +710,7 @@ export default function RemoteWorkspace({
       )}
       {session && (
         <div
-          className={`gyro-remote-split${side ? (mutations.length && !readOnly ? " has-review" : " has-side") : ""}`}
+          className={`gyro-remote-split${splitId ? " has-split-chat" : ""}${side ? (mutations.length && !readOnly ? " has-review" : " has-side") : ""}`}
         >
           <div className={`gyro-remote-chat${readOnly ? " is-readonly" : ""}`}>
             <ChatFileActionsContext.Provider
@@ -593,7 +769,21 @@ export default function RemoteWorkspace({
                 onToggleEnvironmentRail={toggleEnvironment}
                 chatNotice={chatNotice}
                 isComposerSending={Boolean(data.snapshot?.running)}
-                isToolPanelAvailable={false}
+                isToolPanelAvailable={true}
+                activeChatPanel={toolsAvailable ? companionTab : undefined}
+                companionTabs={companionTab && companionTab !== "plan" && companionTab !== "trace" ? [companionTab] : []}
+                onOpenCompanionTab={openWorkbenchPanel}
+                onSelectChatPanel={openWorkbenchPanel}
+                onCloseCompanionTab={() => openPanel("chat")}
+                onCloseCompanionDock={() => openPanel("chat")}
+                onOpenArtifactsPage={toolsAvailable ? artifactId => {
+                  if (artifactId) setArtifact({ sessionId: session.id, artifactId });
+                  openPanel("artifacts");
+                } : undefined}
+                projectMemory={projectClients?.memory}
+                codeReviews={projectClients?.reviews}
+                onToggleToolPanel={() => openPanel(panel === "terminal" ? "chat" : "terminal")}
+                onOpenToolPanel={tab => openPanel(tab === "diff" ? "git" : tab)}
                 onOpenCompanionFile={(path) =>
                   void workspace.openRemoteFile(path)
                 }
@@ -636,6 +826,10 @@ export default function RemoteWorkspace({
             </ChatFileActionsContext.Provider>
           </div>
           {side}
+          {splitId && <WatchingChat key={splitId} host={host}
+            selection={{hostId:host.id, projectId:view.projectId, sessionId:splitId}}
+            close={() => access.selectRemote({...selection, splitSessionId:undefined})}
+            focus={() => access.selectRemote({...selection, sessionId:splitId, splitSessionId:session.id})} />}
         </div>
       )}
     </div>
@@ -654,6 +848,85 @@ export default function RemoteWorkspace({
       }}
     >
       {content}
+      <Dialog.Root
+        open={filePickerOpen}
+        onOpenChange={setFilePickerOpen}
+      >
+        <Dialog.Content className="gyro-remote-file-picker-dialog" size="md">
+          <Dialog.Title>Attach host project file</Dialog.Title>
+          <div className="gyro-remote-file-picker">
+            <Input
+              className="gyro-settings-input"
+              aria-label="Filter host project files"
+              placeholder="Filter files or type a relative path…"
+              value={filePickerQuery}
+              onChange={(event) => setFilePickerQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && filePickerQuery.trim()) {
+                  event.preventDefault();
+                  const q = filePickerQuery.trim().toLowerCase();
+                  const match = filePickerItems.find((file) =>
+                    file.path.toLowerCase().includes(q),
+                  );
+                  media.attachWorkspaceFile(
+                    match?.path ?? filePickerQuery.trim(),
+                  );
+                  setFilePickerOpen(false);
+                }
+              }}
+              autoFocus
+              spellCheck={false}
+            />
+            <div className="gyro-remote-file-picker-list" role="listbox" aria-label="Host project files">
+              {filePickerLoading ? (
+                <p className="gyro-remote-meta" role="status">
+                  <Spinner decorative size="xs" /> Loading files from {host.name}…
+                </p>
+              ) : (
+                (() => {
+                  const q = filePickerQuery.trim().toLowerCase();
+                  const filtered = (
+                    q
+                      ? filePickerItems.filter((file) =>
+                          file.path.toLowerCase().includes(q),
+                        )
+                      : filePickerItems
+                  ).slice(0, 100);
+                  if (!filtered.length) {
+                    return (
+                      <p className="gyro-remote-meta">
+                        {q
+                          ? "No matching files found. Press Enter to attach this relative path."
+                          : "No files available."}
+                      </p>
+                    );
+                  }
+                  return filtered.map((file) => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      role="option"
+                      aria-selected={false}
+                      className="gyro-sidebar-row"
+                      onClick={() => {
+                        media.attachWorkspaceFile(file.path);
+                        setFilePickerOpen(false);
+                      }}
+                    >
+                      {file.path}
+                    </button>
+                  ));
+                })()
+              )}
+            </div>
+            <div className="gyro-remote-actions is-end">
+              <Dialog.Close render={<Button variant="outline" size="sm" />}>
+                Cancel
+              </Dialog.Close>
+            </div>
+          </div>
+        </Dialog.Content>
+      </Dialog.Root>
     </RemoteAccessSlots.Provider>
   );
 }

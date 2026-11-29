@@ -102,6 +102,7 @@ pub(crate) fn resolve_pane_governance(
     let session_id = session.id.to_string();
 
     let bound = BoundProviderCapabilityContext {
+        model_id: session.model_id.clone(),
         session_id: session_id.clone(),
         turn_id: None,
         provider_id: provider_id.to_string(),
@@ -118,6 +119,7 @@ pub(crate) fn resolve_pane_governance(
             &store.get_project_capability_policy(&workspace_key)?,
             CapabilityRunMode::Normal,
         ),
+        root_policies: Default::default(),
         workspace_context: app
             .state::<CapabilityIdeEvidenceManager>()
             .evidence

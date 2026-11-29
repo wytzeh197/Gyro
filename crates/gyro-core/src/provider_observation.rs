@@ -1,7 +1,7 @@
 //! Numeric observations of generation requests and native provider attempts. The collector follows a
 //! blocking turn worker and survives error paths; it never retains request text.
 use crate::{
-    chat_http::{ChatField, ChatPayload},
+    chat_http::{ChatField, ChatPayload, ChatTools, PreparedToolCatalog},
     efficiency::context::Attribution,
     timing, UsageTokens,
 };
@@ -38,6 +38,9 @@ pub struct Summary {
     pending_retirement_observed: bool,
     #[serde(skip)]
     previous_native: Option<UsageTokens>,
+    /// A local decision stopped dispatch before the next request was started.
+    #[serde(skip)]
+    pub owned_request_blocked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -241,7 +244,11 @@ pub fn snapshot() -> Option<Summary> {
                     add_usage(&mut summary.tokens, tokens);
                 }
                 summary.unmeasured_content = summary.tokens.is_some_and(|tokens| !tokens.measured);
-            } else if summary.requests == summary.rejected && summary.tokens.is_none() {
+            }
+            if summary.tokens.is_none()
+                && (summary.owned_request_blocked
+                    || (summary.requests > 0 && summary.requests == summary.rejected))
+            {
                 // No generation was observed. Keep this explicit so the ledger
                 // does not fall back to charging an estimate of the user prompt.
                 summary.tokens = Some(UsageTokens::unavailable(
@@ -253,6 +260,18 @@ pub fn snapshot() -> Option<Summary> {
                 .map(|tokens| tokens.with_scope(crate::usage::UsageScope::Turn));
             summary
         })
+    })
+}
+
+pub(crate) fn before_owned_request(
+    check: &mut impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    check().inspect_err(|_| {
+        ACTIVE.with(|slot| {
+            if let Some(summary) = slot.borrow_mut().as_mut() {
+                summary.owned_request_blocked = true;
+            }
+        });
     })
 }
 
@@ -307,6 +326,7 @@ pub struct Request {
 pub(crate) struct ChatObservation<'a> {
     messages: &'a [Value],
     tools: Option<&'a [Value]>,
+    prepared_tools: Option<&'a PreparedToolCatalog>,
     array_size: OnceCell<ChatArraySize>,
     attribution: OnceCell<Attribution>,
 }
@@ -319,16 +339,26 @@ struct ChatArraySize {
 
 impl<'a> ChatObservation<'a> {
     pub(crate) fn new(payload: &ChatPayload<'a>) -> Self {
-        Self::for_arrays(
+        Self::new_with_catalog(
             payload.array("messages").unwrap_or_default(),
             payload.array("tools"),
+            payload.prepared_tools(),
         )
     }
 
-    pub(crate) fn for_arrays(messages: &'a [Value], tools: Option<&'a [Value]>) -> Self {
+    pub(crate) fn for_tools(messages: &'a [Value], tools: &'a impl ChatTools) -> Self {
+        Self::new_with_catalog(messages, Some(tools.values()), tools.prepared())
+    }
+
+    fn new_with_catalog(
+        messages: &'a [Value],
+        tools: Option<&'a [Value]>,
+        prepared_tools: Option<&'a PreparedToolCatalog>,
+    ) -> Self {
         Self {
             messages,
             tools,
+            prepared_tools,
             array_size: OnceCell::new(),
             attribution: OnceCell::new(),
         }
@@ -353,7 +383,12 @@ impl<'a> ChatObservation<'a> {
             .into_iter()
             .flatten()
             {
-                let (chars, hidden) = array_elements_size(values);
+                let (chars, hidden) =
+                    if let Some(prepared) = self.prepared_tools.filter(|_| key == "tools") {
+                        prepared.content_size()
+                    } else {
+                        array_elements_size(values)
+                    };
                 size.content_chars = size.content_chars.saturating_add(chars);
                 // Quoted key, separator and array brackets, then one separator
                 // per entry, matching the existing usage estimate.
@@ -388,7 +423,13 @@ impl<'a> ChatObservation<'a> {
             },
             || {
                 self.attribution
-                    .get_or_init(|| Attribution::from_parts(self.messages, self.tools))
+                    .get_or_init(|| match self.prepared_tools {
+                        Some(prepared) => Attribution::from_parts_with_tool_chars(
+                            self.messages,
+                            prepared.schema_chars(),
+                        ),
+                        None => Attribution::from_parts(self.messages, self.tools),
+                    })
                     .clone()
             },
         )
@@ -556,7 +597,11 @@ pub fn text_size(value: &Value) -> (usize, bool) {
         }),
         Value::Null | Value::Bool(true) => (4, false),
         Value::Bool(false) => (5, false),
-        Value::Number(_) => (value.to_string().len(), false),
+        Value::Number(number) => (
+            crate::json_bytes::serialized_json_bytes(number)
+                .unwrap_or_else(|_| value.to_string().len()),
+            false,
+        ),
     }
 }
 
@@ -573,7 +618,7 @@ fn text_array_size(items: &[Value]) -> (usize, bool) {
     (chars.saturating_add(items.len()).saturating_add(2), unknown)
 }
 
-fn array_elements_size(items: &[Value]) -> (usize, bool) {
+pub(crate) fn array_elements_size(items: &[Value]) -> (usize, bool) {
     items
         .iter()
         .map(text_size)
@@ -860,6 +905,23 @@ mod tests {
     }
 
     #[test]
+    fn text_size_counts_numbers_as_compact_json() {
+        for literal in [
+            "0",
+            "-0.0",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "0.125",
+            "-0.125",
+            "1.2e-200",
+            "1.2e200",
+        ] {
+            let value: Value = serde_json::from_str(literal).unwrap();
+            assert_eq!(text_size(&value), (value.to_string().len(), false));
+        }
+    }
+
+    #[test]
     fn borrowed_prompt_accounting_matches_json_accounting() {
         let parts = vec![
             serde_json::json!({"type":"text","text":"Inspect café 🦀."}),
@@ -898,11 +960,19 @@ mod tests {
             {"type":"image_url","image_url":{"url":"data:image/png;base64,fixture"}}
         ]})];
         let tools = vec![serde_json::json!({"type":"function", "function":{
-            "name":"read", "parameters":{"additionalProperties":false,"default":null,
+            "name":"read", "description":"Read a value such as \"café 🦀\".\nUse the original text.", "parameters":{"additionalProperties":false,"default":null,
                 "properties":{"limit":{"type":"integer","maximum":10}}}
         }})];
-        for schemas in [None, Some(tools.as_slice())] {
-            let mut payload = ChatPayload::new(&messages, schemas);
+        let prepared = PreparedToolCatalog::new(tools.clone());
+        for (schemas, tool_field) in [
+            (None, None),
+            (Some(tools.as_slice()), Some(ChatField::Array(&tools))),
+            (
+                Some(tools.as_slice()),
+                Some(ChatField::PreparedTools(&prepared)),
+            ),
+        ] {
+            let mut payload = ChatPayload::new(&messages, tool_field);
             payload.insert("stream", true.into());
             payload.insert("model", "fixture".into());
             let stream_options = serde_json::json!({"include_usage":true});
@@ -945,6 +1015,10 @@ mod tests {
             assert_eq!(borrowed["rejected"], 1);
             assert_eq!(borrowed["unmeasuredContent"], true);
         }
+        assert_eq!(
+            crate::efficiency::cache_plan::openai_prefix_key_for(&messages, &Some(&prepared)),
+            crate::efficiency::cache_plan::openai_prefix_key_for(&messages, &Some(&tools)),
+        );
     }
 
     #[test]

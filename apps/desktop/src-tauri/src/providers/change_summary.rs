@@ -10,9 +10,9 @@ use crate::{
     workspace::files::workspace_root,
 };
 use gyro_core::{
-    build_summary_prompt, fallback_summary, file_review_content_hash, parse_summary_response,
-    FileChangeInput, FileChangeSummary, SessionStore, SummarySource, UsageOrigin,
-    CHANGE_SUMMARY_SYSTEM_PROMPT, MAX_SUMMARY_FILES,
+    build_summary_prompt, fallback_summary, file_review::summary_evidence_key,
+    file_review_content_hash, parse_summary_response, FileChangeInput, FileChangeSummary,
+    SessionStore, SummarySource, UsageOrigin, CHANGE_SUMMARY_SYSTEM_PROMPT, MAX_SUMMARY_FILES,
 };
 use serde::Deserialize;
 use std::{
@@ -118,8 +118,8 @@ fn summarize_changes(
         return Ok(Vec::new());
     }
 
-    // The hash is the identity of the reviewed content: it is what lets a
-    // summary be bought once, and what retires it the moment the file moves on.
+    // The exact diff still identifies the review decision. The summary cache
+    // can reuse evidence when Git changed only the enclosing object IDs.
     let hashes: Vec<String> = files
         .iter()
         .map(|file| file_review_content_hash(&file.path, &file.diff))
@@ -127,7 +127,10 @@ fn summarize_changes(
     let wanted: Vec<(String, String)> = files
         .iter()
         .zip(&hashes)
-        .map(|(file, hash)| (file.path.clone(), hash.clone()))
+        .map(|(file, hash)| {
+            let key = summary_evidence_key(&file.path, &file.diff).unwrap_or_else(|| hash.clone());
+            (file.path.clone(), key)
+        })
         .collect();
 
     let mut resolved: HashMap<String, FileChangeSummary> = store
@@ -136,10 +139,25 @@ fn summarize_changes(
         .into_iter()
         .map(|summary| (summary.path.clone(), summary))
         .collect();
+    let legacy: Vec<_> = wanted
+        .iter()
+        .zip(&hashes)
+        .filter(|((path, key), hash)| key != *hash && !resolved.contains_key(path))
+        .map(|((path, _), hash)| (path.clone(), hash.clone()))
+        .collect();
+    if !legacy.is_empty() {
+        for summary in store
+            .cached_file_change_summaries(workspace_key, &legacy)
+            .map_err(to_string)?
+        {
+            resolved.insert(summary.path.clone(), summary);
+        }
+    }
 
     let missing: Vec<_> = wanted
-        .into_iter()
+        .iter()
         .filter(|(path, _)| !resolved.contains_key(path))
+        .cloned()
         .collect();
     let mut pending: Vec<_> = files
         .iter()
@@ -193,12 +211,13 @@ fn summarize_changes(
                 Ok(raw) => {
                     let mut fresh: Vec<FileChangeSummary> = Vec::new();
                     for (path, summary) in parse_summary_response(&raw, &requested) {
-                        let Some(index) = files.iter().position(|file| file.path == path) else {
+                        let Some((_, key)) = wanted.iter().find(|(wanted, _)| *wanted == path)
+                        else {
                             continue;
                         };
                         fresh.push(FileChangeSummary {
                             path,
-                            content_hash: hashes[index].clone(),
+                            content_hash: key.clone(),
                             summary,
                             source: SummarySource::Provider,
                         });
@@ -236,16 +255,17 @@ fn summarize_changes(
     Ok(files
         .into_iter()
         .zip(hashes)
-        .map(|(file, content_hash)| {
-            resolved.remove(&file.path).unwrap_or_else(|| {
-                let summary = fallback_summary(&file.diff, file.additions, file.deletions);
-                FileChangeSummary {
-                    path: file.path.clone(),
-                    content_hash,
-                    summary,
-                    source: SummarySource::Fallback,
-                }
-            })
+        .map(|(file, content_hash)| match resolved.remove(&file.path) {
+            Some(summary) => FileChangeSummary {
+                content_hash,
+                ..summary
+            },
+            None => FileChangeSummary {
+                path: file.path.clone(),
+                content_hash,
+                summary: fallback_summary(&file.diff, file.additions, file.deletions),
+                source: SummarySource::Fallback,
+            },
         })
         .collect())
 }
@@ -273,6 +293,7 @@ pub(crate) fn run_change_summary_call(
         model_id: request.model_id.clone(),
         model_label: request.model_label.clone(),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -342,6 +363,126 @@ mod tests {
         thread,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn review_without_a_diff_uses_counts_without_calling_the_provider() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(gyro_core::GyroPaths::from_base_dir(
+            temp.path().join("data"),
+        ))
+        .unwrap();
+        let file = FileChangeInput {
+            path: "a.rs".into(),
+            diff: String::new(),
+            additions: 2,
+            deletions: 1,
+        };
+        let summaries = summarize_changes(&store, temp.path().to_str().unwrap(), &[file], |_| {
+            panic!("no diff is available to summarize")
+        })
+        .unwrap();
+        assert_eq!(summaries[0].source, SummarySource::Fallback);
+        assert_eq!(
+            summaries[0].summary,
+            "2 lines added, 1 line removed in 1 place."
+        );
+    }
+
+    #[test]
+    fn review_reuses_identical_hunks_with_different_git_object_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = gyro_core::GyroPaths::from_base_dir(temp.path().join("data"));
+        let workspace = temp.path().to_str().unwrap();
+        let input = |ids: &str, added: &str| FileChangeInput {
+            path: "src/a.rs".into(),
+            diff: format!(
+                "diff --git a/src/a.rs b/src/a.rs\n\
+                 index {ids} 100644\n\
+                 --- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+{added}\n"
+            ),
+            additions: 1,
+            deletions: 1,
+        };
+        let first = input("7f8ccbb..996f74d", "new");
+        let second = input("0d7959a..f34cad0", "new");
+        assert_eq!(
+            build_summary_prompt([&first]),
+            build_summary_prompt([&second])
+        );
+        let mut calls = 0;
+        let mut run = |prompt: String| {
+            calls += 1;
+            assert!(prompt.contains("@@ -1 +1 @@"));
+            Ok(r#"{"src/a.rs":"Updates the parser."}"#.into())
+        };
+        let first = summarize_changes(
+            &SessionStore::open(paths.clone()).unwrap(),
+            workspace,
+            &[first],
+            &mut run,
+        )
+        .unwrap()
+        .remove(0);
+        let second_hash = file_review_content_hash(&second.path, &second.diff);
+        let second = summarize_changes(
+            &SessionStore::open(paths.clone()).unwrap(),
+            workspace,
+            &[second],
+            &mut run,
+        )
+        .unwrap()
+        .remove(0);
+        assert_eq!(first.summary, second.summary);
+        assert_eq!(second.content_hash, second_hash);
+        assert_ne!(first.content_hash, second.content_hash);
+
+        let changed = input("7f8ccbb..c10f45c", "different");
+        summarize_changes(
+            &SessionStore::open(paths).unwrap(),
+            workspace,
+            &[changed],
+            &mut run,
+        )
+        .unwrap();
+        assert_eq!(
+            calls, 2,
+            "the equivalent diff should reuse the first provider reply"
+        );
+    }
+
+    #[test]
+    fn review_reads_a_summary_stored_with_the_legacy_exact_diff_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(gyro_core::GyroPaths::from_base_dir(
+            temp.path().join("data"),
+        ))
+        .unwrap();
+        let workspace = temp.path().to_str().unwrap();
+        let file = FileChangeInput {
+            path: "a.rs".into(),
+            diff: "diff --git a/a.rs b/a.rs\nindex 7f8ccbb..996f74d 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n".into(),
+            additions: 1,
+            deletions: 1,
+        };
+        let content_hash = file_review_content_hash(&file.path, &file.diff);
+        store
+            .store_file_change_summaries(
+                workspace,
+                &[FileChangeSummary {
+                    path: file.path.clone(),
+                    content_hash: content_hash.clone(),
+                    summary: "Updates the parser.".into(),
+                    source: SummarySource::Provider,
+                }],
+            )
+            .unwrap();
+        let reused = summarize_changes(&store, workspace, &[file], |_| {
+            panic!("a saved summary already covers this exact diff")
+        })
+        .unwrap();
+        assert_eq!(reused[0].content_hash, content_hash);
+        assert_eq!(reused[0].summary, "Updates the parser.");
+    }
 
     #[test]
     fn concurrent_chats_buy_one_summary_for_the_same_changes() {

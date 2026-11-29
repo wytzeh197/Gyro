@@ -7,7 +7,7 @@ pub(crate) const MAX_TERMINAL_OUTPUT_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_TERMINAL_PROCESSES: usize = 32;
 pub(crate) const MAX_DEBUG_ADAPTER_PROCESSES: usize = 8;
 pub(crate) const MAX_CONCURRENT_IDE_COMMANDS: usize = 4;
-pub(crate) const MAX_CONCURRENT_PROVIDER_RUNS: usize = 4;
+pub(crate) const MAX_CONCURRENT_PROVIDER_RUNS: usize = 10;
 pub(crate) const MAX_CONCURRENT_SCHEDULED_RUNS: usize = 2;
 // The live transcript is not the stored message: it grows while the model
 // writes, and only the finished message is persisted. Bounding it separately

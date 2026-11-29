@@ -78,7 +78,7 @@ export function useWorkbenchAppearance(preferences: WorkbenchPreferences) {
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute(
         "content",
-        themeColor ?? (resolvedTheme === "light" ? "#f9f8f7" : "#1e1e1d"),
+        themeColor ?? (resolvedTheme === "light" ? "#f9f8f7" : "#121213"),
       );
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, themePreference);

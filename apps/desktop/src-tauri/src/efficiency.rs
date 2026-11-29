@@ -152,8 +152,18 @@ pub(super) fn profile(request: &ProviderChatRequest) -> ProviderChatRequest {
     next
 }
 fn events(store: &SessionStore, session: Uuid) -> anyhow::Result<Vec<SessionEvent>> {
-    let mut events = store.read_efficiency_context_events(session)?;
-    let recent = store.read_events(session)?;
+    with_recent_events(
+        store,
+        session,
+        store.read_efficiency_context_events(session)?,
+    )
+}
+fn with_recent_events(
+    store: &SessionStore,
+    session: Uuid,
+    mut events: Vec<SessionEvent>,
+) -> anyhow::Result<Vec<SessionEvent>> {
+    let recent = store.read_task_checkpoint_source_events(session)?;
     let ids = events.iter().map(|e| e.id).collect::<HashSet<_>>();
     events.extend(
         recent
@@ -162,6 +172,17 @@ fn events(store: &SessionStore, session: Uuid) -> anyhow::Result<Vec<SessionEven
     );
     events.sort_by_key(|e| e.created_at);
     Ok(events)
+}
+pub(super) fn receipt_task_id(store: &SessionStore, session: Uuid) -> anyhow::Result<Uuid> {
+    let mut events = store.read_efficiency_context_events(session)?;
+    events.sort_by_key(|e| e.created_at);
+    if let Some(task) = TaskCheckpoint::indexed_task_id(session, &events) {
+        return Ok(task);
+    }
+    // Preserve attribution for legacy goal records that depend on the first
+    // retained user message to recover their objective.
+    let events = with_recent_events(store, session, events)?;
+    Ok(TaskCheckpoint::derive(session, &events, "", 0).task_id)
 }
 pub(super) fn checkpoint(
     store: &SessionStore,
@@ -183,7 +204,8 @@ pub(super) fn save_checkpoint(
 ) -> anyhow::Result<Option<TaskCheckpoint>> {
     let config = config();
     if !(config.policies() && config.task_state
-        || (request.internal_purpose.is_none() && config.checkpoint_recovery_for(&request.provider_id)))
+        || (request.internal_purpose.is_none()
+            && config.checkpoint_recovery_for(&request.provider_id)))
     {
         return Ok(None);
     }
@@ -238,10 +260,38 @@ pub(super) fn save_checkpoint(
 pub(super) fn capability_schema(id: CapabilityId) -> Option<Value> {
     match id {
         CapabilityId::TaskCheckpoint => Some(
-            json!({"type":"object","additionalProperties":false,"properties":{"section":{"type":"string","enum":["checkpoint","history"],"default":"checkpoint"},"beforeEventId":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"notes":{"type":"object","additionalProperties":false,"properties":{"decisions":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000}},"attemptedApproaches":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000}},"constraints":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000}},"acceptanceCriteria":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000}},"unresolvedQuestions":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000}}}},"offset":capability_output_budget::offset_schema(),"maxBytes":workspace_result_bytes_schema()}}),
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "section":{"type":"string","enum":["checkpoint","history"],"default":"checkpoint","description":"checkpoint reads or updates the current notes, and history reads earlier chat evidence."},
+                "beforeEventId":{"type":"string","description":"When section is history, pass the previous page's beforeEventId to read older events."},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"description":"History events to return, from 1 to 100, default 20."},
+                "notes":{"type":"object","additionalProperties":false,"description":"Replace this task's notes, or omit to read without changing them, since assertions do not certify verification.","properties":{
+                    "decisions":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000},"description":"Choices already made, one short line each."},
+                    "attemptedApproaches":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000},"description":"Approaches already tried, one short line each."},
+                    "constraints":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000},"description":"Limits the work must keep, one short line each."},
+                    "acceptanceCriteria":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000},"description":"Checks that define done, one short line each."},
+                    "unresolvedQuestions":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":2000},"description":"Questions still open, one short line each."}
+                }},
+                "offset":capability_output_budget::offset_schema(),
+                "maxBytes":workspace_result_bytes_schema()
+            }}),
         ),
         CapabilityId::WorkspaceOutline => Some(
-            json!({"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"depth":{"type":"integer","minimum":1,"maximum":8},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100},"signals":{"type":"array","maxItems":100,"items":{"type":"object","properties":{"path":{"type":"string"},"explicit":{"type":"boolean"},"searchMatches":{"type":"integer","minimum":0},"symbolMatches":{"type":"integer","minimum":0},"referenced":{"type":"boolean"},"test":{"type":"boolean"},"changed":{"type":"boolean"}}}},"maxBytes":workspace_result_bytes_schema()}}),
+            json!({"type":"object","additionalProperties":false,"properties":{
+                "path":{"type":"string","description":"Workspace-relative directory to outline. Omit for the workspace root."},
+                "depth":{"type":"integer","minimum":1,"maximum":8,"description":"Directory levels to include, from 1 to 8, default 2."},
+                "offset":{"type":"integer","minimum":0,"description":"Pass nextOffset from the previous outline to continue the directory listing."},
+                "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Ranked paths to return, default 50."},
+                "signals":{"type":"array","maxItems":100,"description":"Optional relevance hints from earlier search or navigation, or omit to rank the listing alone.","items":{"type":"object","properties":{
+                    "path":{"type":"string","description":"Workspace-relative file this hint is about."},
+                    "explicit":{"type":"boolean","description":"True when the user named this path."},
+                    "searchMatches":{"type":"integer","minimum":0,"description":"How many search hits pointed at this path."},
+                    "symbolMatches":{"type":"integer","minimum":0,"description":"How many symbol hits pointed at this path."},
+                    "referenced":{"type":"boolean","description":"True when another file references this path."},
+                    "test":{"type":"boolean","description":"True when this path is a test."},
+                    "changed":{"type":"boolean","description":"True when this path has uncommitted changes."}
+                }}},
+                "maxBytes":workspace_result_bytes_schema()
+            }}),
         ),
         _ => None,
     }

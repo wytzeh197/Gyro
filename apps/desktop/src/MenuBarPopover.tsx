@@ -383,7 +383,7 @@ export function MenuBarPopoverView({
 export function MenuBarPopover() {
   const [snapshot, setSnapshot] = useState<MenuBarSnapshot>();
   const [unavailable, setUnavailable] = useState(false);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   const hasRunningJobs =
     snapshot?.jobs.some((job) => job.status === "running") ?? false;
 
@@ -396,21 +396,26 @@ export function MenuBarPopover() {
         setUnavailable(false);
       }
     };
-    void invoke<MenuBarSnapshot>("get_menu_bar_snapshot")
-      .then(update)
-      .catch(() => {
-        if (mounted) setUnavailable(true);
-      });
-    void listen<MenuBarSnapshot>("gyro://menu-bar-status", (event) =>
-      update(event.payload),
-    )
-      .then((dispose) => {
+    void (async () => {
+      let receivedEvent = false;
+      try {
+        const dispose = await listen<MenuBarSnapshot>("gyro://menu-bar-status", (event) => {
+          receivedEvent = true;
+          update(event.payload);
+        });
         if (mounted) unlisten = dispose;
         else dispose();
-      })
-      .catch(() => {
-        if (mounted) setUnavailable(true);
-      });
+      } catch {
+        // The initial status still works when events are unavailable.
+      }
+      if (!mounted || receivedEvent) return;
+      try {
+        const initial = await invoke<MenuBarSnapshot>("get_menu_bar_snapshot");
+        if (!receivedEvent) update(initial);
+      } catch {
+        if (mounted && !receivedEvent) setUnavailable(true);
+      }
+    })();
     return () => {
       mounted = false;
       unlisten?.();
@@ -422,8 +427,20 @@ export function MenuBarPopover() {
   }, [snapshot?.theme]);
   useEffect(() => {
     if (!hasRunningJobs) return;
-    const interval = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(interval);
+    let interval: number | undefined;
+    const syncClock = () => {
+      window.clearInterval(interval);
+      interval = undefined;
+      if (document.visibilityState !== "visible") return;
+      setNow(Date.now());
+      interval = window.setInterval(() => setNow(Date.now()), 1000);
+    };
+    syncClock();
+    document.addEventListener("visibilitychange", syncClock);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", syncClock);
+    };
   }, [hasRunningJobs]);
   useEffect(() => {
     const hide = () => {

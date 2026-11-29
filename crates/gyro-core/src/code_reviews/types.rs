@@ -172,6 +172,12 @@ pub struct CodeReviewRun {
     pub snapshot_id: Option<Uuid>,
     pub provider_id: String,
     pub model_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_mode: Option<bool>,
     pub status: ReviewStatus,
     pub summary: Option<String>,
     pub findings: Vec<ReviewFinding>,

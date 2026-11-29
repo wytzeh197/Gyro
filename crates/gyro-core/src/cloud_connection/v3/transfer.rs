@@ -79,6 +79,7 @@ impl<'a> Http<'a> {
             active: None,
             renew: None,
             agent: ureq::AgentBuilder::new()
+                .try_proxy_from_env(false)
                 .max_idle_connections_per_host(PARALLEL_CHUNKS)
                 .redirects(0)
                 .timeout(Duration::from_secs(90))

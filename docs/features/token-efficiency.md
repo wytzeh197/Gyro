@@ -43,7 +43,7 @@ with the smoke specs, run the prefix and independent development comparisons,
 then set `candidatePolicies` to the options being evaluated on each route.
 
 ```sh
-node scripts/benchmark-efficiency.mjs --spec /path/to/approved-spec.json
+node ../Gyro-internal/scripts/simulations/benchmark-efficiency.mjs --spec /path/to/approved-spec.json
 node scripts/prepare-efficiency-harness.mjs --result /path/to/deepseek-run --result /path/to/codex-run --result /path/to/claude-run
 ```
 
@@ -60,12 +60,13 @@ DeepSeek additionally needs complete priced usage and at least 20% lower API
 spend per verified task. Selected checkpoint and prefix behavior must be
 observed. The coordinated report records eligibility without changing defaults.
 
-## Focused Ollama tool catalog
+## Focused workspace tool catalog
 
 Set `efficiency.enabled`, `efficiency.experimental`, and
 `efficiency.focusedWorkspaceCatalog` to `true` to try the focused catalog on
-native-tool Ollama models. Gyro initially supplies the workspace tools and
-`gyro_tool_catalog` when a normal chat explicitly requests workspace work.
+native-tool Ollama and OpenAI-compatible routes. Gyro initially supplies the
+workspace tools and `gyro_tool_catalog` when a normal chat explicitly requests
+workspace work.
 Catalog discovery expands the schemas for the rest of the turn. If the model
 requests an omitted, permitted tool, Gyro defers the action until the model
 reissues the call with the full catalog available. Actions later in the same
@@ -73,9 +74,9 @@ batch wait too, so they can run in order. The broker reviews each fresh call
 under the current approvals.
 
 If an exact-replacement call omits `path`, Gyro can name the file when the user
-named it and an earlier read in the same batch confirmed it. If the focused
-catalog sees the omission again, Gyro supplies its full schemas for the next
-tool round. If the user requested a test and the model stops after receiving
+named it and an earlier read in the same batch confirmed it. On Ollama, a
+repeated omission restores the full schemas for the next tool round. If the
+user requested a test and the model stops after receiving
 the confirmed path, Gyro can use one remaining tool round to offer the full
 schemas. The model submits a new edit under the current approvals.
 
@@ -228,6 +229,11 @@ Compare discovery, retries and cache behavior before enabling it.
   attachments stay. The transcript is unchanged. Auto-compact remains the
   window backstop. Resumed Codex, Claude, and ACP threads keep their own
   history and their own compaction.
+- Before a new OpenAI-compatible or Ollama turn, a high reading from the last
+  request can include temporary tool results. Gyro keeps the bounded transcript
+  intact when it fits within the retained tail budget and stays below the
+  compaction threshold at a conservative estimate of one token per character.
+  Explicit `/compact` requests and compaction within a tool loop still run.
 - Duplicate reads fold only inside the newest exchange. A later read no longer
   rewrites a message that was already sent, because that rewrite misses the
   provider's cached prefix for everything after it. If a spill fails, the older
@@ -272,7 +278,9 @@ restores their preceding full-chat behavior. Ordinary chat context is preserved.
 The following controls keep the selected model and reasoning effort:
 
 - `freshReadInlineBytes`: zero now selects an 8 KiB inline window for fresh
-  workspace reads; a positive value overrides it within 4-16 KiB. With Context
+  workspace reads. An explicit read budget of up to 16 KiB keeps that fresh
+  page contiguous when using the default policy. A positive
+  `freshReadInlineBytes` value sets the inline window within 4–16 KiB. With Context
   efficiency disabled, the legacy ~2.2 KB preview remains. Search and command
   output retain their existing limits. Spill persistence and recovery remain
   required before text is omitted.
@@ -368,7 +376,7 @@ and null/default effort for the baseline. A requested effort does not establish
 that a provider honored it.
 
 ```sh
-node scripts/benchmark-efficiency.mjs --spec /absolute/path/to/bounded-spec.json
+node ../Gyro-internal/scripts/simulations/benchmark-efficiency.mjs --spec /absolute/path/to/bounded-spec.json
 ```
 
 The harness runs isolated stores/workspaces, three paired repetitions per
@@ -416,6 +424,9 @@ than losing secondary fields or suggesting that a mutation be repeated. Copies
 may be evicted; the reader reports absence explicitly. Spill results identify
 historical evidence, and callers must revalidate live state before editing.
 Concurrent writes use independent temporary files before atomic replacement.
+Retired text previews use a field address into that same snapshot. Read the
+address quoted in the preview for text offsets, or use the `spill` address to
+page through the complete JSON result.
 
 Retained schemas use the existing 128 KiB capability-result ceiling, including
 appendix framing. In compact-tool mode, overflow or discovery failure restores

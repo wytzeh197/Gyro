@@ -11,7 +11,7 @@ use gyro_core::{
 };
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64},
@@ -37,6 +37,7 @@ pub(crate) struct PendingCapabilityApproval {
 
 #[derive(Clone)]
 pub(crate) struct BoundProviderCapabilityContext {
+    pub(crate) model_id: Option<String>,
     pub(crate) session_id: String,
     pub(crate) turn_id: Option<String>,
     pub(crate) provider_id: String,
@@ -46,6 +47,7 @@ pub(crate) struct BoundProviderCapabilityContext {
     pub(crate) workspace_identity_revision: u64,
     pub(crate) allow_delegation: bool,
     pub(crate) policy: CapabilityPolicySnapshot,
+    pub(crate) root_policies: HashMap<String, CapabilityPolicySnapshot>,
     pub(crate) workspace_context: Arc<WorkspaceContextSnapshot>,
     pub(crate) workspace_check: WorkspaceCheckReport,
 }
@@ -87,12 +89,12 @@ pub(crate) struct ProviderApprovalNotificationOpen {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ProviderCapabilityResourceEvent {
+pub(crate) struct ProviderCapabilityResourceEvent<'a> {
     pub(crate) session_id: String,
     pub(crate) turn_id: Option<String>,
     pub(crate) call_id: Uuid,
     pub(crate) resource: CapabilityResourceRef,
-    pub(crate) data: serde_json::Value,
+    pub(crate) data: &'a serde_json::Value,
 }
 
 impl From<&ProviderChatRequest> for ProviderApprovalContext {
@@ -129,6 +131,11 @@ pub(crate) struct ProviderRunControl {
     pub(crate) context_compaction_closed: AtomicBool,
     pub(crate) timing: Mutex<timing::Handle>,
     pub(crate) process_owner: Mutex<Option<gyro_core::process_guard::ProcessOwner>>,
+    pub(crate) used_unrestricted_process: AtomicBool,
+    pub(crate) parent_access: Option<Arc<AtomicBool>>,
+    /// Only ordinary chat turns receive this authority. Delegates share their
+    /// actual parent turn's switch, including subsequent grants and revocation.
+    pub(crate) live_full_access: std::sync::OnceLock<Arc<AtomicBool>>,
     pub(crate) request: Mutex<Option<ProviderChatRequest>>,
     pub(crate) usage_offset: Mutex<Option<UsageTokens>>,
     pub(crate) spend_guard: Mutex<Option<provider_spend_guard::TurnSpendGuard>>,
@@ -156,6 +163,9 @@ impl Default for ProviderRunControl {
             context_compaction_closed: AtomicBool::new(false),
             timing: Mutex::new(timing::Handle::default()),
             process_owner: Mutex::new(None),
+            live_full_access: Default::default(),
+            used_unrestricted_process: AtomicBool::new(false),
+            parent_access: None,
             request: Mutex::new(None),
             usage_offset: Mutex::new(None),
             spend_guard: Mutex::new(None),
@@ -183,8 +193,9 @@ pub(crate) const PROVIDER_CUT_OFF_NOTICE: &str =
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProviderStopReason {
     User,
+    PermissionsChanged,
     NoProgress,
-    /// Gyro cut the call short against the per-call token ceiling.
+    /// Gyro stopped spending against the per-call token ceiling.
     CallTokenCeiling {
         spent: u64,
         ceiling: u64,
@@ -208,10 +219,11 @@ impl ProviderStopReason {
     pub(crate) fn message(&self) -> String {
         match self {
             Self::User => format!("{PROVIDER_STOP_MARKER} user"),
+            Self::PermissionsChanged => format!("{PROVIDER_STOP_MARKER} Gyro stopped this response because its running process had broader permissions than the newly selected mode."),
             Self::NoProgress => format!("{PROVIDER_STOP_MARKER} Gyro: repeated unchanged tool results; review the task checkpoint and resume with a changed approach."),
             Self::CallTokenCeiling { spent, ceiling } => format!(
-                "{PROVIDER_STOP_MARKER} Gyro: this turn spent {spent} tokens of new input and output, \
-                 past the {ceiling} token per-call ceiling."
+                "{PROVIDER_STOP_MARKER} Gyro: this turn reached the {ceiling} token per-call ceiling \
+                 with {spent} tokens of new input and output."
             ),
             Self::GoalDeadline => format!("{PROVIDER_STOP_MARKER} Gyro: the goal reached its time limit; review the checkpoint before resuming."),
             Self::GoalTokenBudget { used, limit } => format!("{PROVIDER_STOP_MARKER} Gyro: the goal reached its new-token limit ({used} of {limit}); review the checkpoint before resuming."),

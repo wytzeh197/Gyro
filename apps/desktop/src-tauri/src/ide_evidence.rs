@@ -145,7 +145,7 @@ mod tests {
 
         let live = cache.entry_mut("a", || panic!("the workspace already has evidence"));
         live.revision = 2;
-        live.active_output = Some(serde_json::json!({"exitCode":0}));
+        live.active_output = Some(Arc::new(serde_json::json!({"exitCode":0})));
         let updated = cache.snapshot("a").unwrap();
         assert_eq!(*in_flight, initial);
         assert_eq!(updated.revision, 2);

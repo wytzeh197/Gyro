@@ -15,10 +15,16 @@ use crate::{
     terminal_wait,
 };
 use gyro_core::{
-    timing, CapabilityId, CapabilityRequest, CapabilityResourceRef, WorkspaceContextSnapshot,
+    efficiency::compaction::serialized_json_bytes, timing, CapabilityId, CapabilityRequest,
+    CapabilityResourceRef, WorkspaceContextSnapshot,
 };
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::VecDeque, sync::Mutex, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::Manager;
 
 const RETAINED_OUTPUT_COUNT: usize = 16;
@@ -29,7 +35,7 @@ struct RetainedOutput {
     session_id: String,
     id: String,
     bytes: usize,
-    data: Value,
+    data: Arc<Value>,
 }
 
 #[derive(Default)]
@@ -38,11 +44,11 @@ pub(super) struct RetainedTaskOutputs {
 }
 
 impl RetainedTaskOutputs {
-    pub(super) fn remember(&self, workspace: &str, session_id: &str, data: Value) {
+    pub(super) fn remember(&self, workspace: &str, session_id: &str, data: Arc<Value>) {
         let Some(id) = data["id"].as_str().map(str::to_owned) else {
             return;
         };
-        let Ok(bytes) = serde_json::to_vec(&data).map(|encoded| encoded.len()) else {
+        let Ok(bytes) = serialized_json_bytes(data.as_ref()) else {
             return;
         };
         if bytes > RETAINED_OUTPUT_BYTES {
@@ -68,7 +74,12 @@ impl RetainedTaskOutputs {
         });
     }
 
-    pub(super) fn get(&self, workspace: &str, session_id: Option<&str>, id: &str) -> Option<Value> {
+    pub(super) fn get(
+        &self,
+        workspace: &str,
+        session_id: Option<&str>,
+        id: &str,
+    ) -> Option<Arc<Value>> {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -93,16 +104,14 @@ impl RetainedTaskOutputs {
     }
 }
 
-pub(super) fn live_output_result(
+pub(super) fn retained_output(
     app: &tauri::AppHandle,
     bound: &BoundProviderCapabilityContext,
     id: &str,
-    fallback: &Value,
-) -> Value {
+) -> Option<Arc<Value>> {
     app.state::<CapabilityIdeEvidenceManager>()
         .task_outputs
         .get(&bound.workspace_key, Some(&bound.session_id), id)
-        .unwrap_or_else(|| fallback.clone())
 }
 
 pub(super) fn read_workspace_output(
@@ -161,9 +170,15 @@ pub(super) fn read_workspace_output(
         .ok_or_else(|| anyhow::anyhow!("Workspace has no active task or test output"))?
     };
     let data = if output["lines"].is_array() {
-        capability_output_budget::array_page(output, "lines", arguments, 20, 1000)?
+        capability_output_budget::array_page(
+            Arc::unwrap_or_clone(output),
+            "lines",
+            arguments,
+            20,
+            1000,
+        )?
     } else {
-        bound_command_result(output, arguments)?
+        retained_command_result(&output, arguments)?
     };
     Ok(("Read Workspace output".into(), data, None))
 }
@@ -459,10 +474,14 @@ fn terminal_input_bytes(arguments: &serde_json::Value) -> anyhow::Result<String>
         }
     };
     if text.is_empty() && key.is_none() {
-        anyhow::bail!("pass text, key, or both");
+        anyhow::bail!(
+            "pass text, key, or both. Nothing was typed. End text with a newline to press Enter, or pass key such as ctrl-c."
+        );
     }
     if text.contains('\0') {
-        anyhow::bail!("terminal input cannot contain NUL");
+        anyhow::bail!(
+            "terminal input cannot contain NUL. Nothing was typed. Remove the NUL and retry."
+        );
     }
     if text.len() > MAX_TERMINAL_INPUT_BYTES {
         anyhow::bail!("terminal input is limited to {MAX_TERMINAL_INPUT_BYTES} bytes per call");
@@ -499,48 +518,88 @@ pub(super) fn bound_terminal_result(
 }
 
 pub(super) fn bound_command_result(
-    mut data: serde_json::Value,
+    output: &serde_json::Value,
     arguments: &serde_json::Value,
 ) -> anyhow::Result<serde_json::Value> {
+    let mut data = capability_output_budget::command_output_metadata(output);
+    let mut stdout = output["stdout"].as_str();
+    let stderr = output["stderr"].as_str();
     if efficiency::config().policies() && efficiency::config().structured_evidence {
         let _measure =
             timing::EfficiencyTimer::start(timing::EfficiencyComponent::StructuredEvidence);
         if let Some(evidence) = gyro_core::efficiency::evidence::parse(
-            data["stdout"].as_str().unwrap_or_default(),
-            data["stderr"].as_str().unwrap_or_default(),
+            stdout.unwrap_or_default(),
+            stderr.unwrap_or_default(),
             data["exitCode"].as_i64(),
         ) {
             let summary = serde_json::to_value(&evidence)?;
             // Preserve the existing byte contract and fall back to raw windows for large/partial summaries.
-            if serde_json::to_vec(&summary)?.len() < workspace_result_byte_limit(arguments)? / 2 {
+            if serialized_json_bytes(&summary)? < workspace_result_byte_limit(arguments)? / 2 {
                 data["evidenceSummary"] = summary;
                 if evidence.coverage == "complete"
                     && !data["sourceTruncated"].as_bool().unwrap_or(false)
                     && arguments.get("stdoutOffset").is_none()
                     && arguments.get("stderrOffset").is_none()
                 {
-                    let total_chars = data["stdout"].as_str().unwrap_or_default().chars().count();
+                    let total_chars = stdout.unwrap_or_default().chars().count();
+                    stdout = Some("");
                     data["stdout"] = json!("");
                     data["rawOutput"] = json!({"available":true,"outputId":data["id"],"stdoutChars":total_chars,"retrieve":"Use read_output with outputId and stdoutOffset: 0"});
                 }
             }
         }
     }
-    capability_output_budget::text_result(
+    page_command_text(data, stdout, stderr, arguments)
+}
+
+fn retained_command_result(output: &Value, arguments: &Value) -> anyhow::Result<Value> {
+    let stdout_requested = capability_output_budget::offset(arguments, "stdoutOffset")?.is_some();
+    let stderr_requested = capability_output_budget::offset(arguments, "stderrOffset")?.is_some();
+    if !stdout_requested && !stderr_requested {
+        return bound_command_result(output, arguments);
+    }
+
+    // Give the requested log pages the byte budget. Rebuilding the structured
+    // summary or replaying the other stream's tail can force more page reads.
+    let mut data = capability_output_budget::command_output_metadata(output);
+    let mut stdout = output["stdout"].as_str();
+    let mut stderr = output["stderr"].as_str();
+    if !stdout_requested && stdout.take().is_some_and(|text| !text.is_empty()) {
+        data["stdoutOmitted"] = true.into();
+    }
+    if !stderr_requested && stderr.take().is_some_and(|text| !text.is_empty()) {
+        data["stderrOmitted"] = true.into();
+    }
+    page_command_text(data, stdout, stderr, arguments)
+}
+
+fn page_command_text(
+    data: Value,
+    stdout: Option<&str>,
+    stderr: Option<&str>,
+    arguments: &Value,
+) -> anyhow::Result<Value> {
+    capability_output_budget::borrowed_text_result(
         data,
         &[
-            capability_output_budget::TextField {
-                pointer: "/stdout",
-                window: "stdoutWindow",
-                offset: "stdoutOffset",
-                tail: true,
-            },
-            capability_output_budget::TextField {
-                pointer: "/stderr",
-                window: "stderrWindow",
-                offset: "stderrOffset",
-                tail: true,
-            },
+            (
+                capability_output_budget::TextField {
+                    pointer: "/stdout",
+                    window: "stdoutWindow",
+                    offset: "stdoutOffset",
+                    tail: true,
+                },
+                stdout,
+            ),
+            (
+                capability_output_budget::TextField {
+                    pointer: "/stderr",
+                    window: "stderrWindow",
+                    offset: "stderrOffset",
+                    tail: true,
+                },
+                stderr,
+            ),
         ],
         arguments,
     )
@@ -890,34 +949,102 @@ mod tests {
     #[test]
     fn clipped_ui_refresh_keeps_full_output_and_other_channels_untouched() {
         let cache = RetainedTaskOutputs::default();
-        let full = json!({"id":"output:owner:test","taskId":"test","status":"failed","stdout":"🦀 exact line\n".repeat(20_000),"stderr":"FINAL FAILURE"});
+        let full = Arc::new(
+            json!({"id":"output:owner:test","taskId":"test","status":"failed","stdout":"🦀 exact line\n".repeat(20_000),"stderr":"FINAL FAILURE"}),
+        );
         cache.remember("workspace", "owner", full.clone());
         let mut context = WorkspaceContextSnapshot::empty("workspace");
-        context.active_output = Some(
+        context.active_output = Some(Arc::new(
             json!({"id":"output:owner:test","lines":["🦀 clipped preview"],"label":"Test output"}),
-        );
+        ));
         cache.restore_context("workspace", &mut context);
-        assert_eq!(context.active_output.as_ref().unwrap(), &full);
-        let page = bound_command_result(
-            context.active_output.clone().unwrap(),
-            &json!({"stdoutOffset":0}),
-        )
-        .unwrap();
+        let active = context.active_output.as_ref().unwrap();
+        assert!(Arc::ptr_eq(active, &full));
+        let page = bound_command_result(active, &json!({"stdoutOffset":0})).unwrap();
         assert!(page["stdoutWindow"]["nextOffset"].as_u64().unwrap() > 0);
-        assert_eq!(
-            cache.get("workspace", Some("owner"), "output:owner:test"),
-            Some(full)
-        );
+        let retained = cache
+            .get("workspace", Some("owner"), "output:owner:test")
+            .unwrap();
+        assert!(Arc::ptr_eq(&retained, &full));
         assert!(cache
             .get("workspace", Some("another-session"), "output:owner:test")
             .is_none());
         assert!(cache
             .get("another-workspace", Some("owner"), "output:owner:test")
             .is_none());
-        let other = json!({"id":"user-selected-channel","lines":["Other output"]});
+        let other = Arc::new(json!({"id":"user-selected-channel","lines":["Other output"]}));
         context.active_output = Some(other.clone());
         cache.restore_context("workspace", &mut context);
         assert_eq!(context.active_output, Some(other));
+    }
+
+    #[test]
+    fn retained_command_pages_keep_selected_logs_and_the_exit_status() {
+        let stdout = "stdout 🦀 \"quoted\"\n".repeat(200);
+        let stderr = "stderr é: detail\n".repeat(100);
+        let output = json!({
+            "id": "output:chat:call",
+            "status": "failed",
+            "exitCode": 7,
+            "stdout": stdout,
+            "stderr": stderr
+        });
+        let preview = retained_command_result(&output, &json!({"maxBytes": 1024})).unwrap();
+        assert_eq!(
+            preview,
+            bound_command_result(&output, &json!({"maxBytes": 1024})).unwrap()
+        );
+        assert!(preview["stdout"].as_str().unwrap().contains("stdout"));
+        assert!(preview["stderr"].as_str().unwrap().contains("stderr"));
+        for (stream, offset, window, omitted, expected) in [
+            (
+                "stdout",
+                "stdoutOffset",
+                "stdoutWindow",
+                "stderrOmitted",
+                &stdout,
+            ),
+            (
+                "stderr",
+                "stderrOffset",
+                "stderrWindow",
+                "stdoutOmitted",
+                &stderr,
+            ),
+        ] {
+            let mut position = 0;
+            let mut reconstructed = String::new();
+            loop {
+                let page = retained_command_result(
+                    &output,
+                    &json!({"maxBytes": 1024, (offset): position}),
+                )
+                .unwrap();
+                assert_eq!(page["exitCode"], 7);
+                assert_eq!(page["status"], "failed");
+                assert_eq!(page["id"], output["id"]);
+                assert_eq!(page[omitted], true);
+                assert!(page.get("evidenceSummary").is_none());
+                assert_eq!(page[window]["requestedOffset"], position);
+                reconstructed.push_str(page[stream].as_str().unwrap());
+                let Some(next) = page[window]["nextOffset"].as_u64() else {
+                    break;
+                };
+                assert!(next > position);
+                position = next;
+            }
+            assert_eq!(&reconstructed, expected);
+        }
+
+        let both = retained_command_result(
+            &output,
+            &json!({"maxBytes": 1024, "stdoutOffset": 2, "stderrOffset": 3}),
+        )
+        .unwrap();
+        assert!(stdout[2..].starts_with(both["stdout"].as_str().unwrap()));
+        assert!(stderr[3..].starts_with(both["stderr"].as_str().unwrap()));
+        assert!(both["stdoutOmitted"].is_null() && both["stderrOmitted"].is_null());
+        assert!(retained_command_result(&output, &json!({"stdoutOffset": -1})).is_err());
     }
 
     #[test]
@@ -927,7 +1054,7 @@ mod tests {
             cache.remember(
                 "workspace",
                 "owner",
-                json!({"id":format!("output-{index}"),"stdout":"done"}),
+                Arc::new(json!({"id":format!("output-{index}"),"stdout":"done"})),
             );
         }
         assert!(cache.get("workspace", Some("owner"), "output-0").is_none());
@@ -937,7 +1064,7 @@ mod tests {
             cache.remember(
                 "workspace",
                 "owner",
-                json!({"id":format!("large-{index}"),"stdout":"x".repeat(RETAINED_OUTPUT_BYTES/2)}),
+                Arc::new(json!({"id":format!("large-{index}"),"stdout":"x".repeat(RETAINED_OUTPUT_BYTES/2)})),
             );
         }
         assert!(cache.get("workspace", Some("owner"), "large-0").is_none());

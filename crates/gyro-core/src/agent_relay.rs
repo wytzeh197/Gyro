@@ -243,7 +243,7 @@ fn validate_pairing_code(code: &str) -> Result<&str> {
 
 fn accept_loop(listener: TcpListener, shutdown: Arc<AtomicBool>, data_dir: PathBuf) {
     let mut workers: Vec<(TcpStream, JoinHandle<()>)> = Vec::new();
-    let dispatch_lock = Arc::new(Mutex::new(()));
+    let shared_db: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(open_db(&data_dir).ok()));
     while !shutdown.load(Ordering::Relaxed) {
         let mut index = 0;
         while index < workers.len() {
@@ -272,11 +272,11 @@ fn accept_loop(listener: TcpListener, shutdown: Arc<AtomicBool>, data_dir: PathB
                     continue;
                 };
                 let directory = data_dir.clone();
-                let lock = dispatch_lock.clone();
+                let db = shared_db.clone();
                 if let Ok(worker) = thread::Builder::new()
                     .name("gyro-relay-request".into())
                     .spawn(move || {
-                        let _ = handle_connection(stream, &directory, &lock, deadline);
+                        let _ = handle_connection(stream, &directory, &db, deadline);
                     })
                 {
                     workers.push((control, worker));
@@ -304,7 +304,7 @@ fn accept_loop(listener: TcpListener, shutdown: Arc<AtomicBool>, data_dir: PathB
 fn handle_connection(
     mut stream: TcpStream,
     data_dir: &Path,
-    dispatch_lock: &Mutex<()>,
+    shared_db: &Mutex<Option<Connection>>,
     deadline: Instant,
 ) -> Result<()> {
     let (head, body) = match read_request(&mut stream, deadline)? {
@@ -319,12 +319,16 @@ fn handle_connection(
     let bearer = bearer_token(&head);
     let (status, response) = {
         // Preserve the relay's serialized state transitions, without holding
-        // the lock during any client-controlled socket reads or writes.
-        let _guard = dispatch_lock
+        // the lock during any client-controlled socket reads or writes, and
+        // reuse the initialized SQLite connection instead of re-running DDL per request.
+        let mut guard = shared_db
             .lock()
             .map_err(|_| anyhow!("relay dispatch lock poisoned"))?;
-        let conn = open_db(data_dir)?;
-        dispatch(&conn, path, bearer.as_deref(), &body)
+        if guard.is_none() {
+            *guard = Some(open_db(data_dir)?);
+        }
+        let conn = guard.as_ref().expect("relay connection initialized");
+        dispatch(conn, path, bearer.as_deref(), &body)
     };
     write_http(&mut stream, status, response.as_bytes())?;
     Ok(())
@@ -1319,6 +1323,11 @@ fn apply_report(conn: &Connection, report: &Value, now: &str) -> Result<()> {
             task_id,
         ],
     )?;
+    if matches!(status, Some("done" | "failed")) {
+        // Truncate the WAL immediately when scrubbing completed prompts so
+        // prompt bytes do not linger in relay.sqlite3-wal on disk.
+        let _ = conn.execute_batch("pragma wal_checkpoint(TRUNCATE);");
+    }
     Ok(())
 }
 
@@ -1489,7 +1498,13 @@ fn read_request(stream: &mut TcpStream, deadline: Instant) -> Result<Option<(Str
     };
     let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
     let mut body = buffer[header_end + 4..].to_vec();
-    let length = content_length(&head).unwrap_or(0);
+    let length = match parse_content_length(&head) {
+        Ok(length) => length,
+        Err(status) => {
+            write_http(stream, status, br#"{"error":"invalid framing"}"#)?;
+            return Ok(None);
+        }
+    };
     if length > MAX_HTTP_BODY {
         write_http(stream, 413, br#"{"error":"body too large"}"#)?;
         return Ok(None);
@@ -1497,7 +1512,8 @@ fn read_request(stream: &mut TcpStream, deadline: Instant) -> Result<Option<(Str
     while body.len() < length {
         let read = read_before_deadline(stream, &mut chunk, deadline)?;
         if read == 0 {
-            break;
+            write_http(stream, 400, br#"{"error":"incomplete body"}"#)?;
+            return Ok(None);
         }
         body.extend_from_slice(&chunk[..read]);
     }
@@ -1533,15 +1549,24 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn content_length(headers: &str) -> Option<usize> {
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if name.eq_ignore_ascii_case("content-length") {
-            value.trim().parse().ok()
-        } else {
-            None
+fn parse_content_length(headers: &str) -> std::result::Result<usize, u16> {
+    let mut parsed: Option<usize> = None;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(501);
         }
-    })
+        if name.eq_ignore_ascii_case("content-length") {
+            let value = value.trim().parse::<usize>().map_err(|_| 400u16)?;
+            if parsed.is_some() {
+                return Err(400);
+            }
+            parsed = Some(value);
+        }
+    }
+    Ok(parsed.unwrap_or(0))
 }
 
 fn bearer_token(headers: &str) -> Option<String> {

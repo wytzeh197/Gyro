@@ -32,12 +32,12 @@ The offline integration test approves the two code fixture files, then runs the 
 
 The runner rejects resuming with a different review setting or enabling review in a legacy store. Native checkpoints also refuse mixed review modes. Summaries record `fixtureReviewMode`; these results must be assessed separately from unreviewed cohorts. `fullAccess` stays false and normal chat approval behavior is unchanged.
 
-The [prepared spec](../benchmark-gpt-grok-reviewed-2026-11-07.json) selects GPT-6.1 Sol and Grok 4.7 at medium effort: one README task and one code task, each fresh and resumed, one trial. That is four measured attempts plus two bootstrap turns per provider, at most six new turns per provider. Cancellation is requested at 60 seconds per turn; cleanup can take longer. Native provider usage is not a hard dollar cap, and a turn may contain multiple model requests. This probe needs new usage authorization because the earlier capped batch has already used five GPT turns and six Grok turns.
+The prepared spec now lives at `Gyro-internal/scripts/simulations/specs/benchmark-gpt-grok-reviewed-2026-11-07.json`. It selects GPT-6.1 Sol and Grok 4.7 at medium effort: one README task and one code task, each fresh and resumed, one trial. That is four measured attempts plus two bootstrap turns per provider, at most six new turns per provider. Cancellation is requested at 60 seconds per turn; cleanup can take longer. Native provider usage is not a hard dollar cap, and a turn may contain multiple model requests. This probe needs new usage authorization because the earlier capped batch has already used five GPT turns and six Grok turns.
 
 Once authorized, start a fresh run:
 
 ```sh
-node scripts/benchmark-providers.mjs --spec docs/performance/benchmark-gpt-grok-reviewed-2026-11-07.json --skip-build
+node ../Gyro-internal/scripts/simulations/benchmark-providers.mjs --spec ../Gyro-internal/scripts/simulations/specs/benchmark-gpt-grok-reviewed-2026-11-07.json --skip-build
 ```
 
 A live run is still required to establish that provider adapters continue correctly after fixture review. The overall tool-use, speed and reliability goal remains active. No commit, push, release, deployment or installation was performed.

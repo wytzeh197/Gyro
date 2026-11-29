@@ -237,6 +237,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GYRO_MACOS_SIGNING" = "developer-id" ]; then
+            export GYRO_PUBLIC_INSTALL_REPORTING=1
             export APPLE_SIGNING_IDENTITY="$GYRO_APPLE_SIGNING_IDENTITY"
             export APPLE_API_ISSUER="$GYRO_APPLE_API_ISSUER"
             export APPLE_API_KEY="$GYRO_APPLE_API_KEY"

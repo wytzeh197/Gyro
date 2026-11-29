@@ -1,12 +1,12 @@
-// Explicit generation entry; never starts a paid run without a bounded spec.
-import { readFile, writeFile } from "node:fs/promises";
+// Public refusal gate. The live runner lives in Gyro-internal.
+// This file stays so GitHub CI can prove an unbounded spec never starts a run.
+import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { resolve, join } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import {
-  captureRunSources, assertSameSources, captureRunManifest,
-} from "./efficiency-run-manifest.mjs";
-import { createBenchmarkRoot } from "./provider-benchmark-layout.mjs";
+
 const { values } = parseArgs({
   options: {
     spec: { type: "string" },
@@ -15,7 +15,7 @@ const { values } = parseArgs({
 });
 if (!values.spec) {
   console.log(
-    "Usage: node scripts/benchmark-efficiency.mjs --spec BOUNDED_SPEC_JSON [--skip-build]\nCopy docs/performance/efficiency-pilot.json, select providers, and set finite executionBudget. This runs real provider generations.",
+    "Usage: node scripts/benchmark-efficiency.mjs --spec BOUNDED_SPEC_JSON [--skip-build]\nThe live runner is Gyro-internal/scripts/simulations/benchmark-efficiency.mjs. Copy docs/performance/efficiency-pilot.json, select providers, and set a finite executionBudget.",
   );
   process.exit(0);
 }
@@ -27,53 +27,26 @@ if (
   spec.executionBudget.maxCalls <= 0 ||
   !Number.isSafeInteger(spec.executionBudget?.maxObservedTokens) ||
   spec.executionBudget.maxObservedTokens <= 0
-)
-  throw Error(
+) {
+  throw new Error(
     "Provide selected providers and explicit finite execution limits",
   );
-const root = await createBenchmarkRoot("gyro-efficiency-benchmark-");
-const specPath = join(root, "spec.json");
-await writeFile(specPath, JSON.stringify(spec, null, 2) + "\n", {
-  mode: 0o600,
-});
-const run = (command, args, env = process.env) =>
-  new Promise((ok, fail) => {
-    const child = spawn(command, args, {
-      cwd: resolve("."),
-      env,
-      stdio: "inherit",
-    });
-    child.on("error", fail);
-    child.on("exit", (code) =>
-      code === 0 ? ok() : fail(Error(`${command} exited ${code}`)),
-    );
-  });
-const sources = await captureRunSources();
-if (!values["skip-build"])
-  await run("cargo", [
-    "build",
-    "-p",
-    "gyro-desktop",
-    "--bin",
-    "gyro-desktop",
-    "--offline",
-  ]);
-assertSameSources(sources, await captureRunSources());
-const manifest = await captureRunManifest(
-  sources, resolve("target/debug/gyro-desktop"), spec, !values["skip-build"],
+}
+const runner = resolve(
+  process.env.GYRO_INTERNAL ??
+    resolve(dirname(fileURLToPath(import.meta.url)), "../../Gyro-internal"),
+  "scripts/simulations/benchmark-efficiency.mjs",
 );
-await writeFile(join(root, "run-manifest.json"), JSON.stringify(manifest, null, 2) + "\n", {
-  mode: 0o600,
+if (!existsSync(runner)) {
+  console.error(
+    "simulation runner lives in Gyro-internal: scripts/simulations/benchmark-efficiency.mjs",
+  );
+  process.exit(2);
+}
+const child = spawn(process.execPath, [runner, ...process.argv.slice(2)], {
+  stdio: "inherit",
 });
-console.log(`Pilot evidence: ${root}`);
-await run(resolve("target/debug/gyro-desktop"), [], {
-  ...process.env,
-  GYRO_TEST_DATA_DIR: root,
-  GYRO_TIMING_DIAGNOSTICS: "1",
-  GYRO_PERFORMANCE_BENCHMARK: specPath,
+child.on("exit", (code, signal) => {
+  if (signal) process.kill(process.pid, signal);
+  process.exit(code ?? 1);
 });
-await run(process.execPath, [
-  "scripts/efficiency-report.mjs",
-  join(root, "efficiency-results.json"),
-  join(root, "report"),
-]);

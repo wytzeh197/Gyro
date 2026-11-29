@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers::prompt::provider_context_sections;
+use crate::providers::prompt::{owned_context_sections, provider_context_sections};
 
 #[test]
 fn model_search_keeps_regex_and_glob_semantics() {
@@ -83,6 +83,37 @@ fn internal_summary_requests_carry_only_their_own_input() {
         assert!(dynamic.ends_with("+ added line"));
         assert_eq!(prompt, format!("{stable}\n\n{dynamic}"));
     }
+}
+
+#[test]
+fn focused_read_prompt_preserves_turn_context_and_full_fallback() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    request.message = "Read src/main.rs in the workspace. Do not edit anything.".into();
+    let history = Some("Earlier: keep the stable Rust interface.");
+    let (stable, dynamic) = provider_context_sections(&request, history, true, true, Some(1));
+    let focused = owned_context_sections(&request, history, true, true, Some(1), true);
+
+    assert_eq!(focused.stable, stable);
+    assert_eq!(focused.dynamic, dynamic);
+    let short = focused.focused_read_only.unwrap();
+    for omitted in [
+        "Should I commit these changes?",
+        "Finish requested implementation",
+        "gyro_terminal_wait",
+        "gyro_workspace_open_folder",
+    ] {
+        assert!(stable.contains(omitted), "{omitted}");
+        assert!(!short.contains(omitted), "{omitted}");
+    }
+    for preserved in [
+        "Preserve each user-supplied path exactly",
+        "multiple roots",
+        "Never claim success without confirming tool evidence",
+    ] {
+        assert!(short.contains(preserved), "{preserved}");
+    }
+    assert!(short.len() < stable.len());
 }
 
 #[test]
@@ -1136,6 +1167,41 @@ fn provider_chat_command_args_use_resume_contracts() {
     );
     assert!(full_access_codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
     assert!(!full_access_codex.contains(&"read-only".to_string()));
+
+    let approve_for_me_codex = codex_chat_args(
+        None,
+        &output_path,
+        None,
+        None,
+        &ChatMode::Normal,
+        false,
+        false,
+        false,
+        &[],
+        "edit it",
+    );
+    assert!(approve_for_me_codex
+        .windows(2)
+        .any(|args| args == ["--sandbox", "workspace-write"]));
+    assert!(
+        !approve_for_me_codex.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string())
+    );
+
+    let approve_for_me_resumed_codex = codex_chat_args(
+        Some("019f4612-7e58-7412-9fe9-5f0d6cb29c8e"),
+        &output_path,
+        None,
+        None,
+        &ChatMode::Normal,
+        false,
+        false,
+        false,
+        &[],
+        "again",
+    );
+    assert!(approve_for_me_resumed_codex
+        .windows(2)
+        .any(|args| args == ["--config", "sandbox_mode=\"workspace-write\""]));
 
     let resumed_codex = codex_chat_args(
         Some("019f4612-7e58-7412-9fe9-5f0d6cb29c8e"),
@@ -2269,7 +2335,14 @@ fn a_frame_only_carries_quiet_seconds_when_quiet() {
         quiet_seconds,
     };
     let idle = serde_json::to_value(frame(None)).expect("serializes");
-    assert!(idle.get("quietSeconds").is_none());
+    assert_eq!(
+        idle,
+        serde_json::json!({
+            "sessionId": "session", "providerId": "provider", "eventId": "event",
+            "sequence": 1, "timelineOrder": 1,
+            "timelineCreatedAt": "2026-11-02T00:00:00Z", "phase": "heartbeat"
+        })
+    );
     let quiet = serde_json::to_value(frame(Some(360))).expect("serializes");
     assert_eq!(quiet["quietSeconds"], 360);
 }
@@ -2464,6 +2537,7 @@ fn stale_resume_binding_is_cleared_and_retried_without_cursor() {
         model_id: Some("gpt-5.5".into()),
         model_label: Some("GPT-5.5".into()),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -2547,6 +2621,7 @@ fn model_handoff_skips_incompatible_provider_binding() {
         model_id: Some("grok-4.5".into()),
         model_label: Some("Grok 4.5".into()),
         reasoning_effort: None,
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -2764,6 +2839,33 @@ fn streaming_state_separates_text_blocks_after_tool_activity() {
 }
 
 #[test]
+fn streamed_title_stays_hidden_at_every_chunk_boundary() {
+    use crate::providers::markers::take_visible_stream_text;
+
+    let input = "Début. GYRO_SESSION_TITLE: Vérifier le démarrage\nSuite ✅";
+    for split in input
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([input.len()])
+    {
+        let mut hold = String::new();
+        let first = take_visible_stream_text(&mut hold, &input[..split], false);
+        let second = take_visible_stream_text(&mut hold, &input[split..], true);
+        assert_eq!(
+            first.visible + &second.visible,
+            "Début. Suite ✅",
+            "split {split}"
+        );
+        assert_eq!(
+            first.title.or(second.title).as_deref(),
+            Some("Vérifier le démarrage"),
+            "split {split}"
+        );
+        assert!(hold.is_empty(), "split {split}");
+    }
+}
+
+#[test]
 fn derives_a_bounded_plain_text_summary_from_the_real_response() {
     let summary = derive_session_summary(
         "## Result\n\nInspected `src/main.rs` and fixed the startup path.\n\n- Tests pass.",
@@ -2962,6 +3064,7 @@ fn provider_status_event_stores_run_metadata_without_tokens() {
         model_id: Some("gpt-5.5".into()),
         model_label: Some("GPT-5.5".into()),
         reasoning_effort: Some("high".into()),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -3054,6 +3157,7 @@ fn native_provider_binding_owns_execution_authority() {
         model_id: Some("gpt-5.6-sol".into()),
         model_label: Some("forged model".into()),
         reasoning_effort: Some("high".into()),
+        fast_mode: None,
         require_command_approval: false,
         require_file_edit_approval: false,
         full_access: true,

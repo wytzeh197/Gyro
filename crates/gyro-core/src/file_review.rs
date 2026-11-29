@@ -120,6 +120,13 @@ pub fn content_hash(path: &str, diff: &str) -> String {
         .collect()
 }
 
+/// Git object IDs can change even when the file and all the hunks the model
+/// describes are identical. Keep this cache key separate from review identity.
+pub fn summary_evidence_key(path: &str, diff: &str) -> Option<String> {
+    let (mode, hunks) = plain_edit_hunks(path, diff)?;
+    Some(format!("git-hunks:{mode}:{}", content_hash(path, hunks)))
+}
+
 /// The honest line for a file nothing described.
 ///
 /// Reads as a measurement so it cannot be mistaken for a description. Hunks
@@ -181,7 +188,8 @@ pub fn build_summary_prompt<'a>(
         if budget == 0 {
             break;
         }
-        let diff = plain_edit_hunks(&file.path, &file.diff).unwrap_or(&file.diff);
+        let diff =
+            plain_edit_hunks(&file.path, &file.diff).map_or(file.diff.as_str(), |(_, hunks)| hunks);
         let (diff, truncated) = truncate_diff(diff, MAX_DIFF_BYTES_PER_FILE.min(budget));
         if diff.trim().is_empty() {
             continue;
@@ -207,7 +215,7 @@ pub fn build_summary_prompt<'a>(
 /// The prompt already names the file. For a single regular text edit, the
 /// Git paths and object IDs repeat identity and the hunks describe the change.
 /// Keep other patch forms intact, including separate staged/unstaged diffs.
-fn plain_edit_hunks<'a>(path: &str, diff: &'a str) -> Option<&'a str> {
+fn plain_edit_hunks<'a>(path: &str, diff: &'a str) -> Option<(&'a str, &'a str)> {
     let mut parts = diff.splitn(5, '\n');
     let paths = parts.next()?.strip_prefix("diff --git a/")?;
     if paths.strip_prefix(path)?.strip_prefix(" b/")? != path {
@@ -225,7 +233,7 @@ fn plain_edit_hunks<'a>(path: &str, diff: &'a str) -> Option<&'a str> {
         return None;
     }
     let hunks = parts.next()?;
-    (hunks.starts_with("@@ ") && !hunks.contains("\ndiff --git ")).then_some(hunks)
+    (hunks.starts_with("@@ ") && !hunks.contains("\ndiff --git ")).then_some((mode, hunks))
 }
 
 /// Cut a diff to a byte ceiling on a line boundary.
@@ -486,6 +494,7 @@ mod tests {
             "diff --git a/a.ts b/a.ts\nindex 7f8ccbb..996f74d 100644\nBinary files a/a.ts and b/a.ts differ\n",
             "diff --git a/a.ts b/a.ts\nindex 7f8ccbb..996f74d 120000\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n",
         ] {
+            assert_eq!(summary_evidence_key("a.ts", patch), None);
             let (prompt, included) = build_summary_prompt(&[input("a.ts", patch)]);
             assert_eq!(included, ["a.ts"]);
             assert!(prompt.contains(&format!("=== FILE: a.ts ===\n{patch}")));

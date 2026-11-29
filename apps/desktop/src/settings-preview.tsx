@@ -27,6 +27,7 @@ import {
   type LaunchView,
   type ProviderId,
   type SettingsSectionId,
+  type ProviderUsageState,
   type UpdateState,
 } from "@gyro-dev/ui";
 import "@gyro-dev/ui/styles.css";
@@ -44,6 +45,23 @@ import { AccountSettings as NativeAccountSettings } from "./native-account-setti
 import { useAppearanceSaveFeedback } from "./use-appearance-save-feedback";
 
 const params = new URLSearchParams(location.search);
+// ?allowance=openai:34,anthropic:33 seeds used-percent so the rings can be reviewed.
+const allowancePreview = (() => {
+  const raw = params.get("allowance");
+  if (!raw) return undefined;
+  const usage: Partial<Record<ProviderId, ProviderUsageState>> = {};
+  for (const part of raw.split(",")) {
+    const [id, used] = part.split(":");
+    const usedPercent = Number(used);
+    if (!id || !Number.isFinite(usedPercent)) continue;
+    usage[id as ProviderId] = {
+      providerId: id as ProviderId,
+      status: "available",
+      windows: [{ id: "session", label: "Session", usedPercent, status: "ok" }],
+    };
+  }
+  return usage;
+})();
 // ?account=signed-out|new|locked|ready|empty|unavailable adds the Account and
 // Cloud pages, answered by a fixture backend.
 const accountScene = params.get("account");
@@ -468,6 +486,7 @@ function Preview() {
         {section === "billing" ? billing.accountForm : null}
         <SettingsSurface
           {...usagePreview}
+          providerUsageByProvider={allowancePreview}
           accountSettings={params.has("nativeAccount") ? <NativeAccountSettings account={{snapshot: params.has("cloudUnavailable") ? {status: "unavailable", availability: "coming-soon"} : billing.snapshot, actions: billing.actions}} /> : <AccountSettings account={account} />}
           cloudSettings={accountScene && !params.has("cloudUnavailable") ? (
             <CloudSettings

@@ -200,6 +200,7 @@ fn execute(app: &tauri::AppHandle, paths: &GyroPaths, row: &AgentSessionRow) {
         model_id: Some(row.model_id.clone()),
         model_label: Some(row.model_label.clone()),
         reasoning_effort: row.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: policy.require_command_approval,
         require_file_edit_approval: policy.require_file_edit_approval,
         full_access: policy.full_access,

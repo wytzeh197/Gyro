@@ -1164,6 +1164,16 @@ export const LayoutPanelLeft = /* @__PURE__ */ createLucideIcon(
   ],
 );
 
+export const Library = /* @__PURE__ */ createLucideIcon("Library", [
+  [
+    "path",
+    {
+      d: "M5 5.5v13M9 4v14.5M13 6v12.5M17 4.5V18.5M4 19h16",
+      key: "0",
+    },
+  ],
+]);
+
 export const Lightbulb = /* @__PURE__ */ createLucideIcon("Lightbulb", [
   [
     "path",
@@ -1726,6 +1736,12 @@ export const Settings2 = /* @__PURE__ */ createLucideIcon("Settings2", [
     "path",
     { d: "M4 8h6.5m0-2.6v5.2m0-2.6H20M4 16h9.5m0-2.6v5.2m0-2.6H20", key: "0" },
   ],
+]);
+
+export const Shapes = /* @__PURE__ */ createLucideIcon("Shapes", [
+  ["path", { d: "M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z", key: "triangle" }],
+  ["rect", { x: "3", y: "14", width: "7", height: "7", rx: "1", key: "square" }],
+  ["circle", { cx: "17.5", cy: "17.5", r: "3.5", key: "circle" }],
 ]);
 
 export const ShieldAlert = /* @__PURE__ */ createLucideIcon("ShieldAlert", [

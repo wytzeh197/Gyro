@@ -127,18 +127,17 @@ const PROVIDERS: &[ProviderDescriptor] = &[
     },
     ProviderDescriptor {
         id: "antigravity",
-        // Official unmodified `agy acp`, limited to Gemini models. Gyro does
-        // not wrap `agy -p`.
+        // Official `agy acp` (Gemini models only) with ACP posture modes and flags.
+        // Gyro does not wrap `agy -p`.
         execution_kind: ProviderExecutionKind::AntigravityCli,
         health_kind: ProviderHealthKind::AntigravityCli,
         runner: "agy",
         auth_owner: "google-antigravity",
-        supports_approvals: false,
+        supports_approvals: true,
         supports_images: false,
         supports_resume: true,
-        // Token counts come from each run's `result` frame, but no plan or
-        // quota window is scraped, so this stays false like Gemini.
-        supports_usage: false,
+        // Plan usage windows come from `agy -p /usage --output-format json`.
+        supports_usage: true,
         support_tier: ProviderSupportTier::Supported,
     },
     ProviderDescriptor {
@@ -322,11 +321,10 @@ mod tests {
         assert_eq!(antigravity.runner, "agy");
         assert_eq!(antigravity.support_tier, ProviderSupportTier::Supported);
         assert!(!antigravity.supports_images && antigravity.supports_resume);
-        // Approval cards are not advertised. The ACP runner still answers
-        // permission requests the official `agy acp` server sends.
-        assert!(!antigravity.supports_approvals);
-        // Tokens are accounted per run; no plan window is scraped.
-        assert!(!antigravity.supports_usage);
+        // `agy acp` sends ACP permission requests and supports default/auto/plan modes.
+        assert!(antigravity.supports_approvals);
+        // Plan usage windows come from `agy -p /usage --output-format json`.
+        assert!(antigravity.supports_usage);
         for id in ["cursor", "opencode"] {
             assert_eq!(
                 provider_descriptor(id).unwrap().support_tier,

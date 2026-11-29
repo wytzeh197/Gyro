@@ -73,7 +73,7 @@ export function DictationControl({
         ) : listening ? (
           <Square aria-hidden="true" fill="currentColor" size={13} />
         ) : (
-          <Mic aria-hidden="true" size={18} />
+          <Mic aria-hidden="true" size={15} />
         )}
         {listening ? (
           <span className="gyro-dictation-label">Listening</span>

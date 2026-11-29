@@ -9,6 +9,7 @@ export type SessionModelSelection = {
   modelId?: string;
   modelLabel?: string;
   reasoningEffort?: ReasoningEffort;
+  fastMode?: boolean;
 };
 
 export function useSessionModelSave({

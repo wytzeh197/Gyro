@@ -422,7 +422,7 @@ try {
   assert.equal(report.nativeBuild, "debug-embedded-tauri-production-handlers");
   if (sitePermissionsOnly) {
     assert.equal(report.mode, "site-permissions");
-    assert.equal(report.checks.length, 3);
+    assert.equal(report.checks.length, 10);
     assert.ok(report.checks.every((check) => check.passed));
   } else if (geometryOnly) {
     assert.ok(report.checks.length >= 70);

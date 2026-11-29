@@ -3,6 +3,7 @@ import { Copy, Plus, RotateCcw, Trash2, X } from "./icons";
 import {
   COUNCIL_MAX_SEATS,
   councilPresetProblem,
+  councilPresetSeats,
   isEditedBuiltInCouncilPreset,
   newCouncilPresetId,
   normalizedCouncilConfig,
@@ -10,14 +11,10 @@ import {
   toggleCouncilActivePreset,
   upsertCouncilPreset,
 } from "./council";
-import {
-  isPickerHiddenModel,
-  providerDefaultModel,
-} from "./provider-catalog";
+import { RoleTargetPicker } from "./role-target-picker";
 import {
   SettingsGroup,
   SettingsRow,
-  SettingsChoice,
   SettingsSwitch,
 } from "./settings-controls";
 import type {
@@ -25,9 +22,8 @@ import type {
   CouncilPreset,
   GyroConfig,
   ModelProviderConfig,
-  ProviderId,
+  ModelRoleTarget,
 } from "./types";
-import { ProviderLogo } from "./workspace-sidebar";
 import "./council-settings.css";
 
 /**
@@ -88,9 +84,15 @@ export function CouncilSettings({
         from?.seatProviderIds.slice() ??
         connected.slice(0, 2).map((provider) => provider.id),
       seatModelIds: { ...(from?.seatModelIds ?? {}) },
+      seats: from ? councilPresetSeats(from).map((seat) => ({ ...seat })) : undefined,
       synthesizerProviderId:
         from?.synthesizerProviderId ?? connected[0]?.id ?? "anthropic",
       synthesizerModelId: from?.synthesizerModelId ?? null,
+      synthesizerReasoningEffort: from?.synthesizerReasoningEffort ?? null,
+      synthesizerFastMode:
+        typeof from?.synthesizerFastMode === "boolean"
+          ? from.synthesizerFastMode
+          : null,
       toolPolicy: "none",
       builtIn: false,
     });
@@ -190,72 +192,6 @@ export function CouncilSettings({
   );
 }
 
-const SEAT_SEPARATOR = "\u0000";
-
-/**
- * One select per seat: providers as groups, their models inside. The value
- * is `provider + SEP + model` ("" model = the provider's default).
- */
-function SeatSelect({
-  providers,
-  providerId,
-  modelId,
-  exclude,
-  label,
-  onChange,
-}: {
-  providers: ModelProviderConfig[];
-  providerId: string;
-  modelId?: string | null;
-  exclude?: string[];
-  label: string;
-  onChange: (providerId: string, modelId: string | null) => void;
-}) {
-  const options = providers
-    .filter((provider) => !exclude?.includes(provider.id))
-    .map((provider) => {
-      const fallback = providerDefaultModel(provider);
-      return {
-        id: provider.id,
-        label: provider.authStatus === "connected"
-          ? provider.displayName
-          : `${provider.displayName} (not connected)`,
-        items: [
-          {
-            value: `${provider.id}${SEAT_SEPARATOR}`,
-            label: fallback
-              ? `${fallback.displayName} (default)`
-              : `${provider.displayName} default`,
-          },
-          ...provider.models
-            .filter((model) =>
-              model.id !== fallback?.id &&
-              ((provider.id === providerId && model.id === modelId) ||
-                !isPickerHiddenModel(provider.id, model.id)),
-            )
-            .map((model) => ({
-              value: `${provider.id}${SEAT_SEPARATOR}${model.id}`,
-              label: model.displayName,
-            })),
-        ],
-      };
-    });
-  return (
-    <span className="gyro-council-seat-pick">
-      <ProviderLogo providerId={providerId as ProviderId} />
-      <SettingsChoice
-        aria-label={label}
-        onValueChange={(value) => {
-          const [nextProvider = "", nextModel = ""] = value.split(SEAT_SEPARATOR);
-          onChange(nextProvider, nextModel || null);
-        }}
-        value={`${providerId}${SEAT_SEPARATOR}${modelId ?? ""}`}
-        options={options}
-      />
-    </span>
-  );
-}
-
 function CouncilPresetEditor({
   draft,
   providers,
@@ -282,17 +218,35 @@ function CouncilPresetEditor({
   onToggleLoaded: () => void;
 }) {
   const problem = councilPresetProblem(draft);
-  const seats = draft.seatProviderIds;
-  const setSeat = (index: number, providerId: string, modelId: string | null) => {
-    const next = seats.slice();
-    const previous = next[index];
-    next[index] = providerId;
-    const seatModelIds = { ...(draft.seatModelIds ?? {}) };
-    if (previous && previous !== providerId) delete seatModelIds[previous];
-    seatModelIds[providerId] = modelId;
-    onChange({ ...draft, seatProviderIds: next, seatModelIds });
+  const seats = councilPresetSeats(draft);
+  const updateSeats = (nextSeats: ModelRoleTarget[]) => {
+    const seatProviderIds = nextSeats.map((seat) => seat.providerId);
+    const seatModelIds: Record<string, string | null> = {};
+    for (const seat of nextSeats) {
+      if (seat.modelId && !(seat.providerId in seatModelIds)) {
+        seatModelIds[seat.providerId] = seat.modelId;
+      }
+    }
+    onChange({
+      ...draft,
+      seats: nextSeats,
+      seatProviderIds,
+      seatModelIds,
+    });
   };
-  const unused = providers.filter((provider) => !seats.includes(provider.id));
+  const setSeat = (index: number, target: ModelRoleTarget) => {
+    const next = seats.slice();
+    next[index] = target;
+    updateSeats(next);
+  };
+  const unused = providers.filter(
+    (provider) => !seats.some((seat) => seat.providerId === provider.id),
+  );
+  const addSeatProvider =
+    unused.find((provider) => provider.authStatus === "connected") ??
+    unused[0] ??
+    providers.find((provider) => provider.authStatus === "connected") ??
+    providers[0];
   return (
     <form
       className="gyro-council-editor"
@@ -323,28 +277,21 @@ function CouncilPresetEditor({
       <div className="gyro-council-seats">
         <span className="gyro-council-label">Ask</span>
         <div className="gyro-council-seat-list">
-          {seats.map((providerId, index) => (
-            <div className="gyro-council-seat-row" key={`${index}-${providerId}`}>
-              <SeatSelect
-                exclude={seats.filter((id) => id !== providerId)}
+          {seats.map((seat, index) => (
+            <div className="gyro-council-seat-row" key={`${index}-${seat.providerId}-${seat.modelId ?? ""}`}>
+              <RoleTargetPicker
                 label={`Model ${index + 1}`}
-                modelId={draft.seatModelIds?.[providerId]}
-                onChange={(nextProvider, modelId) =>
-                  setSeat(index, nextProvider, modelId)
-                }
-                providerId={providerId}
+                onChange={(next) => {
+                  if (next) setSeat(index, next);
+                }}
                 providers={providers}
+                value={seat}
               />
               <button
                 aria-label={`Remove model ${index + 1}`}
                 className="gyro-council-icon-button"
                 disabled={seats.length <= 1}
-                onClick={() =>
-                  onChange({
-                    ...draft,
-                    seatProviderIds: seats.filter((_, i) => i !== index),
-                  })
-                }
+                onClick={() => updateSeats(seats.filter((_, i) => i !== index))}
                 title="Remove"
                 type="button"
               >
@@ -352,20 +299,14 @@ function CouncilPresetEditor({
               </button>
             </div>
           ))}
-          {seats.length < COUNCIL_MAX_SEATS && unused.length > 0 ? (
+          {seats.length < COUNCIL_MAX_SEATS && addSeatProvider ? (
             <button
               className="gyro-council-link"
               onClick={() =>
-                onChange({
-                  ...draft,
-                  seatProviderIds: [
-                    ...seats,
-                    (
-                      unused.find((p) => p.authStatus === "connected") ??
-                      unused[0]!
-                    ).id,
-                  ],
-                })
+                updateSeats([
+                  ...seats,
+                  { providerId: addSeatProvider.id, modelId: null },
+                ])
               }
               type="button"
             >
@@ -376,14 +317,29 @@ function CouncilPresetEditor({
         </div>
         <span className="gyro-council-label">Answer by</span>
         <div className="gyro-council-seat-row">
-          <SeatSelect
+          <RoleTargetPicker
             label="Model that writes the answer"
-            modelId={draft.synthesizerModelId}
-            onChange={(synthesizerProviderId, synthesizerModelId) =>
-              onChange({ ...draft, synthesizerProviderId, synthesizerModelId })
-            }
-            providerId={draft.synthesizerProviderId}
+            onChange={(next) => {
+              if (!next) return;
+              onChange({
+                ...draft,
+                synthesizerProviderId: next.providerId,
+                synthesizerModelId: next.modelId ?? null,
+                synthesizerReasoningEffort: next.reasoningEffort ?? null,
+                synthesizerFastMode:
+                  typeof next.fastMode === "boolean" ? next.fastMode : null,
+              });
+            }}
             providers={providers}
+            value={{
+              providerId: draft.synthesizerProviderId,
+              modelId: draft.synthesizerModelId ?? null,
+              reasoningEffort: draft.synthesizerReasoningEffort ?? null,
+              fastMode:
+                typeof draft.synthesizerFastMode === "boolean"
+                  ? draft.synthesizerFastMode
+                  : null,
+            }}
           />
           <span />
         </div>

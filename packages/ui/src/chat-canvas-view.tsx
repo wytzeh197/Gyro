@@ -1,7 +1,21 @@
-import { useState } from "react";
-import { FileText } from "./icons";
-import { CanvasPreview } from "./canvas-preview-view";
-import { ChatArtifactContent } from "./chat-artifacts";
+import { useEffect, useState } from "react";
+import { ArtifactContentRenderer } from "./artifacts/artifact-renderer";
+import type {
+  ArtifactCanvasFormat,
+  ArtifactRevision,
+  ArtifactsRuntime,
+} from "./artifacts/types";
+import "./artifacts/artifacts.css";
+import {
+  Check,
+  Copy,
+  FileText,
+  History,
+  Layers,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from "./icons";
 import type { CanvasArtifact } from "./chat-canvas";
 
 export type CanvasDrafts = Record<
@@ -16,6 +30,10 @@ export function ChatCanvas({
   onSendPrompt,
   drafts,
   setDrafts,
+  sessionId,
+  workspacePath,
+  artifactsRuntime,
+  onOpenArtifactsPage,
 }: {
   artifacts: CanvasArtifact[];
   selectedId?: string;
@@ -23,10 +41,28 @@ export function ChatCanvas({
   onSendPrompt: (prompt: string) => void;
   drafts: CanvasDrafts;
   setDrafts: (update: (current: CanvasDrafts) => CanvasDrafts) => void;
+  sessionId?: string;
+  workspacePath?: string;
+  artifactsRuntime?: ArtifactsRuntime;
+  onOpenArtifactsPage?: (artifactId?: string) => void;
 }) {
   const [request, setRequest] = useState("");
   const [copied, setCopied] = useState(false);
   const [codeIds, setCodeIds] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+  const [statusError, setStatusError] = useState<string>();
+  const [undoDelete, setUndoDelete] = useState<{
+    sessionId: string;
+    artifactId: string;
+    title: string;
+  }>();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [revisions, setRevisions] = useState<ArtifactRevision[]>([]);
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newFormat, setNewFormat] = useState<ArtifactCanvasFormat>("markdown");
+  const [newContent, setNewContent] = useState("");
+
   const artifact =
     artifacts.find((item) => item.id === selectedId) ?? artifacts.at(-1);
   const draft = artifact ? drafts[artifact.id] : undefined;
@@ -36,13 +72,246 @@ export function ChatCanvas({
       : undefined;
   const changed =
     artifact?.kind === "canvas" && draft && draft.content !== artifact.content;
+
+  useEffect(() => {
+    setHistoryOpen(false);
+    setRevisions([]);
+    setStatusError(undefined);
+  }, [artifact?.id, sessionId]);
+
+  useEffect(() => {
+    if (!historyOpen || !artifactsRuntime || !sessionId || !artifact?.stored) {
+      return;
+    }
+    let cancelled = false;
+    void artifactsRuntime
+      .get(sessionId, artifact.id, false)
+      .then((res) => {
+        if (!cancelled) setRevisions(res.revisions);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [artifact?.id, artifact?.revision, artifact?.stored, artifactsRuntime, historyOpen, sessionId]);
+
+  const canMutateDurable = Boolean(artifactsRuntime && sessionId);
+
+  const handleSaveDraft = async () => {
+    if (!artifactsRuntime || !sessionId || !artifact || artifact.kind !== "canvas" || content === undefined) {
+      return;
+    }
+    setSaving(true);
+    setStatusError(undefined);
+    try {
+      if (artifact.stored) {
+        await artifactsRuntime.update({
+          sessionId,
+          artifactId: artifact.id,
+          content,
+          changeNote: "Saved from Canvas",
+        });
+      } else {
+        await artifactsRuntime.create({
+          sessionId,
+          workspacePath,
+          artifactId: artifact.id,
+          kind: "canvas",
+          format: artifact.format,
+          language: artifact.language,
+          title: artifact.title,
+          content,
+          changeNote: "Saved from Canvas",
+        });
+      }
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[artifact.id];
+        return next;
+      });
+    } catch (err) {
+      setStatusError(
+        `Could not save artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteArtifact = async () => {
+    if (!artifactsRuntime || !sessionId || !artifact) return;
+    setStatusError(undefined);
+    try {
+      await artifactsRuntime.delete(sessionId, artifact.id, false);
+      setUndoDelete({
+        sessionId,
+        artifactId: artifact.id,
+        title: artifact.title,
+      });
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[artifact.id];
+        return next;
+      });
+    } catch (err) {
+      setStatusError(
+        `Could not delete artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    if (!artifactsRuntime || !undoDelete) return;
+    try {
+      await artifactsRuntime.restore(undoDelete.sessionId, undoDelete.artifactId);
+      onSelect(undoDelete.artifactId);
+      setUndoDelete(undefined);
+    } catch (err) {
+      setStatusError(
+        `Could not restore artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
+  const handleCreateManual = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!artifactsRuntime || !sessionId || !newTitle.trim() || !newContent.trim()) {
+      return;
+    }
+    setSaving(true);
+    setStatusError(undefined);
+    try {
+      const res = await artifactsRuntime.create({
+        sessionId,
+        workspacePath,
+        kind: "canvas",
+        format: newFormat,
+        title: newTitle.trim(),
+        content: newContent,
+      });
+      setCreatingNew(false);
+      setNewTitle("");
+      setNewContent("");
+      onSelect(res.artifact.artifactId);
+    } catch (err) {
+      setStatusError(
+        `Could not create artifact. ${err instanceof Error ? err.message : String(err)}`,
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const supportsPreviewToggle =
+    artifact?.kind === "canvas" &&
+    (artifact.format === "html" || artifact.format === "markdown");
+
   return (
     <section className="gyro-canvas" aria-label="Canvas">
-      {!artifact ? (
+      {undoDelete ? (
+        <div className="gyro-canvas-draft-status" role="status">
+          <span>Moved &ldquo;{undoDelete.title}&rdquo; to Trash.</span>
+          <button type="button" onClick={() => void handleUndoDelete()}>
+            <RotateCcw size={13} aria-hidden="true" /> Undo
+          </button>
+        </div>
+      ) : null}
+      {statusError ? (
+        <div className="gyro-canvas-draft-status" role="alert">
+          <span>{statusError}</span>
+          <button type="button" onClick={() => setStatusError(undefined)}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+      {creatingNew ? (
+        <form
+          className="gyro-artifact-modal-fields"
+          onSubmit={(event) => void handleCreateManual(event)}
+        >
+          <strong>New artifact</strong>
+          <label>
+            Title
+            <input
+              autoFocus
+              className="gyro-artifact-input"
+              placeholder="e.g. Architecture notes"
+              required
+              value={newTitle}
+              onChange={(event) => setNewTitle(event.target.value)}
+            />
+          </label>
+          <label>
+            Format
+            <select
+              className="gyro-artifact-select"
+              value={newFormat}
+              onChange={(event) =>
+                setNewFormat(event.target.value as ArtifactCanvasFormat)
+              }
+            >
+              <option value="markdown">Markdown document</option>
+              <option value="html">HTML prototype</option>
+              <option value="code">Code snippet</option>
+              <option value="text">Plain text</option>
+            </select>
+          </label>
+          <label>
+            Content
+            <textarea
+              className="gyro-artifact-modal-textarea"
+              placeholder="Write or paste content…"
+              required
+              rows={8}
+              value={newContent}
+              onChange={(event) => setNewContent(event.target.value)}
+            />
+          </label>
+          <div className="gyro-artifacts-banner-actions">
+            <button
+              className="gyro-artifact-action"
+              onClick={() => setCreatingNew(false)}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button
+              className="gyro-artifact-action is-primary"
+              disabled={saving || !newTitle.trim() || !newContent.trim()}
+              type="submit"
+            >
+              {saving ? "Creating…" : "Create artifact"}
+            </button>
+          </div>
+        </form>
+      ) : !artifact ? (
         <div className="gyro-companion-empty">
           <FileText aria-hidden="true" size={24} />
           <strong>Your canvas starts here</strong>
-          <span>Ask in chat to create a document or interface, then refine it here.</span>
+          <span>
+            Ask in chat to create a prototype, document, table, or diagram, then
+            refine it here.
+          </span>
+          <div className="gyro-artifacts-banner-actions">
+            {canMutateDurable ? (
+              <button
+                className="gyro-artifact-action is-primary"
+                onClick={() => setCreatingNew(true)}
+                type="button"
+              >
+                <Plus size={14} aria-hidden="true" /> New artifact
+              </button>
+            ) : null}
+            {onOpenArtifactsPage ? (
+              <button
+                className="gyro-artifact-action"
+                onClick={() => onOpenArtifactsPage()}
+                type="button"
+              >
+                <Layers size={14} aria-hidden="true" /> Browse all artifacts
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : (
         <>
@@ -58,10 +327,11 @@ export function ChatCanvas({
               {artifacts.map((item) => (
                 <option value={item.id} key={item.id}>
                   {item.title}
+                  {item.revision ? ` (v${item.revision})` : ""}
                 </option>
               ))}
             </select>
-            {artifact.kind === "canvas" && artifact.format === "html" ? (
+            {supportsPreviewToggle ? (
               <div className="gyro-canvas-view-switch" aria-label="Canvas view">
                 <button
                   type="button"
@@ -85,12 +355,35 @@ export function ChatCanvas({
                     }))
                   }
                 >
-                  Code
+                  {artifact.format === "html" ? "Code" : "Edit"}
                 </button>
               </div>
             ) : null}
+            {canMutateDurable ? (
+              <button
+                aria-label="New artifact"
+                title="New artifact"
+                type="button"
+                onClick={() => setCreatingNew(true)}
+              >
+                <Plus size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+            {canMutateDurable && artifact.stored ? (
+              <button
+                aria-label="Revision history"
+                aria-pressed={historyOpen}
+                title="Revision history"
+                type="button"
+                onClick={() => setHistoryOpen((open) => !open)}
+              >
+                <History size={14} aria-hidden="true" />
+              </button>
+            ) : null}
             {content !== undefined ? (
               <button
+                aria-label="Copy artifact"
+                title={copied ? "Copied" : "Copy"}
                 type="button"
                 onClick={async () => {
                   try {
@@ -101,48 +394,117 @@ export function ChatCanvas({
                   }
                 }}
               >
-                {copied ? "Copied" : "Copy"}
+                {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                <span>{copied ? "Copied" : "Copy"}</span>
+              </button>
+            ) : null}
+            {onOpenArtifactsPage ? (
+              <button
+                aria-label="Open in Artifacts"
+                title="Open in Artifacts"
+                type="button"
+                onClick={() => onOpenArtifactsPage(artifact.id)}
+              >
+                <Layers size={14} aria-hidden="true" />
+              </button>
+            ) : null}
+            {canMutateDurable && artifact.stored ? (
+              <button
+                aria-label={`Delete ${artifact.title}`}
+                title="Move to Trash"
+                type="button"
+                onClick={() => void handleDeleteArtifact()}
+              >
+                <Trash2 size={14} aria-hidden="true" />
               </button>
             ) : null}
           </header>
+
+          {historyOpen && revisions.length > 0 ? (
+            <div className="gyro-canvas-draft-status">
+              <span>Revisions:</span>
+              <select
+                aria-label="Restore revision"
+                defaultValue=""
+                onChange={async (event) => {
+                  const rev = Number(event.target.value);
+                  if (!rev || !artifactsRuntime || !sessionId) return;
+                  try {
+                    await artifactsRuntime.restoreRevision(sessionId, artifact.id, rev);
+                    setHistoryOpen(false);
+                  } catch (err) {
+                    setStatusError(
+                      `Could not restore revision. ${err instanceof Error ? err.message : String(err)}`,
+                    );
+                  }
+                }}
+              >
+                <option value="">Restore a previous revision…</option>
+                {revisions.map((rev) => (
+                  <option key={rev.revision} value={rev.revision}>
+                    v{rev.revision} · {rev.source === "model" ? "AI" : "You"}
+                    {rev.changeNote ? ` — ${rev.changeNote}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           {changed ? (
             <div className="gyro-canvas-draft-status">
               <span>
                 {draft.original !==
                 (artifact.kind === "canvas" ? artifact.content : "")
                   ? "The model updated this item. Your draft is preserved."
-                  : "Local draft"}
+                  : "Unsaved local draft"}
               </span>
-              <button
-                type="button"
-                onClick={() =>
-                  setDrafts((current) => {
-                    const next = { ...current };
-                    delete next[artifact.id];
-                    return next;
-                  })
-                }
-              >
-                Use model version
-              </button>
+              <div className="gyro-artifacts-banner-actions">
+                {canMutateDurable ? (
+                  <button
+                    disabled={saving}
+                    type="button"
+                    onClick={() => void handleSaveDraft()}
+                  >
+                    {saving ? "Saving…" : "Save"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDrafts((current) => {
+                      const next = { ...current };
+                      delete next[artifact.id];
+                      return next;
+                    })
+                  }
+                >
+                  Use model version
+                </button>
+              </div>
             </div>
           ) : null}
+
           <div
-            className={`gyro-canvas-body${artifact.kind === "canvas" && artifact.format === "html" && !codeIds[artifact.id] ? " is-preview" : ""}`}
+            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown") && !codeIds[artifact.id] ? " is-preview" : ""}`}
           >
             {artifact.kind === "canvas" &&
-            artifact.format === "html" &&
+            (artifact.format === "html" || artifact.format === "markdown") &&
             !codeIds[artifact.id] ? (
-              <CanvasPreview
-                key={artifact.id}
+              <ArtifactContentRenderer
                 content={content ?? artifact.content}
+                format={artifact.format}
+                kind="canvas"
+                language={artifact.language}
                 title={artifact.title}
+                viewMode="preview"
               />
             ) : artifact.kind === "canvas" ? (
               <textarea
                 aria-label={`${artifact.title} content`}
-                className={`gyro-canvas-editor is-${artifact.format === "text" ? "text" : "code"}`}
-                spellCheck={artifact.format === "text"}
+                className={`gyro-canvas-editor is-${artifact.format === "text" || artifact.format === "markdown" ? "text" : "code"}`}
+                spellCheck={
+                  artifact.format === "text" || artifact.format === "markdown"
+                }
                 value={content}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -158,16 +520,22 @@ export function ChatCanvas({
                 }}
               />
             ) : (
-              <ChatArtifactContent artifact={artifact} />
+              <ArtifactContentRenderer
+                content={JSON.stringify(artifact)}
+                kind={artifact.kind}
+                title={artifact.title}
+                viewMode="preview"
+              />
             )}
           </div>
+
           <form
             className="gyro-canvas-request"
             onSubmit={(event) => {
               event.preventDefault();
               if (!request.trim() && !changed) return;
               onSendPrompt(
-                `Update Canvas item ${JSON.stringify(artifact.id)} (${artifact.title}), keeping its id. ${request.trim() || "Use my edited draft."}${changed ? `\n\nMy edited draft:\n${content}` : ""}`,
+                `Update artifact ${JSON.stringify(artifact.id)} (${artifact.title}${artifact.revision ? `, currently v${artifact.revision}` : ""}), keeping its id. ${request.trim() || "Use my edited draft."}${changed ? `\n\nMy edited draft:\n${content}` : ""}`,
               );
               setRequest("");
             }}

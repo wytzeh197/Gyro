@@ -360,7 +360,7 @@ where
     }
     let _cleanup = Cleanup(peer.clone(), cleanup, active);
     let (out, mut outgoing) = mpsc::channel::<Frame>(32);
-    let watched = Arc::new(Mutex::new(None::<Request>));
+    let watched = Arc::new(Mutex::new(HashMap::<Uuid, Request>::new()));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         while let Some(frame) = outgoing.recv().await {
@@ -376,21 +376,56 @@ where
     tasks.spawn(async move {
         loop {
             let event = receiver.recv().await;
-            let mut watch = watch.lock().await;
-            let Some(request) = watch.as_ref() else { continue; };
-            let session = request.operation.session_id().unwrap_or_default();
-            let relevant = match &event { Ok(e) => (e.session_id == session && e.visible_to(&watch_peer)) || e.topic == "revoked", Err(_) => true };
-            if !relevant { continue; }
-            let revoked = matches!(&event, Ok(e) if e.topic == "scopeRevoked" || (e.topic == "revoked" && e.payload.as_str() == Some(&watch_peer)));
-            if revoked || watch_handler(watch_peer.clone(), request.clone()).await.error.is_some() {
-                watch_out.send(Frame::Event(RemoteEvent { session_id:session.into(), topic:"resync".into(), payload:serde_json::json!({"streamClosed":true}) })).await?;
-                *watch = None; continue;
+            let watches = watch.lock().await.clone();
+            if matches!(event, Err(broadcast::error::RecvError::Closed)) {
+                break;
             }
-            match event {
-                Ok(e) if e.session_id == session => watch_out.send(Frame::Event(e)).await?,
-                Ok(_) => {},
-                Err(broadcast::error::RecvError::Lagged(_)) => watch_out.send(Frame::Event(RemoteEvent { session_id:session.into(), topic:"resync".into(), payload:serde_json::Value::Null })).await?,
-                Err(_) => break,
+            let mut delivered = std::collections::HashSet::new();
+            for request in watches.values() {
+                let session = request.operation.session_id().unwrap_or_default();
+                if delivered.contains(session) {
+                    continue;
+                }
+                let relevant = match &event {
+                    Ok(e) => {
+                        (e.session_id == session && e.visible_to(&watch_peer))
+                            || (e.topic == "revoked" && e.payload.as_str() == Some(&watch_peer))
+                    }
+                    Err(_) => true,
+                };
+                if !relevant {
+                    continue;
+                }
+                let revoked =
+                    matches!(&event, Ok(e) if e.topic == "scopeRevoked" || e.topic == "revoked");
+                let allowed = !revoked
+                    && watch_handler(watch_peer.clone(), request.clone())
+                        .await
+                        .error
+                        .is_none();
+                let mut current = watch.lock().await;
+                if !current.contains_key(&request.id) {
+                    continue;
+                }
+                let message = if !allowed {
+                    current.retain(|_, r| r.operation.session_id() != Some(session));
+                    RemoteEvent {
+                        session_id: session.into(),
+                        topic: "resync".into(),
+                        payload: serde_json::json!({"streamClosed":true}),
+                    }
+                } else if let Ok(e) = &event {
+                    e.clone()
+                } else {
+                    RemoteEvent {
+                        session_id: session.into(),
+                        topic: "resync".into(),
+                        payload: serde_json::Value::Null,
+                    }
+                };
+                drop(current);
+                watch_out.send(Frame::Event(message)).await?;
+                delivered.insert(session);
             }
         }
         Ok::<_, anyhow::Error>(())
@@ -416,9 +451,7 @@ where
                 ClientFrame::Request(request) => request,
                 ClientFrame::Unwatch(id) => {
                     let mut current = watched.lock().await;
-                    if current.as_ref().is_some_and(|r| r.id == id) {
-                        *current = None;
-                    }
+                    current.remove(&id);
                     continue;
                 }
             };
@@ -432,9 +465,21 @@ where
             };
             // Register watches before their acknowledgement, so events cannot fall
             // into a subscription gap. Handler admission still gates delivery.
-            if matches!(request.operation, Operation::Watch { .. }) {
-                *watched.lock().await = Some(request.clone());
+            let watch_request = matches!(request.operation, Operation::Watch { .. });
+            if watch_request {
+                let mut current = watched.lock().await;
+                if current.len() >= 8 || current.contains_key(&request.id) {
+                    drop(current);
+                    out.send(Frame::Response(Response::result(
+                        request.id,
+                        Err("Watch limit reached".into()),
+                    )))
+                    .await?;
+                    continue;
+                }
+                current.insert(request.id, request.clone());
             }
+            let reservations = watched.clone();
             let handler = handler.clone();
             let peer = peer.clone();
             let out = out.clone();
@@ -442,6 +487,9 @@ where
                 let _permit = permit;
                 let response = handler(peer, request).await;
                 let id = response.id;
+                if watch_request && response.error.is_some() {
+                    reservations.lock().await.remove(&id);
+                }
                 let frame = Frame::Response(response);
                 if serde_json::to_vec(&frame)?.len() > crate::protocol::MAX_FRAME {
                     out.send(Frame::Response(Response::result(id, Err("Remote response exceeds its size limit. Open a smaller history page or file.".into())))).await?;

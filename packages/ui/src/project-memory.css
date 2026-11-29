@@ -58,6 +58,13 @@
   outline: 2px solid var(--gyro-focus-ring);
   outline-offset: 2px;
 }
+.gyro-memory-panel .gyro-memory-toolbar label:focus-within {
+  border-color: var(--gyro-border-strong);
+}
+.gyro-memory-panel .gyro-memory-toolbar input:focus,
+.gyro-memory-panel .gyro-memory-toolbar input:focus-visible {
+  outline: none;
+}
 .gyro-memory-toolbar {
   flex-wrap: nowrap;
 }
@@ -148,7 +155,7 @@
   margin: 0;
   color: var(--gyro-muted);
   padding-inline-start: var(--gyro-space-standard);
-  border-inline-start: 1px solid var(--gyro-border);
+  border-inline-start: 2px solid var(--gyro-border-heavy);
 }
 .gyro-memory-editor h3 {
   font-size: var(--gyro-font-body);

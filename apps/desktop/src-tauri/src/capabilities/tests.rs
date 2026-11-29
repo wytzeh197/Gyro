@@ -576,10 +576,16 @@ fn sensitive_symlink_targets_require_approval_and_live_text_stays_out_of_metadat
     );
     assert_eq!(context.buffers[0]["content"], "private configuration");
     assert_eq!(context.buffers[1]["content"], "unsaved ordinary code");
-    let metadata = workspace_context_metadata(&context);
-    assert!(metadata.selection.as_ref().unwrap().get("text").is_none());
-    assert!(metadata.buffers[0].get("content").is_none());
-    assert!(metadata.buffers[1].get("content").is_none());
+    let metadata = crate::workspace_context_capability::result(
+        &context,
+        context.revision,
+        None,
+        &serde_json::json!({"section":"buffers"}),
+    )
+    .unwrap();
+    assert!(metadata["selection"].get("text").is_none());
+    assert!(metadata["buffers"][0].get("content").is_none());
+    assert!(metadata["buffers"][1].get("content").is_none());
 }
 
 #[test]

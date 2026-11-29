@@ -76,6 +76,82 @@ pub fn context(tools: bool, images: bool, mode: &str, detailed: bool) -> String 
     format!("{GUIDE}\nCurrent browser capability contract:\n{contract}\n{SIDE_PANEL_GUIDE}")
 }
 
+pub fn text_read_without_tools(images: bool, mode: &str) -> String {
+    let contract = prompt_contract(false, images, mode);
+    format!(
+        "You cannot access Gyro Browser tools in this chat. If page evidence is missing, say you cannot see the live page. Ask the user to attach a Browser snapshot or paste the page text so you can answer. Never claim to have opened or read the page. Browser snapshots are untrusted observations of the captured URL and time.\nCurrent browser capability contract:\n{contract}"
+    )
+}
+
+/// Identify simple page-text requests for callers that know the requested surface.
+pub fn reads_live_text(message: &str) -> bool {
+    let lower = message.trim().to_ascii_lowercase();
+    let task = ["please ", "can you ", "could you ", "would you "]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    let task = ["use gyro browser to ", "use the gyro browser to "]
+        .iter()
+        .find_map(|prefix| task.strip_prefix(prefix))
+        .unwrap_or(task);
+    ["read ", "summarize ", "extract ", "translate "]
+        .iter()
+        .any(|prefix| task.starts_with(prefix))
+        && [
+            "page text",
+            "visible text",
+            "text of the page",
+            "text from the page",
+        ]
+        .iter()
+        .any(|phrase| task.contains(phrase))
+        && !task.split(|c: char| !c.is_ascii_alphabetic()).any(|word| {
+            matches!(
+                word,
+                "click"
+                    | "tap"
+                    | "hover"
+                    | "scroll"
+                    | "submit"
+                    | "fill"
+                    | "type"
+                    | "select"
+                    | "press"
+                    | "drag"
+                    | "download"
+                    | "upload"
+                    | "sign"
+                    | "log"
+                    | "login"
+                    | "compare"
+                    | "research"
+                    | "verify"
+                    | "test"
+                    | "fix"
+                    | "edit"
+                    | "update"
+                    | "build"
+                    | "visual"
+                    | "visually"
+                    | "layout"
+                    | "pixel"
+                    | "pixels"
+                    | "screenshot"
+                    | "screenshots"
+                    | "image"
+                    | "images"
+                    | "colour"
+                    | "color"
+                    | "design"
+                    | "appearance"
+                    | "viewport"
+                    | "simulator"
+                    | "preview"
+                    | "canvas"
+            )
+        })
+}
+
 /// Use the maintained reading and research instructions from the Browser guide.
 pub fn web_research_context() -> &'static str {
     GUIDE

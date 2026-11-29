@@ -22,6 +22,9 @@ pub(crate) enum LocalAction {
     },
     Invite,
     CancelInvitation,
+    FocusSession {
+        session_id: Option<Uuid>,
+    },
     Share {
         path: String,
     },
@@ -77,24 +80,72 @@ pub(crate) enum LocalAction {
 }
 #[tauri::command]
 pub(crate) async fn remote_access_status(app: tauri::AppHandle) -> Result<Value, String> {
-    let state = app.state::<RemoteAccess>();
-    let slot = state.runtime.lock().await;
-    let runtime = slot.clone();
-    drop(slot);
-    let mut snapshot = tauri::async_runtime::spawn_blocking(move || {
-        if let Some(runtime) = runtime { return runtime.snapshot(); }
-        let s = store()?;
-        Ok(json!({"activity":s.activity().map_err(err)?,"settings":s.settings().map_err(err)?,"deviceId":null,"hostingActive":false,"sshHostingActive":false,"invitationActive":false,"peers":s.peers().map_err(err)?,"pending":s.pending().map_err(err)?,"projects":s.projects().map_err(err)?,"controls":{}}))
-    }).await.map_err(err)??;
-    #[cfg(unix)]
-    state.ssh.snapshot(&mut snapshot)?;
-    Ok(snapshot)
+    let runtime = app.state::<RemoteAccess>().runtime.lock().await.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let disconnected_store;
+        let (store, snapshot) = if let Some(runtime) = runtime.as_deref() {
+            (&runtime.store, runtime.snapshot()?)
+        } else {
+            disconnected_store = store()?;
+            let s = &disconnected_store;
+            let activity = s.activity().map_err(err)?;
+            let ids: std::collections::HashSet<String> = activity
+                .iter()
+                .filter_map(|entry| {
+                    entry
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                })
+                .collect();
+            let session_titles = super::session_titles(&ids);
+            (
+                s,
+                json!({
+                    "activity": activity,
+                    "settings": s.settings().map_err(err)?,
+                    "deviceId": null,
+                    "hostingActive": false,
+                    "keepAwakeActive": false,
+                    "sshHostingActive": false,
+                    "invitationActive": false,
+                    "peers": s.peers().map_err(err)?,
+                    "pending": s.pending().map_err(err)?,
+                    "projects": s.projects().map_err(err)?,
+                    "excludedProjects": s.excluded_projects().map_err(err)?,
+                    "controls": {},
+                    "sessionTitles": session_titles,
+                }),
+            )
+        };
+        #[cfg(unix)]
+        let snapshot = {
+            let mut snapshot = snapshot;
+            app.state::<RemoteAccess>()
+                .ssh
+                .snapshot(store, &mut snapshot)?;
+            snapshot
+        };
+        #[cfg(not(unix))]
+        let _ = store;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(err)?
 }
 #[tauri::command]
 pub(crate) async fn remote_access_action(
     app: tauri::AppHandle,
     request: LocalAction,
 ) -> Result<Value, String> {
+    if let LocalAction::FocusSession { session_id } = &request {
+        *app.state::<RemoteAccess>()
+            .focused_session
+            .lock()
+            .map_err(err)? = *session_id;
+        return Ok(Value::Null);
+    }
     #[cfg(unix)]
     if matches!(
         &request,
@@ -126,6 +177,7 @@ pub(crate) async fn remote_access_action(
             runtime
                 .stopped
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            runtime.keep_awake.release_all();
             if let Some(task) = runtime.terminal_task.get() {
                 task.abort();
             }
@@ -226,7 +278,10 @@ pub(crate) async fn remote_access_action(
         .map_err(err)?;
     }
     let runtime = state.ensure(&app).await?;
-    let node = runtime.node.get().unwrap();
+    let node = runtime
+        .node
+        .get()
+        .ok_or_else(|| "Device networking is not ready".to_string())?;
     match request {
         LocalAction::Pair { invitation } => {
             if invitation.len() > 4096 {
@@ -301,9 +356,7 @@ pub(crate) async fn remote_access_action(
             return Ok(result);
         }
         LocalAction::Disconnect { host_id } => {
-            if let Some(watch) = runtime.watches.lock().map_err(err)?.remove(&host_id) {
-                watch.abort();
-            }
+            super::disconnect_watches(&mut *runtime.watches.lock().map_err(err)?, &host_id);
             node.disconnect(&host_id).await;
         }
         action => {
@@ -344,7 +397,10 @@ pub(crate) async fn remote_host_request(
     let catalog_read = catalog.unwrap_or(false)
         && matches!(
             &request.operation,
-            Operation::Projects | Operation::Sessions { .. }
+            Operation::Projects
+                | Operation::WorkspaceCatalog
+                | Operation::FocusedSession
+                | Operation::Sessions { .. }
         );
     let response = request_from_host(app, host_id, request);
     if catalog_read {
@@ -428,10 +484,11 @@ pub(crate) async fn remote_host_watch(
     if !runtime.store.trusts(&host_id, "host") {
         return Err("Host is not paired".into());
     }
+    let key = (host_id.clone(), watch_id.clone());
     if session_id.is_none() {
         let mut watches = runtime.watches.lock().map_err(err)?;
-        if watches.get(&host_id).is_some_and(|w| w.id == watch_id) {
-            if let Some(w) = watches.remove(&host_id) {
+        if watches.get(&key).is_some() {
+            if let Some(w) = watches.remove(&key) {
                 w.abort();
             }
         }
@@ -439,16 +496,13 @@ pub(crate) async fn remote_host_watch(
     }
     {
         let mut watches = runtime.watches.lock().map_err(err)?;
-        if let Some(watch) = watches.remove(&host_id) {
+        if let Some(watch) = watches.remove(&key) {
             watch.abort();
         }
-        watches.insert(
-            host_id.clone(),
-            RemoteWatch {
-                id: watch_id.clone(),
-                task: None,
-            },
-        );
+        if watches.keys().filter(|(host, _)| host == &host_id).count() >= 8 {
+            return Err("Close a remote pane before opening another subscription".into());
+        }
+        watches.insert(key.clone(), RemoteWatch { task: None });
     }
     if let Some(session_id) = session_id {
         let sender = app.clone();
@@ -463,7 +517,7 @@ pub(crate) async fn remote_host_watch(
         let watch = runtime
             .node
             .get()
-            .unwrap()
+            .ok_or_else(|| "Device networking is not ready".to_string())?
             .watch(
                 &host_id,
                 Request {
@@ -474,9 +528,14 @@ pub(crate) async fn remote_host_watch(
                 callback,
             )
             .await
-            .map_err(|_| "Could not subscribe to the host".to_string())?;
+            .map_err(|_| {
+                if let Ok(mut watches) = runtime.watches.lock() {
+                    watches.remove(&key);
+                }
+                "Could not subscribe to the host".to_string()
+            })?;
         let mut watches = runtime.watches.lock().map_err(err)?;
-        if let Some(current) = watches.get_mut(&host_id).filter(|w| w.id == watch_id) {
+        if let Some(current) = watches.get_mut(&key) {
             current.task = Some(watch);
         } else {
             watch.abort();
@@ -486,7 +545,10 @@ pub(crate) async fn remote_host_watch(
 }
 
 pub(super) fn local_action(runtime: &Runtime, request: LocalAction) -> Result<Value, String> {
-    let node = runtime.node.get().unwrap();
+    let node = runtime
+        .node
+        .get()
+        .ok_or_else(|| "Device networking is not ready".to_string())?;
     match request {
         LocalAction::Configure { enabled, name } => {
             runtime
@@ -569,7 +631,10 @@ pub(super) fn local_action(runtime: &Runtime, request: LocalAction) -> Result<Va
 }
 
 fn revoke_removed_scopes(runtime: &Runtime) -> Result<(), String> {
-    let node = runtime.node.get().unwrap();
+    let node = runtime
+        .node
+        .get()
+        .ok_or_else(|| "Device networking is not ready".to_string())?;
     // Use the same complete-root authorization as request admission.
     // A removed secondary root invalidates a session too; overlapping
     // shares that still authorize every root must remain connected.

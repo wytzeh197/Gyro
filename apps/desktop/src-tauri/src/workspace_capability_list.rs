@@ -55,7 +55,9 @@ pub(super) fn execute(
         .transpose()?
         .unwrap_or_else(|| workspace.to_path_buf());
     if !directory.is_dir() {
-        anyhow::bail!("Workspace list path must be an existing directory");
+        anyhow::bail!(
+            "Workspace list path must be an existing directory. Nothing was listed. Pass a directory, or omit path to list the workspace root."
+        );
     }
     let entries = list_workspace_tree_blocking(directory.display().to_string(), Some(depth))
         .map_err(anyhow::Error::msg)?;

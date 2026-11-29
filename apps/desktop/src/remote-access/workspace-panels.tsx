@@ -390,6 +390,8 @@ export function RemoteGit({ workspace: w, session }: Props) {
   const [message, setMessage] = useState("");
   const [diff, setDiff] = useState("");
   const git = w.data.git;
+  const branches = w.data.branches?.branches ?? [];
+  const currentBranch = w.data.branches?.current ?? git?.status.branch;
   async function action(kind: GitAction, path?: string, text?: string) {
     if (
       kind === "discard" &&
@@ -445,20 +447,43 @@ export function RemoteGit({ workspace: w, session }: Props) {
         >
           New branch
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!w.canAct || w.busy || !git?.status.available}
-          onClick={() => {
-            void askTextValue({ title: "Switch to existing host branch" }).then(
-              (branch) => {
-                if (branch) void action("checkout", undefined, branch);
-              },
-            );
-          }}
-        >
-          Switch branch
-        </Button>
+        {branches.length > 0 ? (
+          <select
+            className="gyro-settings-input"
+            aria-label="Switch host branch"
+            disabled={!w.canAct || w.busy || !git?.status.available}
+            value={currentBranch ?? ""}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next && next !== currentBranch)
+                void action("checkout", undefined, next);
+            }}
+          >
+            {currentBranch && !branches.includes(currentBranch) ? (
+              <option value={currentBranch}>{currentBranch}</option>
+            ) : null}
+            {branches.map((branch) => (
+              <option key={branch} value={branch}>
+                {branch}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!w.canAct || w.busy || !git?.status.available}
+            onClick={() => {
+              void askTextValue({ title: "Switch to existing host branch" }).then(
+                (branch) => {
+                  if (branch) void action("checkout", undefined, branch);
+                },
+              );
+            }}
+          >
+            Switch branch
+          </Button>
+        )}
       </div>
       {!git && w.toolsLoading && <p>Loading changes…</p>}
       {git && !git.status.available && (
@@ -550,7 +575,7 @@ export function RemoteTerminals({ workspace: w, session }: Props) {
       .run<TerminalSnapshot>({
         op: "terminal",
         sessionId: session.id,
-        action: "create",
+        action: w.data.info?.capabilities.includes("projectWorkbench") ? "createShared" : "create",
       })
       .then((snapshot) => {
         update(snapshot);
@@ -596,7 +621,7 @@ export function RemoteTerminals({ workspace: w, session }: Props) {
               .run<TerminalSnapshot>({
                 op: "terminal",
                 sessionId: session.id,
-                action: "create",
+                action: w.data.info?.capabilities.includes("projectWorkbench") ? "createShared" : "create",
               })
               .then((snapshot) => {
                 update(snapshot);
@@ -650,7 +675,7 @@ export function RemoteTerminals({ workspace: w, session }: Props) {
             onBell={() => {}}
             onReconnect={() => void create()}
             onResize={(paneId, cols, rows) => {
-              if (w.canAct)
+              if (w.canAct && w.client.hasControl(session.id))
                 void w
                   .run<TerminalSnapshot>({
                     op: "terminal",

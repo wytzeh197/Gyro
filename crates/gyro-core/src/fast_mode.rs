@@ -43,6 +43,15 @@ pub fn launch_model_id(
     provider_id: &str,
     model_id: Option<&str>,
 ) -> Option<String> {
+    launch_model_id_with_override(config, provider_id, model_id, None)
+}
+
+pub fn launch_model_id_with_override(
+    config: &GyroConfig,
+    provider_id: &str,
+    model_id: Option<&str>,
+    override_fast: Option<bool>,
+) -> Option<String> {
     let model = model_id.map(str::trim).filter(|id| !id.is_empty())?;
     if provider_id == "xai" {
         let selecting_fast_pool = model == crate::grok::BUILD_FAST_MODEL_ID;
@@ -51,11 +60,13 @@ pub fn launch_model_id(
         } else {
             model
         };
-        // A stored fast-pool id stays fast until Fast is explicitly turned off.
-        let fast = if selecting_fast_pool {
-            config.fast_mode_models.get("xai:grok-4.7") != Some(&false)
-        } else {
-            enabled(config, "xai", Some(canonical))
+        // Explicit per-request override takes precedence over global config.
+        let fast = match override_fast {
+            Some(flag) => flag && supports_fast_mode("xai", Some(canonical)),
+            None if selecting_fast_pool => {
+                config.fast_mode_models.get("xai:grok-4.7") != Some(&false)
+            }
+            None => enabled(config, "xai", Some(canonical)),
         };
         return Some(if fast && canonical == "grok-4.7" {
             crate::grok::BUILD_FAST_MODEL_ID.to_string()
@@ -74,8 +85,28 @@ pub fn enabled(config: &GyroConfig, provider_id: &str, model_id: Option<&str>) -
         })
 }
 
+pub fn enabled_with_override(
+    config: &GyroConfig,
+    provider_id: &str,
+    model_id: Option<&str>,
+    override_fast: Option<bool>,
+) -> bool {
+    match override_fast {
+        Some(flag) => flag && supports_fast_mode(provider_id, model_id),
+        None => enabled(config, provider_id, model_id),
+    }
+}
+
 pub fn codex_service_tier(config: &GyroConfig, model_id: Option<&str>) -> &'static str {
-    if enabled(config, "openai", model_id) {
+    codex_service_tier_with_override(config, model_id, None)
+}
+
+pub fn codex_service_tier_with_override(
+    config: &GyroConfig,
+    model_id: Option<&str>,
+    override_fast: Option<bool>,
+) -> &'static str {
+    if enabled_with_override(config, "openai", model_id, override_fast) {
         "priority"
     } else {
         "default"
@@ -85,16 +116,31 @@ pub fn codex_service_tier(config: &GyroConfig, model_id: Option<&str>) -> &'stat
 /// Explicit standard settings also override a provider CLI's saved Fast mode.
 /// This prevents Claude from switching an unsupported selected model to Opus.
 pub fn cli_args(config: &GyroConfig, provider_id: &str, model_id: Option<&str>) -> Vec<String> {
+    cli_args_with_override(config, provider_id, model_id, None)
+}
+
+pub fn cli_args_with_override(
+    config: &GyroConfig,
+    provider_id: &str,
+    model_id: Option<&str>,
+    override_fast: Option<bool>,
+) -> Vec<String> {
     match provider_id {
         "openai" => vec![
             "-c".into(),
-            format!("service_tier=\"{}\"", codex_service_tier(config, model_id)),
+            format!(
+                "service_tier=\"{}\"",
+                codex_service_tier_with_override(config, model_id, override_fast)
+            ),
             "-c".into(),
             "features.fast_mode=true".into(),
         ],
         "anthropic" => vec![
             "--settings".into(),
-            serde_json::json!({ "fastMode": enabled(config, provider_id, model_id) }).to_string(),
+            serde_json::json!({
+                "fastMode": enabled_with_override(config, provider_id, model_id, override_fast)
+            })
+            .to_string(),
         ],
         // xAI has no fast flag. `launch_model_id` selects grok-4.7-build-fast.
         _ => Vec::new(),
@@ -190,5 +236,37 @@ mod tests {
         old.as_object_mut().unwrap().remove("fastModeModels");
         let old: GyroConfig = serde_json::from_value(old).unwrap();
         assert!(old.fast_mode_models.is_empty());
+    }
+
+    #[test]
+    fn per_request_override_takes_precedence_without_mutating_global_config() {
+        let mut config = GyroConfig::default();
+        config
+            .fast_mode_models
+            .insert("openai:gpt-6.1-sol".into(), true);
+        // Global is on, explicit override off -> default service tier.
+        assert_eq!(
+            codex_service_tier_with_override(&config, Some("gpt-6.1-sol"), Some(false)),
+            "default"
+        );
+        // Global is off for anthropic, explicit override on -> fastMode: true.
+        let args =
+            cli_args_with_override(&config, "anthropic", Some("claude-opus-5-5"), Some(true));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&args[1]).unwrap()["fastMode"],
+            true
+        );
+        // Unsupported model stays false even if override is Some(true).
+        assert!(!enabled_with_override(
+            &config,
+            "anthropic",
+            Some("claude-sonnet-5"),
+            Some(true)
+        ));
+        // xAI override on rewrites grok-4.7 to fast pool without global opt-in.
+        assert_eq!(
+            launch_model_id_with_override(&config, "xai", Some("grok-4.7"), Some(true)).as_deref(),
+            Some(crate::grok::BUILD_FAST_MODEL_ID)
+        );
     }
 }

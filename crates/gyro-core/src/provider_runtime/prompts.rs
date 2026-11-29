@@ -174,6 +174,7 @@ pub fn session_title_instruction(suggest_title: bool) -> &'static str {
 /// Models can put an image they already hold into a final message by citing
 /// its local path on its own line. Only these roots resolve to a preview.
 pub const CHAT_IMAGE_REPLY_INSTRUCTION: &str = "To show the user an image you already have (a screenshot you captured, a workspace image, or an attachment), put it in your reply as a standalone line: ![short description](/absolute/path.png). Only PNG, JPEG, or WebP files inside the selected workspace, the session's attachments, or Gyro's browser-captures directory are rendered; any other path stays as plain text. Never invent a path, and do not claim an image is shown unless you wrote that line.\n";
+pub const CHAT_LINK_REPLY_INSTRUCTION: &str = "A reply may end with a link: [label](https://example.com) renders blue and clickable, and a bare https:// URL becomes a link too. A click opens it in Gyro's Browser panel and a ⌘/Ctrl-click opens the device's default browser, so offer the link instead of describing a URL in prose.";
 pub const SIDE_PANEL_GUIDE: &str = include_str!("../../../../docs/product-knowledge/side-panel.md");
 
 /// The current user request can need Canvas, Browser, or text research
@@ -191,7 +192,26 @@ pub fn needs_surface_guide(message: &str) -> bool {
 
 pub fn surface_guidance(message: &str) -> SurfaceGuidance {
     let lower = message.to_ascii_lowercase();
-    let canvas = lower.contains("canvas") || lower.contains("gyro_artifacts");
+    let requested_output = [
+        "document",
+        "spreadsheet",
+        "mockup",
+        "diagram",
+        "decision record",
+        "verification report",
+    ]
+    .iter()
+    .any(|kind| lower.contains(kind))
+        && [
+            "create", "make", "draft", "show", "draw", "generate", "build", "sketch",
+        ]
+        .iter()
+        .any(|verb| {
+            lower
+                .split(|ch: char| !ch.is_alphanumeric())
+                .any(|word| word == *verb)
+        });
+    let canvas = lower.contains("canvas") || lower.contains("artifact") || requested_output;
     let web_research = web_research_cue(&lower);
     let browser = [
         "ui preview",
@@ -491,12 +511,20 @@ pub(crate) fn has_complete_clarification(prose: &str, trailers: &str) -> bool {
                 })
         })
     });
-    renderable && !ends_inside_code_fence(prose)
+    renderable && !matches!(code_fence_at_end(prose), CodeFenceAtEnd::Open)
 }
 
-fn ends_inside_code_fence(prose: &str) -> bool {
+pub(crate) enum CodeFenceAtEnd {
+    Open,
+    ClosingLine,
+    Other,
+}
+
+pub(crate) fn code_fence_at_end(prose: &str) -> CodeFenceAtEnd {
     let mut fence = None;
+    let mut last_line_closed_fence = false;
     for line in prose.lines().map(str::trim_start) {
+        last_line_closed_fence = false;
         let Some(marker @ (b'`' | b'~')) = line.bytes().next() else {
             continue;
         };
@@ -510,10 +538,17 @@ fn ends_inside_code_fence(prose: &str) -> bool {
                 if marker == opening && width >= minimum && rest.trim().is_empty() =>
             {
                 fence = None;
+                last_line_closed_fence = true;
             }
             None if marker == b'~' || !rest.contains('`') => fence = Some((marker, width)),
             _ => {}
         }
     }
-    fence.is_some()
+    if fence.is_some() {
+        CodeFenceAtEnd::Open
+    } else if last_line_closed_fence {
+        CodeFenceAtEnd::ClosingLine
+    } else {
+        CodeFenceAtEnd::Other
+    }
 }

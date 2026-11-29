@@ -11,11 +11,6 @@ pub struct Evidence {
     pub failures: Vec<Value>,
 }
 pub fn parse(stdout: &str, stderr: &str, exit_code: Option<i64>) -> Option<Evidence> {
-    let text = if stderr.is_empty() {
-        stdout.to_owned()
-    } else {
-        format!("{stdout}\n{stderr}")
-    };
     if let Ok(Value::Array(files)) = serde_json::from_str::<Value>(stdout.trim()) {
         if !files.is_empty()
             && files
@@ -46,6 +41,9 @@ pub fn parse(stdout: &str, stderr: &str, exit_code: Option<i64>) -> Option<Evide
     let mut diagnostics = Vec::new();
     let mut cargo_json = false;
     for line in stdout.lines() {
+        if !line.trim_start().starts_with('{') {
+            continue;
+        }
         if let Ok(v) = serde_json::from_str::<Value>(line) {
             if v["reason"] == "compiler-message" {
                 cargo_json = true;
@@ -62,7 +60,17 @@ pub fn parse(stdout: &str, stderr: &str, exit_code: Option<i64>) -> Option<Evide
             failures: diagnostics,
         });
     }
-    let lines = text.lines().collect::<Vec<_>>();
+    let lines: Vec<_> = if stderr.is_empty() {
+        stdout.lines().collect()
+    } else {
+        // Match the line break between the two streams without joining them.
+        // With the separator, stdout's last line can be empty or end in CR.
+        stdout
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .chain(stderr.lines())
+            .collect()
+    };
     let mut totals = serde_json::Map::new();
     let mut failures = Vec::new();
     let mut format = None;
@@ -99,11 +107,17 @@ pub fn parse(stdout: &str, stderr: &str, exit_code: Option<i64>) -> Option<Evide
         if line.starts_with("TAP version ") || line.starts_with("# tests ") {
             format = Some("node-tap");
         }
-        for key in ["tests", "pass", "fail", "cancelled", "skipped", "todo"] {
-            if let Some(n) = line
-                .strip_prefix(&format!("# {key} "))
-                .and_then(|s| s.trim().parse::<u64>().ok())
-            {
+        if let Some((key, count)) = line
+            .strip_prefix("# ")
+            .and_then(|line| line.split_once(' '))
+            .filter(|(key, _)| {
+                matches!(
+                    *key,
+                    "tests" | "pass" | "fail" | "cancelled" | "skipped" | "todo"
+                )
+            })
+        {
+            if let Ok(n) = count.trim().parse::<u64>() {
                 totals.insert(key.into(), json!(n));
             }
         }
@@ -161,6 +175,23 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("stack: exact failure"));
+    }
+    #[test]
+    fn tap_preserves_stream_boundary_and_exact_failure_text() {
+        let stderr =
+            "  error: \"é 🧪\"\r\n  ...\r\n# tests 1\r\n# pass 0\r\n# fail 1\r\n# skipped 0\r\n";
+        for stdout in [
+            "TAP version 13\r\nnot ok 1 - reconnect\r",
+            "TAP version 13\r\nnot ok 1 - reconnect\r\n",
+            "",
+        ] {
+            let expected = parse(&format!("{stdout}\n{stderr}"), "", Some(1)).unwrap();
+            let split = parse(stdout, stderr, Some(1)).unwrap();
+            assert_eq!(
+                serde_json::to_value(split).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+        }
     }
     #[test]
     fn typescript_exact() {

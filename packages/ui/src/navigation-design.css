@@ -276,7 +276,7 @@
 }
 
 /* A placeholder is not a selected document. Keep its existing tab slot quiet. */
-:root[data-theme] .gyro-editor-tab-strip > button.is-empty {
+:root[data-theme] .gyro-editor-tab-strip .gyro-editor-tab.is-empty {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -284,13 +284,13 @@
   font-weight: 400;
 }
 
-:root[data-theme] .gyro-editor-tab-strip > button.is-empty::after {
+:root[data-theme] .gyro-editor-tab-strip .gyro-editor-tab.is-empty::after {
   display: none;
 }
 
 /* Preserve header geometry while the empty editor has no actions to perform. */
 :root[data-theme]
-  .gyro-editor-tabs:has(.gyro-editor-tab-strip > button.is-empty)
+  .gyro-editor-tabs:has(.gyro-editor-tab-strip .gyro-editor-tab.is-empty)
   > .gyro-editor-tab-actions
   > button:disabled {
   visibility: hidden;
@@ -734,6 +734,13 @@
   white-space: normal;
 }
 
+:root[data-theme] .gyro-sidebar-quick-actions .gyro-sidebar-artifacts-entry {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  width: 100%;
+}
+
 :root[data-theme] .gyro-sidebar-quick-actions .gyro-sidebar-icon-action {
   display: flex;
   align-items: center;
@@ -835,8 +842,7 @@
   grid-template-columns: 12px 16px minmax(0, 1fr);
   gap: var(--gyro-space-standard);
   padding: 0;
-  /* Folder names lead their chats by icon and indent, not by heavy type. */
-  font-weight: 500;
+  font-weight: var(--gyro-weight-medium);
   min-width: 0;
   min-height: 28px;
 }
@@ -900,7 +906,7 @@
   position: absolute;
   inset: 0 auto 0 -12px;
   width: 8px;
-  border-left: 1px solid var(--gyro-border-soft);
+  border-left: 1px solid var(--gyro-border);
   pointer-events: none;
 }
 
@@ -910,7 +916,7 @@
   top: 50%;
   left: 0;
   width: 7px;
-  border-top: 1px solid var(--gyro-border-soft);
+  border-top: 1px solid var(--gyro-border);
 }
 
 :root[data-theme]
@@ -959,7 +965,7 @@
   border-radius: var(--gyro-radius-sm);
 }
 
-/* A quieter default rail; visual glyphs shrink while action targets stay intact. */
+/* Match navigation glyphs across Sessions and Settings. */
 :root[data-theme] .gyro-sidebar :is(
   .gyro-sidebar-action, .gyro-sidebar-thread-main,
   .gyro-sidebar-project-toggle, .gyro-footer-button
@@ -969,7 +975,11 @@
 
 :root[data-theme] .gyro-sidebar :is(
   .gyro-sidebar-action, .gyro-sidebar-project-toggle, .gyro-footer-button
-) > svg:not(.gyro-project-chevron),
+) > svg:not(.gyro-project-chevron) {
+  width: calc(var(--gyro-icon-standard) * var(--gyro-ui-scale, 1));
+  height: calc(var(--gyro-icon-standard) * var(--gyro-ui-scale, 1));
+}
+
 :root[data-theme] .gyro-sidebar .gyro-sidebar-model-logo .gyro-provider-logo {
   width: calc(14px * var(--gyro-ui-scale, 1));
   height: calc(14px * var(--gyro-ui-scale, 1));
@@ -1036,7 +1046,7 @@
   .gyro-ide-assistant-composer textarea
 ) {
   background: var(--gyro-surface-soft);
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-sm);
   box-shadow: none;
   color: var(--gyro-text);
@@ -1068,7 +1078,7 @@
   .gyro-sidebar-explorer-toolbar button,
   .gyro-sidebar-section-actions button,
   .gyro-editor-tab-actions > button,
-  .gyro-workspace-activity-rail button
+  .gyro-workspace-activity-rail button:not(.is-active)
 ):hover:not(:disabled) {
   background: var(--gyro-shell-row-hover);
   color: var(--gyro-text);
@@ -1076,7 +1086,7 @@
 
 :root[data-theme] .is-workspace-chrome-active
   .gyro-workspace-activity-rail button.is-active {
-  background: var(--gyro-shell-row-hover);
+  background: var(--gyro-row-selected);
   color: var(--gyro-text);
 }
 
@@ -1098,7 +1108,7 @@
 }
 
 :root[data-theme] .is-workspace-chrome-active :is(
-  .gyro-editor-tab-strip > button,
+  .gyro-editor-tab-strip .gyro-editor-tab,
   .gyro-pane-tabs > button,
   .gyro-terminal-tab > button[role="tab"]
 ) {
@@ -1109,20 +1119,20 @@
 }
 
 :root[data-theme] .is-workspace-chrome-active :is(
-  .gyro-editor-tab-strip > button.is-active,
+  .gyro-editor-tab-strip .gyro-editor-tab.is-active,
   .gyro-pane-tabs > button.is-active,
   .gyro-terminal-tab.is-active > button[role="tab"]
 ) {
-  background: var(--gyro-shell-row-hover);
+  background: var(--gyro-row-selected);
   color: var(--gyro-text);
   font-weight: 600;
   box-shadow: none;
 }
 
 :root[data-theme] .is-workspace-chrome-active :is(
-  .gyro-editor-tab-strip > button:not(.is-empty),
-  .gyro-pane-tabs > button,
-  .gyro-terminal-tab > button[role="tab"]
+  .gyro-editor-tab-strip .gyro-editor-tab:not(.is-empty, .is-active),
+  .gyro-pane-tabs > button:not(.is-active),
+  .gyro-terminal-tab:not(.is-active) > button[role="tab"]
 ):hover {
   background: var(--gyro-shell-row-hover);
   color: var(--gyro-text);
@@ -1131,7 +1141,7 @@
 /* Terminal tabs include a separate close control; tint the whole tab once. */
 :root[data-theme] .is-workspace-chrome-active
   .gyro-terminal-workspace .gyro-terminal-tab.is-active {
-  background: var(--gyro-shell-row-hover);
+  background: var(--gyro-row-selected);
   border-radius: var(--gyro-radius-sm);
   box-shadow: none;
 }
@@ -1147,7 +1157,7 @@
   .gyro-workspace-search-file-heading > button,
   .gyro-sidebar-explorer-toolbar button,
   .gyro-sidebar-section-actions button,
-  .gyro-editor-tab-strip > button,
+  .gyro-editor-tab-strip .gyro-editor-tab,
   .gyro-editor-tab-actions > button,
   .gyro-pane-tabs > button,
   .gyro-terminal-tab > button,
@@ -1157,8 +1167,12 @@
   outline-offset: -2px;
 }
 
+:root[data-theme] .is-workspace-chrome-active .gyro-sidebar-search-form:focus-within {
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
+}
+
 :root[data-theme] .is-workspace-chrome-active :is(
-  .gyro-sidebar-search-form,
   .gyro-scm-panel .gyro-sidebar-commit-form input,
   .gyro-ide-assistant-composer textarea
 ):focus-within {

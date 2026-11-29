@@ -13,8 +13,9 @@ use crate::{
     stores::open_store,
 };
 use gyro_core::{
-    CancellationToken, CapabilityId, CapabilityInvocationContext, CapabilityRequest,
-    CapabilityResponse, PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
+    provider_runtime::host::OwnedContextSections, CancellationToken, CapabilityId,
+    CapabilityInvocationContext, CapabilityRequest, CapabilityResponse,
+    PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
 };
 use std::sync::{atomic::AtomicBool, Arc};
 use tauri::Manager;
@@ -81,16 +82,27 @@ impl RunnerHost for TauriRunnerHost {
         tools: bool,
         images: bool,
     ) -> (String, String) {
+        let sections = self.owned_context_sections(request, tools, images, false);
+        (sections.stable, sections.dynamic)
+    }
+    fn owned_context_sections(
+        &self,
+        request: &ProviderChatRequest,
+        tools: bool,
+        images: bool,
+        focused_read_only: bool,
+    ) -> OwnedContextSections {
         let prompt = {
             let _measure = gyro_core::timing::EfficiencyTimer::start(
                 gyro_core::timing::EfficiencyComponent::RequestAssembly,
             );
-            super::prompt::provider_context_sections(
+            super::prompt::owned_context_sections(
                 request,
                 self.conversation_history(request).as_deref(),
                 tools,
                 images,
                 self.tool_catalog.workspace_root_count(),
+                focused_read_only,
             )
         };
         // The receipt appends a system event. Read history before writing it
@@ -299,6 +311,10 @@ impl RunnerHost for TauriRunnerHost {
         super::retry_recovery::emit_codex_capacity_retry(&self.app, request, retry, waiting);
     }
 
+    fn before_owned_model_request(&self, request: &ProviderChatRequest) -> anyhow::Result<()> {
+        crate::provider_spend_guard::before_owned_model_request(&self.app, request)
+    }
+
     fn note_provider_call(&self, request: &ProviderChatRequest) {
         let Some((session, turn)) = Uuid::parse_str(&request.session_id).ok().zip(
             request
@@ -379,6 +395,27 @@ impl RunnerHost for TauriRunnerHost {
 
     fn acp_conversation_history(&self, session_id: &str) -> Option<String> {
         super::process::acp_conversation_history_text(&self.app, session_id)
+    }
+
+    fn retain_warm_acp(&self, request: &ProviderChatRequest) -> bool {
+        matches!(request.provider_id.as_str(), "xai" | "kimi")
+    }
+
+    fn retain_warm_codex(&self, request: &ProviderChatRequest) -> bool {
+        request.provider_id == "openai"
+    }
+
+    fn capability_run_nonce(&self, session_id: &str) -> Option<String> {
+        self.app
+            .state::<crate::state::managers::ProviderCancellationManager>()
+            .flags
+            .lock()
+            .ok()
+            .and_then(|flags| {
+                flags
+                    .get(session_id)
+                    .map(|control| control.approval_nonce.clone())
+            })
     }
 
     fn request_approval(

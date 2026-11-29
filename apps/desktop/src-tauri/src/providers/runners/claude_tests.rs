@@ -211,11 +211,12 @@ fn desktop_claude_permission_child_forwards_tool_context_to_the_app() {
 
 /// Claude runs load every Gyro tool up front (`ENABLE_TOOL_SEARCH=false`),
 /// so the advertised list is paid on each fresh session. Measured at
-/// ~38 KB (~9.5K tokens) for Normal mode; growth past this budget should be
-/// a deliberate choice, e.g. switching to `auto:N` deferral.
+/// ~69 KB for Normal mode (84 tools with parameter descriptions, artifact
+/// CRUD, and advisor tools); growth past this budget should be a deliberate
+/// choice, e.g. switching to `auto:N` deferral.
 #[test]
 fn eagerly_loaded_claude_tool_list_stays_within_budget() {
-    const BUDGET_BYTES: usize = 64 * 1024;
+    const BUDGET_BYTES: usize = 72 * 1024;
     for mode in [
         CapabilityRunMode::Normal,
         CapabilityRunMode::Plan,
@@ -313,7 +314,7 @@ fn claude_runs_keep_cache_reads_and_writes_apart() {
                 provider_session_id: Some("sess-1".into()),
             },
             "done".into(),
-            "sess-1".into(),
+            Some("sess-1".into()),
             false,
             answer_cut_off,
         )

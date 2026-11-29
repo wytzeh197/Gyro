@@ -1,18 +1,18 @@
 /* Sessions and Workspace share the same navigation surround. */
 :root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-terminal-grid-layout) {
+  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-chat-surround: color-mix(
     in srgb,
-    var(--gyro-surface-under) 95%,
-    white
+    var(--gyro-surface-under) 68%,
+    black
   );
-  --gyro-chat-rim: 3px;
+  --gyro-chat-rim: 6px;
   --gyro-chat-canvas-radius: calc(var(--gyro-radius-md) * 1.3);
   --gyro-shell-open-radius: 0 var(--gyro-chat-canvas-radius) var(--gyro-chat-canvas-radius) 0;
 }
 
 :root[data-theme="light"]
-  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-terminal-grid-layout) {
+  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-chat-surround: color-mix(
     in srgb,
     var(--gyro-surface-under) 97%,
@@ -22,7 +22,7 @@
 
 /* The conversation is an inset canvas. Navigation and companion tools share
    the surrounding material, including the thin top and bottom window rim. */
-:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-terminal-grid-layout) {
+:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-chat-header-control-size: max(
     28px,
     calc(28px * var(--gyro-ui-scale, 1))
@@ -32,7 +32,7 @@
 
 /* Porcelain needs a visible value step: a soft grey surround, a nearly white
    reading canvas, and white controls with a quiet but legible edge. */
-:root[data-theme="light"] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout) {
+:root[data-theme="light"] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) {
   --gyro-app: var(--gyro-pane);
   --gyro-border: color-mix(in srgb, var(--gyro-text) 15%, transparent);
   --gyro-border-soft: color-mix(in srgb, var(--gyro-text) 8%, transparent);
@@ -41,7 +41,7 @@
 /* Keep the same separation with native material, including the system's
    reduced-transparency preference, without adding a second sidebar layer. */
 :root[data-native-material="sidebar"][data-theme="light"]
-  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-terminal-grid-layout) {
+  .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-sidebar-material: color-mix(
     in srgb,
     var(--gyro-chat-surround) max(88%, var(--gyro-window-tint)),
@@ -62,31 +62,31 @@
 /* Beat the legacy theme-specific navigation fills in styles.css, so the
    sidebar, title band and footer reveal the same surround in both themes. */
 :root[data-theme]
-  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   > .gyro-sidebar,
 :root[data-theme]
-  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar-windowbar,
 :root[data-theme]
-  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar-footer {
   background: transparent;
   border-color: transparent;
 }
 
-:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout) .gyro-sidebar-project-row {
+:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) .gyro-sidebar-project-row {
   background: var(--gyro-chat-surround);
 }
 
 :root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar
   .gyro-sidebar-small-title {
   /* Sticky labels still need an opaque backing when chats scroll below. */
   background: var(--gyro-chat-surround);
 }
 
-:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-workspace-chrome-active, .is-terminal-grid-layout) > .gyro-main {
+:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-workspace-chrome-active, .is-terminal-grid-layout) > .gyro-main {
   background: transparent;
   clip-path: none;
   box-sizing: border-box;
@@ -113,14 +113,14 @@
 /* Sample native material once, behind the complete surround. Chat content
    remains opaque; menus keep their existing stacking and containing blocks. */
 :root[data-native-material="sidebar"][data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-terminal-grid-layout) {
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   background: transparent;
   isolation: isolate;
   position: relative;
 }
 
 :root[data-native-material="sidebar"][data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-terminal-grid-layout)::before {
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout)::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -133,7 +133,7 @@
 }
 
 :root[data-native-material="sidebar"][data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-terminal-grid-layout)
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout)
   > .gyro-sidebar::before {
   content: none;
 }
@@ -141,15 +141,15 @@
 /* Project group labels reveal the shared native material too. An opaque
    surround token reads as a highlighted strip over the translucent sidebar. */
 :root[data-native-material="sidebar"][data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar-project-row {
   background: transparent;
 }
 
 :root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-workspace-route.is-thread,
-:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout) .gyro-workspace-primary {
+:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) .gyro-workspace-primary {
   background: transparent;
 }
 
@@ -167,7 +167,7 @@
 /* One hairline inside the frame separates the chat from its panel. */
 
 :root[data-theme="light"]
-  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar
   .gyro-session-row.is-active {
   background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
@@ -175,7 +175,7 @@
 }
 
 :root[data-theme="light"]
-  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-app-shell.is-chat-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
   .gyro-sidebar
   .gyro-session-row.is-active:is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
@@ -183,13 +183,13 @@
 
 /* Reserve a small left rim below navigation without moving macOS traffic lights. */
 :root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout).is-sidebar-hidden
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout).is-sidebar-hidden
   > .gyro-main {
   padding-left: var(--gyro-chat-rim);
 }
 
 @media (max-width: 780px) {
-  :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout) > .gyro-main {
+  :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) > .gyro-main {
     padding-left: var(--gyro-chat-rim);
   }
 }

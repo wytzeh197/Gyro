@@ -226,7 +226,9 @@ fn parse_arguments(
         CapabilityId::WorkspaceCreatePath => {
             let kind = capability_argument_string(arguments, "kind")?.to_ascii_lowercase();
             if kind != "file" && kind != "directory" {
-                anyhow::bail!("capability argument `kind` must be `file` or `directory`");
+                anyhow::bail!(
+                    "capability argument `kind` must be `file` or `directory`. Nothing was created. Pass kind file or directory."
+                );
             }
             LifecycleRequest {
                 path,
@@ -240,7 +242,9 @@ fn parse_arguments(
                 capability_argument_string(arguments, "destination")?,
             )?;
             if destination == path {
-                anyhow::bail!("destination must differ from path");
+                anyhow::bail!(
+                    "destination must differ from path. Nothing was changed. Pass a different destination."
+                );
             }
             LifecycleRequest {
                 path,
@@ -275,7 +279,7 @@ fn assert_deletable(
     expected_hash: Option<&str>,
 ) -> anyhow::Result<()> {
     let Ok(metadata) = fs::symlink_metadata(candidate) else {
-        anyhow::bail!("{path} does not exist");
+        anyhow::bail!("{path} does not exist. Nothing was deleted.");
     };
     if metadata.is_symlink() {
         // Deleting a link removes only the link, never what it points at.
@@ -285,14 +289,18 @@ fn assert_deletable(
         // `remove_dir` refuses a populated directory anyway; say why in words
         // the model can act on instead of surfacing a bare OS error.
         if fs::read_dir(candidate)?.next().is_some() {
-            anyhow::bail!("{path} is a directory that is not empty; delete its entries first");
+            anyhow::bail!(
+                "{path} is a directory that is not empty. Nothing was deleted. Delete its entries first, then retry."
+            );
         }
         return Ok(());
     }
     // A file is deleted against the hash the model last read, so a changed file
     // is never removed by a stale decision.
     if expected_hash.is_none() {
-        anyhow::bail!("expectedHash is required when deleting a file; read it first");
+        anyhow::bail!(
+            "expectedHash is required when deleting a file. Nothing was deleted. Read the file and pass its contentHash as expectedHash."
+        );
     }
     Ok(())
 }
@@ -548,6 +556,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("file` or `directory"), "{error}");
+        assert!(error.contains("Nothing was created"), "{error}");
     }
 
     #[test]
@@ -575,6 +584,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("must differ"), "{error}");
+        assert!(error.contains("Nothing was changed"), "{error}");
 
         let moved = parse_arguments(
             CapabilityId::WorkspaceRenamePath,
@@ -594,6 +604,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("expectedHash is required"), "{error}");
+        assert!(error.contains("Nothing was deleted"), "{error}");
         assert!(assert_deletable(&file, "a.ts", Some("deadbeef")).is_ok());
 
         let missing = temp.path().join("absent.ts");
@@ -601,6 +612,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("does not exist"), "{error}");
+        assert!(error.contains("Nothing was deleted"), "{error}");
     }
 
     #[test]
@@ -618,6 +630,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("not empty"), "{error}");
+        assert!(error.contains("Nothing was deleted"), "{error}");
     }
 
     #[test]

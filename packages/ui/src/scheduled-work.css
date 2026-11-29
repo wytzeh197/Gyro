@@ -74,7 +74,7 @@
 }
 .gyro-scheduled-search:focus {
   outline: none;
-  border-color: var(--gyro-border-heavy);
+  border-color: var(--gyro-border-focus);
   background: var(--gyro-surface);
 }
 .gyro-scheduled-search:focus-visible {
@@ -117,7 +117,7 @@
    rows divided by inset rules, like a native settings list. */
 .gyro-scheduled-list,
 .gyro-scheduled-suggestions > div {
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-lg);
   background: color-mix(in srgb, var(--gyro-surface) 35%, var(--gyro-pane));
   box-shadow: none;
@@ -864,9 +864,10 @@
   font-size: var(--gyro-font-micro);
 }
 
+.gyro-automation-choice-search:focus,
 .gyro-automation-choice-search:focus-visible {
-  outline: 2px solid var(--gyro-accent);
-  outline-offset: -2px;
+  outline: none;
+  border-color: var(--gyro-border-strong);
 }
 
 .gyro-automation-choice-list {

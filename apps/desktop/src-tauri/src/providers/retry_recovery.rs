@@ -459,6 +459,7 @@ mod tests {
             model_id: None,
             model_label: None,
             reasoning_effort: None,
+            fast_mode: None,
             require_command_approval: false,
             require_file_edit_approval: false,
             full_access: true,

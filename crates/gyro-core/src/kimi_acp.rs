@@ -1,3 +1,6 @@
+use crate::acp_session::{
+    self, AcpModePolicy, AcpModelSelection, AcpPromptContext, AcpQuestionPolicy, AcpTurnProfile,
+};
 use crate::acp_usage::{self, AcpContextUsage, AcpProvider, AcpRuntimeInfo, AcpUsageObservation};
 use crate::credentials::{
     provider_id_from_program, try_apply_stored_provider_api_key, CredentialPolicy,
@@ -12,11 +15,21 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
-const ACP_MAX_FRAME_BYTES: usize = 1024 * 1024;
+// ACP agents (including Google Antigravity, Kimi, Grok, Cursor, and OpenCode)
+// can legitimately emit multi-megabyte JSON-RPC frames — for example,
+// tool_call_update results with large command output, file diffs, screenshots,
+// or fs/write_text_file requests up to ACP_MAX_FILE_BYTES. Keep this aligned
+// with Codex's 16 MiB frame ceiling and the bounded channel capacity below;
+// ACP_MAX_TOTAL_BYTES still bounds aggregate turn traffic.
+const ACP_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+// Bound queued incoming frames to 64 MiB even when individual frames carry
+// large tool outputs or diffs, matching Codex's bounded channel budget.
+const ACP_CHANNEL_CAPACITY: usize = 4;
 // Outgoing prompts include up to 64 MiB of attachments plus base64/JSON
 // encoding and context. Keep the untrusted incoming frame limit independent.
 const ACP_MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
@@ -24,6 +37,9 @@ const ACP_MAX_MESSAGES: usize = 50_000;
 const ACP_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
 const ACP_MAX_STDERR_CHARS: usize = 64 * 1024;
 const ACP_MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+const ACP_MAX_ACTIVITY_DETAIL_CHARS: usize = 4_000;
+/// Shown with the write-escape error and repeated beside the Canvas rule.
+const ACP_WRITE_ESCAPE_NEXT_STEP: &str = "Throwaway UI previews go out as one GYRO_ARTIFACTS line with kind \"canvas\" and format \"html\", styles inlined. Project files stay the only target of fs/write_text_file. Save a diagram, decision, verification report, spreadsheet, mockup, or document that should be kept with gyro_artifact_save.";
 const ACP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const KIMI_USAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 // Why each reopen-causing usage probe ended. Tests assert which deadline fired
@@ -131,20 +147,33 @@ fn acp_stop_is_end_turn(reason: &str) -> bool {
 /// trailing ellipsis does not: that is how the cut document looks.
 pub fn answer_looks_cut_off(text: &str) -> bool {
     use crate::provider_runtime::prompts::{
-        before_trailing_control_lines, has_complete_clarification,
+        before_trailing_control_lines, code_fence_at_end, has_complete_clarification,
+        CodeFenceAtEnd,
     };
     let prose = before_trailing_control_lines(text);
     let trimmed = prose.trim();
     if trimmed.chars().take(80).count() < 80 {
         return false;
     }
+    let last_line = trimmed.lines().next_back().unwrap_or_default().trim_start();
+    if last_line.starts_with("```") || last_line.starts_with("~~~") {
+        match code_fence_at_end(trimmed) {
+            CodeFenceAtEnd::ClosingLine => return false,
+            CodeFenceAtEnd::Open => return true,
+            CodeFenceAtEnd::Other => {}
+        }
+    }
     if trimmed.ends_with("```") {
         return false;
     }
-    let trimmed = trimmed.trim_end_matches(['"', '\'', '\u{2019}', '*', '_', '`', ')', ']', '}']);
+    let trimmed = trimmed.trim_end_matches([
+        '"', '\'', '’', '”', '»', '*', '_', '`', ')', ']', '}', '）', '】', '」', '』', '》',
+    ]);
     let looks_cut_off = trimmed.ends_with("...")
         || trimmed.ends_with('\u{2026}')
-        || matches!(trimmed.chars().next_back(), Some(last) if !matches!(last, '.' | '!' | '?' | ':'));
+        || matches!(trimmed.chars().next_back(), Some(last) if !matches!(
+            last, '.' | '!' | '?' | ':' | '。' | '｡' | '．' | '！' | '？' | '：' | '؟' | '۔' | '।' | '॥'
+        ));
     looks_cut_off && !has_complete_clarification(prose, &text[prose.len()..])
 }
 
@@ -229,6 +258,12 @@ pub struct KimiAcpRequest {
     /// caller can keep the conversation when the run is stopped or fails before
     /// it returns an output.
     pub opened_session: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
+    /// Gyro chat id whose CLI process should stay up after a clean turn.
+    /// Absent for one-shot runs, including the standalone `gyro` CLI.
+    pub retain_session_id: Option<String>,
+    /// Nonce the desktop bound into this run's capability helper. Parked with
+    /// the process so the next turn can recognize that same helper.
+    pub capability_nonce: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +319,7 @@ struct KimiAcpConnection {
     inactivity_timeout: Duration,
     cancellation: CancellationToken,
     stderr_text: String,
+    profile: AcpTurnProfile,
     usage_provider: AcpProvider,
     runtime_info: AcpRuntimeInfo,
     collecting_usage: bool,
@@ -311,6 +347,8 @@ impl Drop for KimiAcpConnection {
 
 impl KimiAcpConnection {
     fn start(request: &KimiAcpRequest) -> Result<Self> {
+        let profile =
+            acp_session::turn_profile(&request.provider_label, request.program.as_os_str());
         let mut command = Command::new(&request.program);
         command
             .args(&request.program_args)
@@ -327,11 +365,7 @@ impl KimiAcpConnection {
         if let Some(provider_id) = provider_id_from_program(&request.program.to_string_lossy()) {
             try_apply_stored_provider_api_key(&mut command, provider_id)?;
         }
-        let managed_mode = if std::path::Path::new(&request.program)
-            .file_name()
-            .is_some_and(|name| name == "opencode")
-            || request.provider_label == "OpenCode"
-        {
+        let managed_mode = if profile.managed_agent {
             Some(crate::opencode_policy::configure(
                 &mut command,
                 request.mode == KimiAcpMode::Plan,
@@ -360,7 +394,7 @@ impl KimiAcpConnection {
             .take()
             .ok_or_else(|| anyhow!("{} ACP stderr was unavailable", request.provider_label))?;
 
-        let (incoming_sender, incoming) = mpsc::sync_channel(128);
+        let (incoming_sender, incoming) = mpsc::sync_channel(ACP_CHANNEL_CAPACITY);
         let reader_provider_label = request.provider_label.clone();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -371,15 +405,18 @@ impl KimiAcpConnection {
                     .read_until(b'\n', &mut bytes)
                 {
                     Ok(0) => break,
-                    Ok(_) if bytes.len() > ACP_MAX_FRAME_BYTES => {
-                        let _ = incoming_sender.send(Err(format!(
-                            "{reader_provider_label} ACP frame exceeded its size limit"
-                        )));
-                        break;
-                    }
                     Ok(_) => {
-                        while matches!(bytes.last(), Some(b'\n' | b'\r')) {
+                        if bytes.ends_with(b"\n") {
                             bytes.pop();
+                            if bytes.ends_with(b"\r") {
+                                bytes.pop();
+                            }
+                        }
+                        if bytes.len() > ACP_MAX_FRAME_BYTES {
+                            let _ = incoming_sender.send(Err(format!(
+                                "{reader_provider_label} ACP frame exceeded its size limit"
+                            )));
+                            break;
                         }
                         if bytes.is_empty() {
                             continue;
@@ -444,6 +481,7 @@ impl KimiAcpConnection {
             inactivity_timeout: request.inactivity_timeout,
             cancellation: request.cancellation.clone(),
             stderr_text: String::new(),
+            profile,
             usage_provider: {
                 let program_name = Path::new(&request.program)
                     .file_name()
@@ -533,6 +571,21 @@ impl KimiAcpConnection {
             observation.interrupted();
             crate::provider_observation::native_acp_usage(&observation);
         }
+    }
+
+    /// Point a parked process at the turn that is about to reuse it.
+    fn rebind(&mut self, request: &KimiAcpRequest) {
+        self.timeout = request.timeout;
+        self.inactivity_timeout = request.inactivity_timeout;
+        self.cancellation = request.cancellation.clone();
+        self.auto_allow_permissions = request.auto_allow_permissions;
+        self.declined_permission = false;
+        self.awaiting_input = false;
+        self.messages = 0;
+        self.total_bytes = 0;
+        self.file_read_hashes.clear();
+        self.last_activity_at = Instant::now();
+        self.started_at = Instant::now();
     }
 
     fn send_request(&mut self, method: &str, params: Value) -> Result<u64> {
@@ -682,7 +735,7 @@ impl KimiAcpConnection {
     }
 
     fn supports_kimi_usage_probe(&self) -> bool {
-        self.usage_provider == AcpProvider::Kimi
+        self.profile.usage_probe
             && acp_usage::kimi_code_037_usage_supported(&self.runtime_info)
             && std::env::var_os("KIMI_CODE_LEGACY_FLAG").is_none()
     }
@@ -803,6 +856,167 @@ where
     )
 }
 
+const WARM_ACP_IDLE: Duration = Duration::from_secs(120);
+
+struct WarmAcpKey {
+    gyro_session_id: String,
+    program: OsString,
+    program_args: Vec<OsString>,
+    workspace: PathBuf,
+    model: String,
+    reasoning_effort: Option<String>,
+    approval_posture: crate::ApprovalPosture,
+    mode: KimiAcpMode,
+}
+
+impl WarmAcpKey {
+    fn from_request(request: &KimiAcpRequest) -> Option<Self> {
+        Some(Self {
+            gyro_session_id: request.retain_session_id.clone()?,
+            program: request.program.clone(),
+            program_args: request.program_args.clone(),
+            workspace: request.workspace.clone(),
+            model: request.model.clone(),
+            reasoning_effort: request.reasoning_effort.clone(),
+            approval_posture: request.approval_posture,
+            mode: request.mode,
+        })
+    }
+}
+
+impl PartialEq for WarmAcpKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.gyro_session_id == other.gyro_session_id
+            && self.program == other.program
+            && self.program_args == other.program_args
+            && self.workspace == other.workspace
+            && self.model == other.model
+            && self.reasoning_effort == other.reasoning_effort
+            && self.approval_posture == other.approval_posture
+            && self.mode == other.mode
+    }
+}
+
+struct WarmAcpSlot {
+    key: WarmAcpKey,
+    connection: KimiAcpConnection,
+    capability_nonce: Option<String>,
+    parked_at: Instant,
+}
+
+fn warm_acp_slot() -> &'static Mutex<Option<WarmAcpSlot>> {
+    static SLOT: Mutex<Option<WarmAcpSlot>> = Mutex::new(None);
+    &SLOT
+}
+
+fn lock_warm_acp() -> std::sync::MutexGuard<'static, Option<WarmAcpSlot>> {
+    warm_acp_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn ensure_warm_acp_reaper() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        thread::spawn(|| loop {
+            thread::sleep(Duration::from_secs(30));
+            evict_idle_warm_acp();
+        });
+    });
+}
+
+fn evict_idle_warm_acp() {
+    let evicted = {
+        let mut slot = lock_warm_acp();
+        if slot
+            .as_ref()
+            .is_some_and(|warm| warm.parked_at.elapsed() >= WARM_ACP_IDLE)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    drop(evicted);
+}
+
+/// Nonce of the parked CLI for this chat, when one is still inside the idle window.
+pub fn warm_acp_capability_nonce(gyro_session_id: &str) -> Option<String> {
+    evict_idle_warm_acp();
+    let slot = lock_warm_acp();
+    let warm = slot.as_ref()?;
+    if warm.key.gyro_session_id != gyro_session_id {
+        return None;
+    }
+    warm.capability_nonce.clone()
+}
+
+/// Kill the parked CLI for this chat. Stop, close, and delete use this.
+pub fn discard_warm_acp(gyro_session_id: &str) {
+    let evicted = {
+        let mut slot = lock_warm_acp();
+        if slot
+            .as_ref()
+            .is_some_and(|warm| warm.key.gyro_session_id == gyro_session_id)
+        {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    drop(evicted);
+}
+
+/// Kill whatever ACP process is parked, including one for another chat.
+pub(crate) fn discard_warm_acp_any() {
+    let evicted = lock_warm_acp().take();
+    drop(evicted);
+}
+
+fn checkout_warm_acp(request: &KimiAcpRequest) -> Option<KimiAcpConnection> {
+    let wanted = WarmAcpKey::from_request(request)?;
+    evict_idle_warm_acp();
+    let (found, evicted) = {
+        let mut slot = lock_warm_acp();
+        match slot.as_ref() {
+            Some(warm) if warm.key == wanted => (slot.take().map(|warm| warm.connection), None),
+            Some(_) => (None, slot.take()),
+            None => (None, None),
+        }
+    };
+    drop(evicted);
+    found
+}
+
+fn park_warm_acp(request: &KimiAcpRequest, mut connection: KimiAcpConnection) {
+    let Some(key) = WarmAcpKey::from_request(request) else {
+        return;
+    };
+    if connection.awaiting_input
+        || request.cancellation.is_cancelled()
+        || connection.child.park_between_turns().is_err()
+    {
+        return;
+    }
+    // The focused chat keeps one process. A parked Codex app-server gives way.
+    crate::provider_runtime::discard_warm_codex_any();
+    #[cfg(debug_assertions)]
+    if request.provider_label == "Kimi" {
+        eprintln!("warm ACP parked a Kimi process; a live one is about 500 MB");
+    }
+    ensure_warm_acp_reaper();
+    let previous = {
+        let mut slot = lock_warm_acp();
+        slot.replace(WarmAcpSlot {
+            key,
+            connection,
+            capability_nonce: request.capability_nonce.clone(),
+            parked_at: Instant::now(),
+        })
+    };
+    drop(previous);
+}
+
 fn run_kimi_acp_with_usage_probe<Delta, Activity, Approval, WriteFile>(
     mut request: KimiAcpRequest,
     prepare_context: Option<&mut dyn FnMut(bool) -> (String, Option<String>)>,
@@ -819,62 +1033,55 @@ where
     WriteFile: FnMut(&Path, &str, Option<&str>) -> Result<()>,
 {
     let started_at = Instant::now();
-    crate::timing::mark(crate::timing::Stage::ProcessStart);
-    let mut connection = KimiAcpConnection::start(&request)?;
-    crate::timing::mark(crate::timing::Stage::ProcessSpawned);
-    let mut response = String::new();
-    let mut client_capabilities = json!({
-        "fs": {"readTextFile": true, "writeTextFile": true},
-        "terminal": false,
-    });
-    // Grok sends live occupancy only when the client asks for the status line.
-    // The capability is the request. Gyro does not run a status-line script.
-    if is_grok_acp_program(&request.program) {
-        client_capabilities["_meta"] = json!({ "x.ai/statusLine": true });
+    if request.retain_session_id.is_some() {
+        crate::provider_runtime::discard_warm_codex_any();
     }
-    let initialize_id = connection.send_request(
-        "initialize",
-        json!({
-            "protocolVersion": ACP_PROTOCOL_VERSION,
-            "clientInfo": {"name": "Gyro", "version": env!("CARGO_PKG_VERSION")},
-            "clientCapabilities": client_capabilities,
-        }),
-    )?;
-    let initialize = wait_for_response(
-        &mut connection,
-        initialize_id,
-        &request.workspace,
-        &mut response,
-        &mut on_delta,
-        &mut on_activity,
-        &mut on_approval,
-        &mut on_write_file,
-    )?;
-    let advertised_auth_methods = initialize
-        .get("authMethods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|method| method.get("id").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    let auth_method = request
-        .auth_method_ids
-        .iter()
-        .find(|method| {
-            advertised_auth_methods.is_empty() || advertised_auth_methods.contains(&method.as_str())
-        })
-        .cloned()
-        .or_else(|| {
-            advertised_auth_methods
-                .first()
-                .map(|method| (*method).to_string())
+    let mut pooled_connection = checkout_warm_acp(&request).and_then(|mut warm| {
+        warm.child.bind_to_current_turn().ok()?;
+        Some(warm)
+    });
+    let pooled = pooled_connection.is_some();
+    let mut connection = if let Some(mut warm) = pooled_connection.take() {
+        warm.rebind(&request);
+        // The process is already up. These two marks stay adjacent so a
+        // follow-up's spawn-to-ready span is the bookkeeping, not a boot.
+        crate::timing::mark(crate::timing::Stage::ProcessStart);
+        crate::timing::mark(crate::timing::Stage::ProcessSpawned);
+        warm
+    } else {
+        crate::timing::mark(crate::timing::Stage::ProcessStart);
+        let connection = KimiAcpConnection::start(&request)?;
+        crate::timing::mark(crate::timing::Stage::ProcessSpawned);
+        connection
+    };
+    let mut response = String::new();
+    let (session_id, resumed, reopened_as_fresh, offered_models) = if pooled {
+        let session_id = connection
+            .bound_session_id
+            .clone()
+            .ok_or_else(|| anyhow!("{} warm session has no id", request.provider_label))?;
+        (session_id, true, false, Vec::new())
+    } else {
+        let mut client_capabilities = json!({
+            "fs": {"readTextFile": true, "writeTextFile": true},
+            "terminal": false,
         });
-    if let Some(auth_method) = auth_method {
-        let authenticate_id =
-            connection.send_request("authenticate", json!({"methodId": auth_method}))?;
-        wait_for_response(
+        // Grok sends live occupancy only when the client asks for the status line.
+        // The capability is the request. Gyro does not run a status-line script.
+        if connection.profile.advertise_status_line {
+            client_capabilities["_meta"] = json!({ "x.ai/statusLine": true });
+        }
+        let initialize_id = connection.send_request(
+            "initialize",
+            json!({
+                "protocolVersion": ACP_PROTOCOL_VERSION,
+                "clientInfo": {"name": "Gyro", "version": env!("CARGO_PKG_VERSION")},
+                "clientCapabilities": client_capabilities,
+            }),
+        )?;
+        let initialize = wait_for_response(
             &mut connection,
-            authenticate_id,
+            initialize_id,
             &request.workspace,
             &mut response,
             &mut on_delta,
@@ -882,21 +1089,55 @@ where
             &mut on_approval,
             &mut on_write_file,
         )?;
-    }
+        let advertised_auth_methods = initialize
+            .get("authMethods")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|method| method.get("id").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        let auth_method = request
+            .auth_method_ids
+            .iter()
+            .find(|method| {
+                advertised_auth_methods.is_empty()
+                    || advertised_auth_methods.contains(&method.as_str())
+            })
+            .cloned()
+            .or_else(|| {
+                advertised_auth_methods
+                    .first()
+                    .map(|method| (*method).to_string())
+            });
+        if let Some(auth_method) = auth_method {
+            let authenticate_id =
+                connection.send_request("authenticate", json!({"methodId": auth_method}))?;
+            wait_for_response(
+                &mut connection,
+                authenticate_id,
+                &request.workspace,
+                &mut response,
+                &mut on_delta,
+                &mut on_activity,
+                &mut on_approval,
+                &mut on_write_file,
+            )?;
+        }
 
-    // Grok (and some other ACP agents) do not implement every session method
-    // Kimi does. Prefer the reopen method the agent advertises; if reopen fails
-    // with Method not found, fall back to session/new and inject history.
-    let (session_id, resumed, reopened_as_fresh, offered_models) = open_acp_session(
-        &mut connection,
-        &request,
-        &initialize,
-        &mut response,
-        &mut on_delta,
-        &mut on_activity,
-        &mut on_approval,
-        &mut on_write_file,
-    )?;
+        // Grok (and some other ACP agents) do not implement every session method
+        // Kimi does. Prefer the reopen method the agent advertises; if reopen fails
+        // with Method not found, fall back to session/new and inject history.
+        open_acp_session(
+            &mut connection,
+            &request,
+            &initialize,
+            &mut response,
+            &mut on_delta,
+            &mut on_activity,
+            &mut on_approval,
+            &mut on_write_file,
+        )?
+    };
     connection.bound_session_id = Some(session_id.clone());
     if !allow_usage_probe && request.resume_session_id.is_some() && !resumed {
         anyhow::bail!(
@@ -910,84 +1151,106 @@ where
         }
     }
 
-    // Grok takes model/effort as process flags. In-session
-    // session/set_model and session/set_config_option often return Method not
-    // found and must not fail the turn.
-    let skip_in_session_config = is_grok_acp_program(&request.program);
-    if !skip_in_session_config
-        && !request.model.trim().is_empty()
-        && !request.model.ends_with("-default")
-    {
-        let model_id = connection.send_request(
-            "session/set_model",
-            json!({
-                "sessionId": session_id,
-                "modelId": acp_model_id(&request.model, &offered_models),
-            }),
-        )?;
-        // An advertised pre-selection model is stale after a successful switch.
-        // Restore it only when the switch failed; otherwise retain only a model
-        // identity returned by the runtime itself.
-        let previous_model = connection.runtime_info.model_id.take();
-        let model_result = wait_for_response(
-            &mut connection,
-            model_id,
-            &request.workspace,
-            &mut response,
-            &mut on_delta,
-            &mut on_activity,
-            &mut on_approval,
-            &mut on_write_file,
-        );
-        if let Err(error) = model_result {
-            connection.runtime_info.model_id = previous_model;
-            // An explicitly selected model must not silently run the CLI default.
-            if matches!(
-                connection.usage_provider,
-                AcpProvider::Gemini | AcpProvider::Cursor | AcpProvider::OpenCode
-            ) || matches!(
-                request.provider_label.as_str(),
-                "Gemini" | "Google Antigravity" | "Cursor" | "OpenCode"
-            ) {
-                anyhow::bail!(
-                    "{} could not select model {}: {error}",
-                    request.provider_label,
-                    request.model
-                );
+    // A parked process already has its model and effort. Sending them again
+    // is a round trip, and Grok rejects session/set_model outright. Mode is
+    // applied below even for a parked process: the agent can enter plan on
+    // its own, and a follow-up has to put the process back.
+    if !pooled {
+        // Process-flag sessions (the Grok binary) already received model and effort
+        // on argv. Calling session/set_model there returns Method not found.
+        let skip_in_session_config =
+            matches!(connection.profile.model, AcpModelSelection::ProcessFlags);
+        if !skip_in_session_config
+            && !request.model.trim().is_empty()
+            && !request.model.ends_with("-default")
+        {
+            let model_id = connection.send_request(
+                "session/set_model",
+                json!({
+                    "sessionId": session_id,
+                    "modelId": acp_model_id(&request.model, &offered_models),
+                }),
+            )?;
+            // An advertised pre-selection model is stale after a successful switch.
+            // Restore it only when the switch failed; otherwise retain only a model
+            // identity returned by the runtime itself.
+            let previous_model = connection.runtime_info.model_id.take();
+            let model_result = wait_for_response(
+                &mut connection,
+                model_id,
+                &request.workspace,
+                &mut response,
+                &mut on_delta,
+                &mut on_activity,
+                &mut on_approval,
+                &mut on_write_file,
+            );
+            if let Err(error) = model_result {
+                connection.runtime_info.model_id = previous_model;
+                // An explicitly selected model must not silently run the CLI default.
+                if matches!(
+                    connection.profile.model,
+                    AcpModelSelection::SessionSetModel { fail_closed: true }
+                ) {
+                    anyhow::bail!(
+                        "{} could not select model {}: {error}",
+                        request.provider_label,
+                        request.model
+                    );
+                }
             }
         }
+        if !skip_in_session_config && request.reasoning_effort.is_some() {
+            let thinking_id = connection.send_request(
+                "session/set_config_option",
+                json!({
+                    "sessionId": session_id,
+                    "configId": "thinking",
+                    "value": request.reasoning_effort,
+                }),
+            )?;
+            let _ = wait_for_response(
+                &mut connection,
+                thinking_id,
+                &request.workspace,
+                &mut response,
+                &mut on_delta,
+                &mut on_activity,
+                &mut on_approval,
+                &mut on_write_file,
+            );
+        }
     }
-    if !skip_in_session_config && request.reasoning_effort.is_some() {
-        let thinking_id = connection.send_request(
-            "session/set_config_option",
-            json!({
-                "sessionId": session_id,
-                "configId": "thinking",
-                "value": request.reasoning_effort,
-            }),
-        )?;
-        let _ = wait_for_response(
-            &mut connection,
-            thinking_id,
-            &request.workspace,
-            &mut response,
-            &mut on_delta,
-            &mut on_activity,
-            &mut on_approval,
-            &mut on_write_file,
-        );
-    }
-    let cursor = connection.usage_provider == AcpProvider::Cursor;
-    let required_mode = connection.managed_mode.clone().or_else(|| {
-        cursor.then(|| {
-            if request.mode == KimiAcpMode::Plan {
-                "plan"
-            } else {
-                "agent"
-            }
-            .into()
-        })
-    });
+    let required_mode = connection
+        .managed_mode
+        .clone()
+        .or_else(|| match connection.profile.mode {
+            AcpModePolicy::OptionalPlan => None,
+            AcpModePolicy::ReapplyAgentOrPlan => Some(
+                if request.mode == KimiAcpMode::Plan {
+                    "plan"
+                } else {
+                    "agent"
+                }
+                .into(),
+            ),
+            AcpModePolicy::PostureModes {
+                ask,
+                approve_for_me,
+                full_access,
+            } => Some(
+                if request.mode == KimiAcpMode::Plan {
+                    "plan"
+                } else {
+                    match request.approval_posture {
+                        crate::ApprovalPosture::Ask => ask,
+                        crate::ApprovalPosture::ApproveForMe => approve_for_me,
+                        crate::ApprovalPosture::FullAccess => full_access,
+                    }
+                }
+                .into(),
+            ),
+        });
     if request.mode == KimiAcpMode::Plan || required_mode.is_some() {
         let mode_id = connection.send_request(
             "session/set_mode",
@@ -1056,7 +1319,7 @@ where
         }
     }
 
-    let usage_baseline = if allow_usage_probe && connection.supports_kimi_usage_probe() {
+    let usage_baseline = if !pooled && allow_usage_probe && connection.supports_kimi_usage_probe() {
         match connection.kimi_usage_probe(&session_id) {
             Ok(snapshot) => snapshot,
             Err(_probe_error) if !request.cancellation.is_cancelled() => {
@@ -1203,10 +1466,10 @@ where
     // that frame never arrived, and only when the contract says the field is
     // one request rather than the summed bill.
     if !connection.context_from_wire {
-        let context = match connection.usage_provider {
-            AcpProvider::Grok => acp_usage::grok_prompt_context(&result),
-            AcpProvider::OpenCode => acp_usage::opencode_prompt_context(&result),
-            _ => None,
+        let context = match connection.profile.prompt_context {
+            AcpPromptContext::Grok => acp_usage::grok_prompt_context(&result),
+            AcpPromptContext::OpenCode => acp_usage::opencode_prompt_context(&result),
+            AcpPromptContext::None => None,
         };
         if let Some(context) = context {
             publish_live_context(&mut connection, context, false, on_activity);
@@ -1281,7 +1544,7 @@ where
     let truncated = !connection.awaiting_input
         && (acp_result_needs_output_continuation(&stop_reason, &result)
             || (request.mode == KimiAcpMode::Plan && answer_looks_cut_off(&response)));
-    Ok(KimiAcpOutput {
+    let output = KimiAcpOutput {
         response: response.trim().to_string(),
         session_id,
         stop_reason,
@@ -1297,14 +1560,9 @@ where
             )
         }),
         context_usage: connection.context_usage,
-    })
-}
-
-fn is_grok_acp_program(program: &OsString) -> bool {
-    Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "grok" || name.starts_with("grok-"))
+    };
+    park_warm_acp(&request, connection);
+    Ok(output)
 }
 
 /// Whether the agent advertises ACP session reopen via resume or load.
@@ -1373,26 +1631,17 @@ where
     };
 
     let (supports_resume, supports_load) = acp_session_reopen_methods(initialize);
-    let reopen_payload = json!({
+    let mut reopen_payload = json!({
         "sessionId": resume_session_id,
         "cwd": request.workspace,
         "mcpServers": request.mcp_servers,
     });
+    if let Some(meta) = &request.session_meta {
+        reopen_payload["_meta"] = meta.clone();
+    }
 
-    // Order: resume when advertised (Kimi-shaped), else load when advertised
-    // (Grok-shaped). When neither capability is advertised, try both
-    // before falling back — some CLIs omit flags but still implement one.
-    let mut methods: Vec<&str> = Vec::new();
-    if supports_resume {
-        methods.push("session/resume");
-    }
-    if supports_load {
-        methods.push("session/load");
-    }
-    if methods.is_empty() {
-        methods.push("session/resume");
-        methods.push("session/load");
-    }
+    let methods =
+        acp_session::reopen_methods(supports_resume, supports_load, connection.profile.reopen);
 
     for method in methods {
         let request_id = connection.send_request(method, reopen_payload.clone())?;
@@ -1407,6 +1656,13 @@ where
             on_write_file,
         ) {
             Ok(result) => {
+                anyhow::ensure!(
+                    result["sessionId"]
+                        .as_str()
+                        .is_none_or(|id| id == resume_session_id),
+                    "{} ACP reopened a different session than requested",
+                    request.provider_label
+                );
                 // A reopen answers with the same session shape as session/new,
                 // so the model list is there to read when the agent sends it.
                 return Ok((
@@ -1417,18 +1673,13 @@ where
                 ));
             }
             Err(error) => {
-                let detail = error.to_string();
-                let recoverable = is_acp_method_not_found(&detail) || {
-                    let lower = detail.to_ascii_lowercase();
-                    lower.contains("not found")
-                        || lower.contains("expired")
-                        || lower.contains("unknown")
-                        || lower.contains("unsupported")
-                        // Grok refuses to load a session whose saved sandbox
-                        // profile differs from this process. A fresh session
-                        // keeps the turn; Gyro still has the transcript.
-                        || lower.contains("sandbox")
-                };
+                let recoverable = error
+                    .downcast_ref::<AcpRequestError>()
+                    .is_some_and(|error| error.code == Some(-32601))
+                    || acp_session::reopen_failure_starts_fresh(
+                        &error.to_string(),
+                        connection.profile.recover_sandbox_mismatch,
+                    );
                 if recoverable {
                     continue;
                 }
@@ -1751,16 +2002,19 @@ fn announced_session_matches(bound: Option<&str>, params: &Value, update: &Value
     let Some(bound) = bound else {
         return true;
     };
-    let announced = ["sessionId", "session_id"].into_iter().find_map(|key| {
-        params
-            .get(key)
-            .or_else(|| update.get(key))
-            .and_then(Value::as_str)
-    });
-    match announced {
-        Some(id) => id == bound,
-        None => true,
-    }
+    [params, update]
+        .into_iter()
+        .flat_map(|value| ["sessionId", "session_id"].map(|key| value.get(key)))
+        .flatten()
+        .filter_map(Value::as_str)
+        .all(|id| id == bound)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{detail}")]
+struct AcpRequestError {
+    code: Option<i64>,
+    detail: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1808,7 +2062,11 @@ where
                     detail.push_str(": ");
                     detail.extend(data.chars().take(2000));
                 }
-                anyhow::bail!(redact_secrets(&detail));
+                return Err(AcpRequestError {
+                    code: error.get("code").and_then(Value::as_i64),
+                    detail: redact_secrets(&detail),
+                }
+                .into());
             }
             return message.get("result").cloned().ok_or_else(|| {
                 anyhow::anyhow!(
@@ -1821,6 +2079,17 @@ where
             continue;
         };
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        let update = params.get("update").unwrap_or(&Value::Null);
+        if !announced_session_matches(connection.bound_session_id.as_deref(), &params, update) {
+            if let Some(id) = message.get("id") {
+                connection.send_error(
+                    id.clone(),
+                    -32602,
+                    "Request belongs to a different ACP session",
+                )?;
+            }
+            continue;
+        }
         match method {
             "session/update" => {
                 if connection.collecting_usage {
@@ -1847,13 +2116,7 @@ where
                 if message.get("id").is_none() =>
             {
                 if let Some(update) = xai_context_update(&params) {
-                    if announced_session_matches(
-                        connection.bound_session_id.as_deref(),
-                        &params,
-                        update,
-                    ) {
-                        publish_observed_context(connection, &params, update, on_activity);
-                    }
+                    publish_observed_context(connection, &params, update, on_activity);
                 }
             }
             "session/request_permission" => {
@@ -1915,7 +2178,9 @@ where
                 };
                 connection.send_result(id, json!({"outcome": outcome}))?;
             }
-            "cursor/ask_question" | "cursor/create_plan" => {
+            "cursor/ask_question" | "cursor/create_plan"
+                if connection.profile.questions == AcpQuestionPolicy::CursorHandoff =>
+            {
                 if let Some(id) = message.get("id").cloned() {
                     connection.send_result(id, json!({"outcome": {"outcome": "cancelled"}}))?;
                     if connection.collecting_usage {
@@ -1938,6 +2203,13 @@ where
                         status: "failed".into(),
                         context_usage: None,
                     });
+                }
+            }
+            "cursor/ask_question" | "cursor/create_plan" => {
+                // Another CLI does not use Cursor's question handoff. Decline
+                // the call so the agent is not left waiting, and keep the turn.
+                if let Some(id) = message.get("id").cloned() {
+                    connection.send_result(id, json!({"outcome": {"outcome": "cancelled"}}))?;
                 }
             }
             "fs/read_text_file" => {
@@ -2099,7 +2371,9 @@ fn handle_session_update<Delta, Activity>(
                 .map(str::trim)
                 .filter(|title| !title.is_empty());
             let raw_input = update.get("rawInput");
-            let path = acp_raw_input_path(raw_input);
+            let path = acp_raw_input_path(raw_input)
+                .or_else(|| acp_diff_path(update.get("content")))
+                .or_else(|| acp_location_path(update.get("locations")));
             let query = acp_raw_input_query(raw_input);
             let command = acp_raw_input_command(raw_input);
             let (kind, label, detail) =
@@ -2110,14 +2384,23 @@ fn handle_session_update<Delta, Activity>(
                 _ => "running",
             }
             .to_string();
-            let detail =
-                detail.or_else(|| raw_input.map(|value| redact_secrets(&value.to_string())));
+            let detail = detail.or_else(|| {
+                if matches!(kind.as_str(), "file" | "read") {
+                    None
+                } else {
+                    acp_raw_input_detail(raw_input)
+                }
+            });
             on_activity(&KimiAcpActivity {
                 id,
                 kind,
                 label,
                 detail,
-                file_counts: acp_diff_counts(update.get("content")),
+                // Diff content is the applied result. Until it arrives, the
+                // edit's own old/new text is enough to show live line counts.
+                // Every agent on this path reports one of the two.
+                file_counts: acp_diff_counts(update.get("content"))
+                    .or_else(|| acp_replacement_counts(raw_input)),
                 status,
                 context_usage: None,
             });
@@ -2135,6 +2418,90 @@ fn handle_session_update<Delta, Activity>(
         }
         _ => {}
     }
+}
+
+/// Lines implied by an edit call's old/new text, before its diff content lands.
+///
+/// `replace_all` touches an unknown number of sites, so that call stays
+/// unmeasured until a diff block reports what actually changed. A missing
+/// replacement is not zero lines. A whole-file write with no old text is not
+/// counted as additions against an empty file.
+fn acp_replacement_counts(raw_input: Option<&Value>) -> Option<(usize, usize)> {
+    let value = raw_input?;
+    let mut steps = Vec::new();
+    if [
+        "old_string",
+        "oldString",
+        "old_text",
+        "oldText",
+        "Target",
+        "TargetContent",
+    ]
+    .iter()
+    .any(|key| value.get(*key).is_some())
+    {
+        steps.push(value);
+    }
+    for array_key in ["edits", "ReplacementChunks"] {
+        if let Some(edits) = value.get(array_key).and_then(Value::as_array) {
+            steps.extend(edits);
+        }
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    steps.into_iter().try_fold((0, 0), |total, step| {
+        let counts = acp_replacement_pair(step)?;
+        Some((total.0 + counts.0, total.1 + counts.1))
+    })
+}
+
+fn acp_replacement_pair(value: &Value) -> Option<(usize, usize)> {
+    let object = value.as_object()?;
+    if object.get("replace_all").and_then(Value::as_bool) == Some(true)
+        || object.get("replaceAll").and_then(Value::as_bool) == Some(true)
+        || object.get("AllowMultiple").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
+    let old = acp_object_string(
+        object,
+        &[
+            "old_string",
+            "oldString",
+            "old_text",
+            "oldText",
+            "Target",
+            "TargetContent",
+        ],
+    )?;
+    let new = acp_object_string(
+        object,
+        &[
+            "new_string",
+            "newString",
+            "new_text",
+            "newText",
+            "Replacement",
+            "ReplacementContent",
+        ],
+    )?;
+    if old.is_empty() && new.is_empty() {
+        return None;
+    }
+    Some(crate::diff::changed_line_counts(
+        old.as_bytes(),
+        new.as_bytes(),
+    ))
+}
+
+fn acp_object_string(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(text) = object.get(*key).and_then(Value::as_str) {
+            return Some(text.to_string());
+        }
+    }
+    None
 }
 
 /// Lines changed by a tool call's ACP `diff` blocks (`oldText` is absent for a
@@ -2254,6 +2621,32 @@ fn humanize_acp_kind(kind: &str) -> String {
         .join(" ")
 }
 
+fn acp_diff_path(content: Option<&Value>) -> Option<String> {
+    content?
+        .as_array()?
+        .iter()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("diff"))
+        .find_map(|block| {
+            block
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(redact_secrets)
+        })
+}
+
+fn acp_location_path(locations: Option<&Value>) -> Option<String> {
+    locations?.as_array()?.iter().find_map(|entry| {
+        entry
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(redact_secrets)
+    })
+}
+
 fn acp_raw_input_path(raw_input: Option<&Value>) -> Option<String> {
     let value = raw_input?;
     if let Some(path) = value
@@ -2266,12 +2659,34 @@ fn acp_raw_input_path(raw_input: Option<&Value>) -> Option<String> {
             return Some(redact_secrets(path));
         }
     }
-    acp_raw_input_string(value, &["path", "file", "filePath", "filename", "target"])
+    acp_raw_input_string(
+        value,
+        &[
+            "path",
+            "Path",
+            "file_path",
+            "filePath",
+            "FilePath",
+            "target_file",
+            "TargetFile",
+            "file",
+            "File",
+            "filename",
+            "Filename",
+            "target",
+        ],
+    )
 }
 
 fn acp_raw_input_query(raw_input: Option<&Value>) -> Option<String> {
     let value = raw_input?;
-    acp_raw_input_string(value, &["query", "pattern", "search", "q", "url", "uri"])
+    acp_raw_input_string(
+        value,
+        &[
+            "query", "Query", "pattern", "Pattern", "search", "Search", "q", "url", "Url", "uri",
+            "Uri",
+        ],
+    )
 }
 
 fn acp_raw_input_command(raw_input: Option<&Value>) -> Option<String> {
@@ -2285,7 +2700,31 @@ fn acp_raw_input_command(raw_input: Option<&Value>) -> Option<String> {
             return Some(redact_secrets(command));
         }
     }
-    acp_raw_input_string(value, &["command", "cmd", "shell", "script"])
+    acp_raw_input_string(
+        value,
+        &[
+            "command",
+            "Command",
+            "CommandLine",
+            "commandLine",
+            "command_line",
+            "cmd",
+            "Cmd",
+            "shell",
+            "script",
+        ],
+    )
+}
+
+fn acp_raw_input_detail(raw_input: Option<&Value>) -> Option<String> {
+    let redacted = redact_secrets(&raw_input?.to_string());
+    let mut chars = redacted.chars();
+    let bounded: String = chars.by_ref().take(ACP_MAX_ACTIVITY_DETAIL_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{bounded}…"))
+    } else {
+        Some(bounded)
+    }
 }
 
 fn acp_raw_input_string(value: &Value, keys: &[&str]) -> Option<String> {
@@ -2320,7 +2759,7 @@ fn classify_approval(tool_call: &Value) -> KimiAcpApprovalKind {
             .unwrap_or_default(),
     )
     .to_ascii_lowercase();
-    if ["bash", "shell", "terminal", "command"]
+    if ["bash", "shell", "terminal", "command", "execute"]
         .iter()
         .any(|part| combined.contains(part))
     {
@@ -2416,8 +2855,20 @@ fn read_workspace_text_file_with_hash(
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("ACP file read did not include a path"))?;
-    let path = resolve_existing_workspace_path(workspace, requested)?;
     let canonical_workspace = workspace.canonicalize()?;
+    let candidate = {
+        let req_path = Path::new(requested);
+        if req_path.is_absolute() {
+            req_path.to_path_buf()
+        } else {
+            canonical_workspace.join(req_path)
+        }
+    };
+    let candidate_metadata = std::fs::symlink_metadata(&candidate)?;
+    if candidate_metadata.file_type().is_symlink() || !candidate_metadata.is_file() {
+        anyhow::bail!("ACP reads require a regular non-symlink file");
+    }
+    let path = resolve_existing_workspace_path(workspace, requested)?;
     let relative = path.strip_prefix(&canonical_workspace)?;
     if crate::capabilities::capability_path_is_sensitive(&relative.to_string_lossy()) {
         anyhow::bail!("Sensitive files require the governed Gyro workspace-read tool and its access policy; direct ACP reads are disabled for this path");
@@ -2472,6 +2923,11 @@ fn prepare_workspace_write(workspace: &Path, params: &Value) -> Result<(PathBuf,
         );
     }
     let path = resolve_workspace_write_path(workspace, requested)?;
+    let canonical_workspace = workspace.canonicalize()?;
+    let relative = path.strip_prefix(&canonical_workspace)?;
+    if crate::capabilities::capability_path_is_sensitive(&relative.to_string_lossy()) {
+        anyhow::bail!("Sensitive files require the governed Gyro workspace-edit tool and its access policy; direct ACP writes are disabled for this path");
+    }
     Ok((path, content.to_string()))
 }
 
@@ -2504,7 +2960,9 @@ fn resolve_workspace_write_path(workspace: &Path, requested: &str) -> Result<Pat
         }
         let resolved = candidate.canonicalize()?;
         if !resolved.starts_with(&workspace) {
-            anyhow::bail!("ACP file write escaped the selected workspace");
+            anyhow::bail!(
+                "ACP file write escaped the selected workspace. {ACP_WRITE_ESCAPE_NEXT_STEP}"
+            );
         }
         return Ok(resolved);
     }
@@ -2513,7 +2971,9 @@ fn resolve_workspace_write_path(workspace: &Path, requested: &str) -> Result<Pat
         .ok_or_else(|| anyhow!("ACP file write has no parent directory"))?
         .canonicalize()?;
     if !parent.starts_with(&workspace) {
-        anyhow::bail!("ACP file write escaped the selected workspace");
+        anyhow::bail!(
+            "ACP file write escaped the selected workspace. {ACP_WRITE_ESCAPE_NEXT_STEP}"
+        );
     }
     let name = candidate
         .file_name()
@@ -2562,6 +3022,8 @@ pub fn discover_acp_models(
         cancellation: CancellationToken::default(),
         credentials: CredentialPolicy::Inherit,
         opened_session: None,
+        retain_session_id: None,
+        capability_nonce: None,
     };
     let mut connection = KimiAcpConnection::start(&request)?;
     let id = connection.send_request(
@@ -2632,6 +3094,8 @@ pub fn check_acp_health(
         // Gyro's own auth probe, not an agent run.
         credentials: CredentialPolicy::Inherit,
         opened_session: None,
+        retain_session_id: None,
+        capability_nonce: None,
     };
     let mut connection = match KimiAcpConnection::start(&request) {
         Ok(connection) => connection,
@@ -2740,13 +3204,14 @@ mod tests {
 
     use super::{
         acp_activity_id_slug, acp_diff_counts, acp_model_id, acp_offered_model_ids,
-        acp_result_marks_output_truncated, acp_result_needs_output_continuation,
-        acp_session_reopen_methods, acp_stop_is_end_turn, acp_stop_is_output_limit,
-        answer_looks_cut_off, check_kimi_acp_health, classify_approval, is_acp_method_not_found,
-        permission_option_id, plan_mode_denies_approval, resolve_workspace_write_path,
-        run_kimi_acp, run_kimi_acp_with_context, thought_tail, CredentialPolicy,
-        KimiAcpApprovalDecision, KimiAcpApprovalKind, KimiAcpHealthStatus, KimiAcpMode,
-        KimiAcpRequest, THOUGHT_LABEL_CHARS, USAGE_PROBE_FAILURES,
+        acp_replacement_counts, acp_result_marks_output_truncated,
+        acp_result_needs_output_continuation, acp_session_reopen_methods, acp_stop_is_end_turn,
+        acp_stop_is_output_limit, answer_looks_cut_off, check_kimi_acp_health, classify_approval,
+        handle_session_update, is_acp_method_not_found, permission_option_id,
+        plan_mode_denies_approval, resolve_workspace_write_path, run_kimi_acp,
+        run_kimi_acp_with_context, thought_tail, CredentialPolicy, KimiAcpApprovalDecision,
+        KimiAcpApprovalKind, KimiAcpHealthStatus, KimiAcpMode, KimiAcpRequest,
+        ACP_WRITE_ESCAPE_NEXT_STEP, THOUGHT_LABEL_CHARS, USAGE_PROBE_FAILURES,
     };
 
     #[test]
@@ -2834,6 +3299,43 @@ done
             .unwrap_err()
             .to_string()
             .contains("could not select model"));
+        assert!(!temp.path().join("unexpected-prompt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kimi_rejected_model_stops_before_any_prompt() {
+        let (temp, program) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"login"}]}}' ;;
+    *'"method":"authenticate"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+    *'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"selection"}}' ;;
+    *'"method":"session/set_model"'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"not configured in config.toml"}}' ;;
+    *'"method":"session/prompt"'*) touch unexpected-prompt; exit 9 ;;
+  esac
+done
+"#,
+        );
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            super::CancellationToken::default(),
+            None,
+        );
+        request.model = "not-a-kimi-model".into();
+        let result = run_kimi_acp(
+            request,
+            |_| {},
+            |_| {},
+            |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+            |_, _, _| Ok(()),
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("could not select model not-a-kimi-model"));
         assert!(!temp.path().join("unexpected-prompt").exists());
     }
 
@@ -2946,7 +3448,7 @@ while IFS= read -r line; do
     *'"method":"initialize"'*)
       printf '%s\n' "$line" > initialize-request
       printf '{"jsonrpc":"2.0","id":%s,"result":{"authMethods":[{"id":"login"}]}}\n' "$id" ;;
-    *'"method":"authenticate"'*|*'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*)
+    *'"method":"authenticate"'*|*'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*|*'"method":"session/set_mode"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"grok-session"}}\n' "$id" ;;
@@ -3024,6 +3526,75 @@ done
         assert_eq!(output.context_usage, Some(window(12000)));
         assert_eq!(output.response, "");
         assert_eq!(output.usage_observation.tokens.total_tokens, 333519);
+    }
+
+    /// `grok agent stdio` ignores `--permission-mode plan`. The binary has to
+    /// be told `session/set_mode` plan or agent, and a rejected call ends the turn.
+    #[cfg(unix)]
+    #[test]
+    fn grok_binary_reapplies_plan_and_agent_and_a_rejection_ends_the_turn() {
+        use std::os::unix::fs::symlink;
+        let (temp, script) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  id=${line#*'"id":'}
+  id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"authMethods":[{"id":"login"}]}}\n' "$id" ;;
+    *'"method":"authenticate"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"grok-session"}}\n' "$id" ;;
+    *'"method":"session/set_mode"'*)
+      printf '%s\n' "$line" >> modes
+      if [ -f fail-mode ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Method not found"}}\n' "$id"
+      else
+        printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      fi ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done
+"#,
+        );
+        let program = temp.path().join("grok");
+        symlink(&script, &program).unwrap();
+        let run = |mode: KimiAcpMode| {
+            let mut request = fixture_request(
+                program.clone(),
+                temp.path().to_path_buf(),
+                CancellationToken::default(),
+                None,
+            );
+            request.provider_label = "xAI".into();
+            request.mode = mode;
+            run_kimi_acp(
+                request,
+                |_| {},
+                |_| {},
+                |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+                |_, _, _| Ok(()),
+            )
+        };
+        run(KimiAcpMode::Normal).unwrap();
+        run(KimiAcpMode::Plan).unwrap();
+        let modes = std::fs::read_to_string(temp.path().join("modes")).unwrap();
+        assert!(
+            modes.contains("\"modeId\":\"agent\""),
+            "a normal Grok turn must leave plan mode: {modes}"
+        );
+        assert!(
+            modes.contains("\"modeId\":\"plan\""),
+            "a plan turn must enter Grok plan mode: {modes}"
+        );
+        std::fs::write(temp.path().join("fail-mode"), "1").unwrap();
+        let error = run(KimiAcpMode::Plan).unwrap_err().to_string();
+        assert!(
+            error.contains("could not apply Gyro's execution mode"),
+            "{error}"
+        );
     }
 
     #[cfg(unix)]
@@ -3327,6 +3898,220 @@ done
     }
 
     #[test]
+    fn acp_edit_input_counts_lines_before_diff_content_arrives() {
+        let input = serde_json::json!({
+            "path": "src/a.rs",
+            "old_string": "a\nb\n",
+            "new_string": "a\nB\nc\n"
+        });
+        assert_eq!(acp_replacement_counts(Some(&input)), Some((2, 1)));
+        let camel = serde_json::json!({ "oldString": "12px", "newString": "10px" });
+        assert_eq!(acp_replacement_counts(Some(&camel)), Some((1, 1)));
+        let everywhere = serde_json::json!({
+            "old_string": "x",
+            "new_string": "y",
+            "replace_all": true
+        });
+        assert_eq!(acp_replacement_counts(Some(&everywhere)), None);
+        let batched = serde_json::json!({
+            "oldString": "a",
+            "newString": "b",
+            "edits": [{ "oldString": "c\n", "newString": "d\ne\n" }]
+        });
+        assert_eq!(acp_replacement_counts(Some(&batched)), Some((3, 2)));
+
+        let params = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "edit-1",
+                "kind": "edit",
+                "status": "in_progress",
+                "rawInput": input
+            }
+        });
+        let mut seen = None;
+        handle_session_update(
+            &params,
+            "Grok",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen = Some((activity.kind.clone(), activity.file_counts));
+            },
+        );
+        assert_eq!(seen, Some(("file".into(), Some((2, 1)))));
+
+        let with_diff = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "edit-1",
+                "kind": "edit",
+                "status": "completed",
+                "rawInput": { "old_string": "stale", "new_string": "guess" },
+                "content": [{
+                    "type": "diff",
+                    "path": "src/a.rs",
+                    "oldText": "a\n",
+                    "newText": "a\nb\n"
+                }]
+            }
+        });
+        handle_session_update(
+            &with_diff,
+            "Grok",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen = Some((activity.kind.clone(), activity.file_counts));
+            },
+        );
+        assert_eq!(
+            seen,
+            Some(("file".into(), Some((1, 0)))),
+            "diff content replaces the earlier input estimate"
+        );
+    }
+
+    #[test]
+    fn antigravity_pascal_case_tool_inputs_extract_path_command_and_counts() {
+        let edit_params = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_1",
+                "kind": "edit",
+                "title": "File packages/ui/src/surfaces.tsx",
+                "status": "completed",
+                "rawInput": {
+                    "Path": "/Users/wytze/Gyro/packages/ui/src/surfaces.tsx",
+                    "Target": "line 1\nline 2\n",
+                    "Replacement": "line 1\nline 2\nline 3\nline 4\n"
+                }
+            }
+        });
+        let mut seen_edit = None;
+        handle_session_update(
+            &edit_params,
+            "Google Antigravity",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen_edit = Some((
+                    activity.kind.clone(),
+                    activity.detail.clone(),
+                    activity.file_counts,
+                ));
+            },
+        );
+        assert_eq!(
+            seen_edit,
+            Some((
+                "file".into(),
+                Some("/Users/wytze/Gyro/packages/ui/src/surfaces.tsx".into()),
+                Some((2, 0)),
+            ))
+        );
+
+        let chunked = serde_json::json!({
+            "TargetFile": "/repo/a.ts",
+            "ReplacementChunks": [
+                { "TargetContent": "old\n", "ReplacementContent": "new1\nnew2\n" },
+                { "TargetContent": "x", "ReplacementContent": "y" }
+            ]
+        });
+        assert_eq!(acp_replacement_counts(Some(&chunked)), Some((3, 2)));
+        assert_eq!(
+            super::acp_raw_input_path(Some(&chunked)).as_deref(),
+            Some("/repo/a.ts")
+        );
+
+        let multi = serde_json::json!({
+            "TargetContent": "x",
+            "ReplacementContent": "y",
+            "AllowMultiple": true
+        });
+        assert_eq!(acp_replacement_counts(Some(&multi)), None);
+
+        let cmd_params = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_cmd",
+                "kind": "execute",
+                "status": "in_progress",
+                "rawInput": {
+                    "CommandLine": "pnpm typecheck",
+                    "WaitMsBeforeAsync": 5000
+                }
+            }
+        });
+        let mut seen_cmd = None;
+        handle_session_update(
+            &cmd_params,
+            "Google Antigravity",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen_cmd = Some((activity.kind.clone(), activity.detail.clone()));
+            },
+        );
+        assert_eq!(
+            seen_cmd,
+            Some(("command".into(), Some("pnpm typecheck".into())))
+        );
+
+        // If a file edit carries no path in rawInput, fall back to locations
+        // and never dump raw JSON into detail.
+        let loc_params = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_loc",
+                "kind": "edit",
+                "status": "completed",
+                "rawInput": { "unknown": 1 },
+                "locations": [{ "path": "src/from_loc.rs" }]
+            }
+        });
+        let mut seen_loc = None;
+        handle_session_update(
+            &loc_params,
+            "Google Antigravity",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen_loc = Some(activity.detail.clone());
+            },
+        );
+        assert_eq!(seen_loc, Some(Some("src/from_loc.rs".into())));
+
+        let pathless_file = serde_json::json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_pathless",
+                "kind": "edit",
+                "title": "File src/fallback.rs",
+                "status": "completed",
+                "rawInput": { "blob": "should not become path" }
+            }
+        });
+        let mut seen_pathless = None;
+        handle_session_update(
+            &pathless_file,
+            "Google Antigravity",
+            &mut String::new(),
+            &mut String::new(),
+            &mut |_| {},
+            &mut |activity| {
+                seen_pathless = Some(activity.detail.clone());
+            },
+        );
+        assert_eq!(seen_pathless, Some(None));
+    }
+
+    #[test]
     fn direct_acp_reads_redact_embedded_secrets_before_selecting_lines() {
         let temp = tempfile::tempdir().unwrap();
         let credential = "fixture-秘密-🔑";
@@ -3403,9 +4188,11 @@ done
     #[cfg(unix)]
     #[test]
     fn oversized_frame_without_newline_fails_before_the_peer_closes() {
-        let (temp, program) = acp_fixture(
-            "read line\ndd if=/dev/zero bs=1048577 count=1 2>/dev/null | tr '\\000' x\nsleep 10",
+        let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
+        let script = format!(
+            "read line\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nsleep 10"
         );
+        let (temp, program) = acp_fixture(&script);
         let started = std::time::Instant::now();
         let error = run_kimi_acp(
             fixture_request(
@@ -3423,6 +4210,68 @@ done
         .to_string();
         assert!(error.contains("size limit"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multi_megabyte_incoming_tool_update_succeeds_and_bounds_activity_detail() {
+        // Large tool outputs, diffs, and screenshots routinely exceed 1 MiB.
+        // Incoming ACP frames up to ACP_MAX_FRAME_BYTES must succeed while
+        // keeping rawInput fallback activity details bounded and redacted.
+        let (temp, program) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"method":"authenticate"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+    *'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"big-frame"}}' ;;
+    *'"method":"session/set_model"'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}' ;;
+    *'"method":"session/set_config_option"'*) printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}' ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"big-1","kind":"other","status":"completed","rawInput":{"token":"sk-1234567890abcdefghijklmno","blob":"'
+      dd if=/dev/zero bs=65536 count=20 2>/dev/null | LC_ALL=C tr '\000' a
+      printf '"},"rawOutput":"'
+      dd if=/dev/zero bs=65536 count=20 2>/dev/null | LC_ALL=C tr '\000' b
+      printf '"}}}\n'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#,
+        );
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            None,
+        );
+        request.provider_label = "Google Antigravity".into();
+        let mut activities = Vec::new();
+        let output = run_kimi_acp(
+            request,
+            |_| {},
+            |activity| activities.push(activity.clone()),
+            |_| Ok(KimiAcpApprovalDecision::AllowOnce),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(output.stop_reason, "end_turn");
+        assert_eq!(output.response, "done");
+        let tool = activities
+            .iter()
+            .find(|activity| activity.id == "big-1")
+            .expect("tool activity recorded");
+        let detail = tool.detail.as_deref().expect("fallback detail");
+        assert!(detail.ends_with('…'), "oversize detail should be truncated");
+        assert!(
+            detail.chars().count() <= super::ACP_MAX_ACTIVITY_DETAIL_CHARS + 1,
+            "detail length {}",
+            detail.chars().count()
+        );
+        assert!(
+            !detail.contains("sk-1234567890abcdefghijklmno"),
+            "secret leaked into activity detail"
+        );
     }
 
     #[test]
@@ -3519,7 +4368,85 @@ done
             cancellation,
             credentials: CredentialPolicy::for_provider("kimi"),
             opened_session: None,
+            retain_session_id: None,
+            capability_nonce: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn warm_follow_up_reuses_one_process_until_stop_or_a_key_change() {
+        let _warm = crate::warm_process::test_lock();
+        super::discard_warm_acp("warm-chat");
+        let (temp, program) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  id=${line#*'"id":'}
+  id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf 'i' >> inits
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"authMethods":[{"id":"login"}]}}' ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessionId":"warm-session"}}' ;;
+    *'"method":"session/prompt"'*)
+      n=0
+      test ! -f prompts || n=$(cat prompts)
+      n=$((n + 1))
+      printf '%s' "$n" > prompts
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"turn-'"$n"'"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{"stopReason":"end_turn"}}' ;;
+    *'"method":"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":'"$id"',"result":{}}' ;;
+  esac
+done
+"#,
+        );
+        let mut request = fixture_request(
+            program,
+            temp.path().into(),
+            CancellationToken::default(),
+            None,
+        );
+        request.retain_session_id = Some("warm-chat".into());
+        request.capability_nonce = Some("nonce-1".into());
+        let ask = |request: KimiAcpRequest| {
+            run_kimi_acp(
+                request,
+                |_| {},
+                |_| {},
+                |_| Ok(KimiAcpApprovalDecision::AllowOnce),
+                |_, _, _| Ok(()),
+            )
+            .expect("warm acp turn")
+        };
+        let first = ask(request.clone());
+        assert!(first.response.contains("turn-1"), "{}", first.response);
+        request.prompt = vec![json!({"type": "text", "text": "again"})];
+        let second = ask(request.clone());
+        assert!(second.response.contains("turn-2"), "{}", second.response);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("inits")).unwrap(),
+            "i"
+        );
+        assert_eq!(
+            super::warm_acp_capability_nonce("warm-chat").as_deref(),
+            Some("nonce-1")
+        );
+        super::discard_warm_acp("warm-chat");
+        assert!(super::warm_acp_capability_nonce("warm-chat").is_none());
+        let _third = ask(request.clone());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("inits")).unwrap(),
+            "ii"
+        );
+        request.model = "other-model".into();
+        let _fourth = ask(request);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("inits")).unwrap(),
+            "iii"
+        );
+        super::discard_warm_acp("warm-chat");
     }
 
     #[cfg(unix)]
@@ -4420,9 +5347,26 @@ done
             "Verify the worker loop, keep the existing quality gate, and leave the relay least-privilege."
         ));
         assert!(!answer_looks_cut_off("short"));
+        for ending in ["。", "？」", "！”", "؟", "۔", "।"] {
+            assert!(!answer_looks_cut_off(&format!("{cut}{ending}")));
+        }
         assert!(!answer_looks_cut_off(&format!(
             "{cut}\n```\nfn main() {{}}\n```"
         )));
+        for (block, cut_off) in [
+            ("~~~~text\r\n```rust\r\nfn main() {}\r\n```\r\n~~~~~", false),
+            ("````rust\nfn main() {}\n````", false),
+            ("~~~~text\nparser output\n~~~", true),
+            ("````rust\nfn main() {}\n```", true),
+            ("~~~~text\nparser output\n```", true),
+            ("parser output\n~~~~", true),
+        ] {
+            assert_eq!(
+                answer_looks_cut_off(&format!("{cut}\n{block}")),
+                cut_off,
+                "{block}"
+            );
+        }
         assert!(acp_stop_is_end_turn("stop"));
         assert!(acp_stop_is_end_turn("completed"));
         assert!(!acp_stop_is_end_turn("refusal"));
@@ -4438,6 +5382,8 @@ done
         let clarification = format!(
             "The inspection is complete and the remaining decision is which rollout you want me to plan for\n{question}\n{tasks}"
         );
+        let fenced_plan = format!("{prose}\n\n~~~~text\ncheck parser\n~~~~\n{tasks}");
+        let localized = "一、先确认租约的读取逻辑，并将已经排队的任务保留在原来的顺序。\n二、覆盖租约过期、续期以及工作进程重启，检查每种情况都能正确恢复。\n三、运行现有的测试，并核对日志是否明确记录各个阶段的状态和下一步。";
         let update = |text: &str| {
             json!({
             "jsonrpc":"2.0","method":"session/update","params":{
@@ -4470,6 +5416,9 @@ done
         for (initial, stop, continuation) in [
             (answer.as_str(), "end_turn", None),
             (clarification.as_str(), "end_turn", None),
+            (fenced_plan.as_str(), "end_turn", None),
+            (fenced_plan.as_str(), "max_tokens", Some("\nThe provider finished the final check.")),
+            (localized, "end_turn", None),
             ("Verify the new worker reads the existing lease, preserves queued work, and correctly handles an", "end_turn", Some(" expired lease.")),
             (clarification.as_str(), "max_tokens", Some("\nThe provider finished the final check.")),
         ] {
@@ -4903,7 +5852,14 @@ done
     #[test]
     fn workspace_write_rejects_parent_escape() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(resolve_workspace_write_path(temp.path(), "../outside.txt").is_err());
+        let error = resolve_workspace_write_path(temp.path(), "../outside.txt")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ACP file write escaped the selected workspace"));
+        assert!(error.contains(ACP_WRITE_ESCAPE_NEXT_STEP));
+        assert!(
+            crate::provider_runtime::prompts::SIDE_PANEL_GUIDE.contains(ACP_WRITE_ESCAPE_NEXT_STEP)
+        );
     }
 
     #[test]
@@ -5073,12 +6029,14 @@ while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"login"}],"agentCapabilities":{}}}' ;;
     *'"method":"authenticate"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
-    *'"method":"session/resume"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"Method not found"}}' ;;
+    *'"method":"session/resume"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32601,"message":"RPC unavailable"}}' ;;
     *'"method":"session/load"'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"Method not found"}}' ;;
     *'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"sessionId":"fresh-after-failed-reopen"}}' ;;
     *'"method":"session/set_model"'*) printf '%s\n' '{"jsonrpc":"2.0","id":6,"result":{}}' ;;
     *'"method":"session/set_config_option"'*) printf '%s\n' '{"jsonrpc":"2.0","id":7,"result":{}}' ;;
     *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"stale-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong session"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"stale-session","toolCall":{"kind":"read"}}}'
       case "$line" in
         *short\ resumed\ context*) exit 9 ;;
         *Prior\ conversation*)
@@ -5114,7 +6072,7 @@ done
             }),
             |_| {},
             |_| {},
-            |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+            |_| panic!("a different session must not request approval"),
             |_, _, _| Ok(()),
         )
         .unwrap();
@@ -5122,6 +6080,44 @@ done
         assert!(!output.resumed);
         assert_eq!(history_loads, 1);
         assert_eq!(output.response, "history-aware reply");
+    }
+
+    /// An unexpected protocol error is not a dead cursor. Replaying the local
+    /// transcript into a second session would duplicate the conversation.
+    #[cfg(unix)]
+    #[test]
+    fn unexpected_reopen_error_fails_the_turn() {
+        let (temp, program) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"login"}],"agentCapabilities":{}}}' ;;
+    *'"method":"authenticate"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+    *'"method":"session/resume"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"internal error"}}' ;;
+    *'"method":"session/load"'*) touch tried-load; printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"sessionId":"loaded"}}' ;;
+    *'"method":"session/new"'*) touch tried-new; printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"sessionId":"fresh"}}' ;;
+  esac
+done
+"#,
+        );
+        let request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            Some("stale-session".into()),
+        );
+        let error = run_kimi_acp(
+            request,
+            |_| {},
+            |_| {},
+            |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+            |_, _, _| Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.to_ascii_lowercase().contains("internal error"));
+        assert!(!temp.path().join("tried-load").exists());
+        assert!(!temp.path().join("tried-new").exists());
     }
 
     /// Unlabeled ACP tool calls must inherit the running provider's name, so a
@@ -5220,6 +6216,162 @@ done
         )
         .unwrap();
         assert_eq!(sent["params"]["_meta"], json!({ "autoMode": true }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_meta_is_sent_on_session_reopen() {
+        let (temp, program) = acp_fixture(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"authMethods":[{"id":"login"}],"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"method":"authenticate"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+    *'"method":"session/load"'*|*'"method":"session/resume"'*)
+      printf '%s\n' "$line" > session-reopen
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"xai-session"}}' ;;
+    *'"method":"session/set_model"'*) printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{}}' ;;
+    *'"method":"session/set_config_option"'*) printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{}}' ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+      printf '%s\n' '{"jsonrpc":"2.0","id":6,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#,
+        );
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            Some("xai-session".into()),
+        );
+        request.provider_label = "xAI".into();
+        request.model = "grok-4.5".into();
+        request.session_meta = crate::grok_session_meta(crate::ApprovalPosture::FullAccess);
+        run_kimi_acp(
+            request,
+            |_| {},
+            |_| {},
+            |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let sent: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(temp.path().join("session-reopen")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sent["params"]["_meta"], json!({ "yoloMode": true }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kimi_and_antigravity_set_acp_session_mode_for_each_access_posture() {
+        use std::os::unix::fs::PermissionsExt;
+        for (binary, label, model, cases) in [
+            (
+                "kimi",
+                "Kimi",
+                "k3",
+                [
+                    (KimiAcpMode::Normal, crate::ApprovalPosture::Ask, "default"),
+                    (
+                        KimiAcpMode::Normal,
+                        crate::ApprovalPosture::ApproveForMe,
+                        "auto",
+                    ),
+                    (
+                        KimiAcpMode::Normal,
+                        crate::ApprovalPosture::FullAccess,
+                        "yolo",
+                    ),
+                    (KimiAcpMode::Plan, crate::ApprovalPosture::Ask, "plan"),
+                ],
+            ),
+            (
+                "agy",
+                "Google Antigravity",
+                "gemini-3.8-flash",
+                [
+                    (KimiAcpMode::Normal, crate::ApprovalPosture::Ask, "default"),
+                    (
+                        KimiAcpMode::Normal,
+                        crate::ApprovalPosture::ApproveForMe,
+                        "auto",
+                    ),
+                    (
+                        KimiAcpMode::Normal,
+                        crate::ApprovalPosture::FullAccess,
+                        "auto",
+                    ),
+                    (KimiAcpMode::Plan, crate::ApprovalPosture::Ask, "plan"),
+                ],
+            ),
+        ] {
+            for (mode, posture, expected_mode) in cases {
+                let temp = tempfile::tempdir().unwrap();
+                let program = temp.path().join(binary);
+                std::fs::write(
+                    &program,
+                    format!(
+                        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"authMethods":[]}}}}\n' "$id" ;;
+    *'"method":"session/new"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"s1","models":{{"availableModels":[{{"modelId":"{model}"}}]}}}}}}\n' "$id" ;;
+    *'"method":"session/set_model"'*|*'"method":"session/set_config_option"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id" ;;
+    *'"method":"session/set_mode"'*)
+      printf '%s\n' "$line" > set-mode
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id" ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"ok"}}}}}}}}'
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"stopReason":"end_turn"}}}}\n' "$id" ;;
+  esac
+done
+"#
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let mut request = fixture_request(
+                    program,
+                    temp.path().to_path_buf(),
+                    CancellationToken::default(),
+                    None,
+                );
+                request.provider_label = label.into();
+                request.model = model.into();
+                request.auth_method_ids.clear();
+                request.mode = mode;
+                request.approval_posture = posture;
+                request.auto_allow_permissions =
+                    mode != KimiAcpMode::Plan && posture == crate::ApprovalPosture::FullAccess;
+                run_kimi_acp(
+                    request,
+                    |_| {},
+                    |_| {},
+                    |_| Ok(KimiAcpApprovalDecision::RejectOnce),
+                    |_, _, _| Ok(()),
+                )
+                .unwrap();
+                let sent: serde_json::Value = serde_json::from_str(
+                    &std::fs::read_to_string(temp.path().join("set-mode")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    sent["params"]["modeId"], expected_mode,
+                    "{binary} {mode:?} {posture:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn execute_kind_classifies_as_command_approval() {
+        assert_eq!(
+            classify_approval(&json!({ "kind": "execute", "title": "npm test" })),
+            KimiAcpApprovalKind::Command
+        );
     }
 
     /// Kind + rawInput should beat the bare "{provider} tool" fallback so the
@@ -5443,9 +6595,11 @@ done
         .to_string();
         assert!(error.contains("invalid Kimi ACP JSON"), "{error}");
 
-        let (temp, program) = acp_fixture(
-            "read line\nprintf '{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=1048577 count=1 2>/dev/null | tr '\\000' x\nprintf '\\\"}\\n'",
+        let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
+        let script = format!(
+            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nprintf '\\\"}}\\n'"
         );
+        let (temp, program) = acp_fixture(&script);
         let oversized = run_kimi_acp(
             fixture_request(
                 program,

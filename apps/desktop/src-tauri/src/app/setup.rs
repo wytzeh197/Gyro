@@ -63,6 +63,16 @@ pub fn run_entrypoint() {
 
 pub fn run() {
     let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    let lsp_smoke = std::env::var("GYRO_LSP_SMOKE").as_deref() == Ok("1");
+    #[cfg(debug_assertions)]
+    if lsp_smoke {
+        // The language-server check needs the native manager and event loop,
+        // but it must not share windows or quit events with the installed app.
+        context.config_mut().app.windows.clear();
+        context.config_mut().identifier = "dev.gyro.lsp-smoke".into();
+        context.config_mut().product_name = Some("Gyro language-server smoke".into());
+    }
     // Native material is visible only through the tinted navigation chrome.
     // Keep other platforms and auxiliary windows on their existing backgrounds.
     #[cfg(target_os = "macos")]
@@ -146,6 +156,7 @@ pub fn run() {
         .manage(menu_bar::MenuBarController::default())
         .manage(quit_confirmation::QuitConfirmation::default())
         .setup(|app| {
+            crate::mac_resources::start(app.handle());
             super::install_reporting::prepare();
             #[cfg(debug_assertions)]
             if crate::features::remote_access::smoke::start(app.handle())? {
@@ -160,6 +171,8 @@ pub fn run() {
                 return Ok(());
             }
             #[cfg(debug_assertions)]
+            crate::journey_report::prepare();
+            #[cfg(debug_assertions)]
             if performance_benchmark::start(app.handle())? {
                 return Ok(());
             }
@@ -172,6 +185,7 @@ pub fn run() {
                 return Ok(());
             }
             menu_bar::setup(app)?;
+            crate::terminal::panes::publish_terminal_updates(app.handle().clone());
             #[cfg(target_os = "macos")]
             desktop_shortcuts::setup(app.handle())?;
             #[cfg(target_os = "macos")]
@@ -260,6 +274,7 @@ pub fn run() {
             crate::local_check::delete_local_check,
             crate::efficiency::set_efficiency_config,
             crate::features::project_memory::commands::project_memory_request,
+            crate::features::artifacts::commands::artifacts_request,
             crate::features::code_reviews::commands::code_review_request,
             crate::features::workflows::workflow_definition_request,
             crate::features::workflow_execution::commands::workflow_run_request,
@@ -279,6 +294,11 @@ pub fn run() {
             crate::turn_timing::timing_diagnostics_enabled,
             crate::turn_timing::record_frontend_timing,
             crate::turn_timing::record_surface_timing,
+            crate::journey_report::journey_report_enabled,
+            crate::journey_report::journey_report_mark,
+            crate::journey_report::journey_report_workspace,
+            crate::journey_report::journey_report_mode,
+            crate::journey_report::journey_exercise_send_stop,
             crate::delegated_agents::list_subagents,
             crate::delegated_agents::stop_subagent,
             crate::sessions::events::append_chat_context_event,
@@ -429,6 +449,7 @@ pub fn run() {
             crate::council::commands::read_council_artifact,
             crate::council::commands::retry_council_synthesis,
             crate::council::commands::run_council_chat,
+            crate::features::advisor::run_advisor_consult,
             crate::providers::commands::run_provider_chat,
             crate::providers::commands::compact_provider_chat,
             crate::app::config::save_config,
@@ -437,6 +458,7 @@ pub fn run() {
             crate::app::config::recover_config,
             crate::capabilities::commands::save_project_capability_policy,
             crate::workspace::paths::search_workspace,
+            crate::workspace::replace::preview_workspace_search_replace,
             crate::session_model::set_session_model,
             crate::menu_bar::set_menu_bar_snapshot,
             crate::menu_bar::set_menu_bar_visible,
@@ -463,15 +485,18 @@ pub fn run() {
             crate::automation::commands::triage_automation,
             crate::capabilities::commands::update_capability_ide_evidence,
             crate::workspace::paths::watch_workspace,
+            crate::mac_resources::mac_resource_snapshot,
+            crate::mac_resources::trim_inactive_git_status,
+            crate::workspace::paths::watch_workspace_update,
             crate::workspace::files::write_workspace_file,
             crate::terminal::panes::write_terminal_input
         ])
         .build(context)
         .expect("error while building Gyro");
 
-    app.run(|app, event| {
+    app.run(move |app, event| {
         #[cfg(debug_assertions)]
-        if std::env::var_os("GYRO_CODE_MODE_SMOKE").is_some() {
+        if lsp_smoke || std::env::var_os("GYRO_CODE_MODE_SMOKE").is_some() {
             if let tauri::RunEvent::ExitRequested {
                 code: None, api, ..
             } = &event

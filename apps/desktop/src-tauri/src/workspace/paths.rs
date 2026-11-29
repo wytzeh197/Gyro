@@ -11,7 +11,7 @@ use crate::{
         types::{
             WorkspaceFile, WorkspaceFileStat, WorkspacePathCreateRequest,
             WorkspacePathDeleteRequest, WorkspacePathDuplicateRequest, WorkspacePathRenameRequest,
-            WorkspaceSearchRequest, WorkspaceSearchResult,
+            WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeUpdate,
         },
     },
     workspace_path_history,
@@ -31,6 +31,22 @@ pub(crate) async fn watch_workspace(
     tauri::async_runtime::spawn_blocking(move || {
         super::access::open_root(&app, &workspace_path)?;
         manager.snapshot(&workspace_path)
+    })
+    .await
+    .map_err(|error| format!("workspace watch worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn watch_workspace_update(
+    app: tauri::AppHandle,
+    workspace_path: String,
+    known_generation: Option<u64>,
+    manager: tauri::State<'_, WorkspaceWatchManager>,
+) -> Result<Option<WorkspaceTreeUpdate>, String> {
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        super::access::open_root(&app, &workspace_path)?;
+        manager.snapshot_update(&workspace_path, known_generation)
     })
     .await
     .map_err(|error| format!("workspace watch worker failed: {error}"))?

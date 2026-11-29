@@ -53,11 +53,11 @@ impl ToolCatalog for CliToolCatalog {
         }
         let (props, required) = match id {
             CapabilityId::WorkspaceList => (
-                json!({"path":{"type":"string","description":"Workspace-relative directory, default root. Symlinks are not traversed."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"maxBytes":{"type":"integer","minimum":1024,"maximum":RESULT_BYTES}}),
+                json!({"path":{"type":"string","description":"Workspace-relative directory, default root. Symlinks are not traversed."},"offset":{"type":"integer","minimum":0,"description":"Pass nextOffset from the previous page, or 0 to start over."},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Entries on this page. Continue with nextOffset."},"maxBytes":{"type":"integer","minimum":1024,"maximum":RESULT_BYTES,"description":"Result size cap in bytes. Raise it only when the default page is not enough."}}),
                 vec![],
             ),
             CapabilityId::WorkspaceRead | CapabilityId::WorkspaceReadRange => (
-                json!({"path":{"type":"string","description":"Workspace-relative UTF-8 file, at most 1 MiB, or a spill:// address quoted by a result in this turn."},"line":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"maxBytes":{"type":"integer","minimum":1024,"maximum":RESULT_BYTES}}),
+                json!({"path":{"type":"string","description":"Workspace-relative UTF-8 file, at most 1 MiB, or a spill:// address quoted by a result in this turn."},"line":{"type":"integer","minimum":1,"description":"First line to read, 1-based."},"endLine":{"type":"integer","minimum":1,"description":"Last line to read, 1-based and inclusive."},"offset":{"type":"integer","minimum":0,"description":"Byte offset into a spill:// address. Ignored for file paths."},"maxBytes":{"type":"integer","minimum":1024,"maximum":RESULT_BYTES,"description":"Result size cap in bytes. Raise it only when the default page is not enough."}}),
                 vec!["path"],
             ),
             CapabilityId::WorkspaceProposeEdit => (
@@ -67,6 +67,48 @@ impl ToolCatalog for CliToolCatalog {
             _ => (json!({}), vec![]),
         };
         json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
+    }
+}
+
+#[cfg(test)]
+fn require_argument_descriptions(schema: &Value, path: &str) {
+    let Some(properties) = schema.get("properties").and_then(|value| value.as_object()) else {
+        return;
+    };
+    for (name, property) in properties {
+        let here = format!("{path}.{name}");
+        let description = property
+            .get("description")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        assert!(
+            !description.trim().is_empty(),
+            "{here} needs a description so the model knows what to pass"
+        );
+        require_argument_descriptions(property, &here);
+        if let Some(items) = property.get("items") {
+            require_argument_descriptions(items, &format!("{here}[]"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_cli_tool_argument_tells_the_model_what_to_pass() {
+    for id in [
+        CapabilityId::WorkspaceList,
+        CapabilityId::WorkspaceRead,
+        CapabilityId::WorkspaceReadRange,
+        CapabilityId::WorkspaceProposeEdit,
+        CapabilityId::MemoryRead,
+        CapabilityId::MemoryWrite,
+        CapabilityId::ArtifactList,
+        CapabilityId::ArtifactRead,
+        CapabilityId::ArtifactCreate,
+        CapabilityId::ArtifactUpdate,
+        CapabilityId::ArtifactDelete,
+    ] {
+        require_argument_descriptions(&CATALOG.schema(id), id.provider_tool_name());
     }
 }
 
@@ -221,17 +263,18 @@ pub(super) fn invoke(
         }
         let relative = relative_path(&args, id == CapabilityId::WorkspaceList)?;
         let budget = CATALOG.observation_byte_limit(&args)?;
-        if host
+        let canonical_base_dir = host
             .paths
             .base_dir
-            .starts_with(&host.session.workspace_path)
-        {
+            .canonicalize()
+            .unwrap_or_else(|_| host.paths.base_dir.clone());
+        if canonical_base_dir.starts_with(&host.session.workspace_path) {
             ensure!(
                 !host
                     .session
                     .workspace_path
                     .join(&relative)
-                    .starts_with(&host.paths.base_dir),
+                    .starts_with(&canonical_base_dir),
                 "Gyro private data is outside the workspace tool authority"
             );
         }
@@ -245,7 +288,7 @@ pub(super) fn invoke(
                         .session
                         .workspace_path
                         .join(&path)
-                        .starts_with(&host.paths.base_dir)
+                        .starts_with(&canonical_base_dir)
                         || gyro_core::capability_path_is_sensitive(&path)
                     {
                         continue;
@@ -306,11 +349,10 @@ pub(super) fn invoke(
                 let target = host.session.workspace_path.join(&relative);
                 let base = match file_text(&host.session.workspace_path, &relative) {
                     Ok(text) => Some(text),
-                    Err(error) if !target.exists() => {
-                        let _ = error;
-                        None
-                    }
-                    Err(error) => return Err(error),
+                    Err(error) => match std::fs::symlink_metadata(&target) {
+                        Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => None,
+                        _ => return Err(error),
+                    },
                 };
                 let expected = args["expectedHash"].as_str().map(str::to_owned);
                 if let Some(current) = base.as_ref() {

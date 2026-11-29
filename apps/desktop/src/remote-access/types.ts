@@ -1,4 +1,5 @@
 import type {
+  GitBranchCatalog,
   Session,
   SessionEvent,
   ProviderChatStreamEvent,
@@ -16,6 +17,7 @@ export type Peer = {
   transport?: "ssh";
 };
 export type Project = { id: string; name: string; path: string };
+export type ExcludedProject = { name: string; path: string };
 export type Control = {
   owner: string;
   generation: number;
@@ -40,13 +42,16 @@ export type AccessStatus = {
   sshClientId?: string;
   sshHostingActive?: boolean;
   hostingActive?: boolean;
+  keepAwakeActive?: boolean;
   invitationActive?: boolean;
   settings: { enabled: boolean; name: string };
   deviceId?: string | null;
   peers: Peer[];
   pending: Peer[];
   projects: Project[];
+  excludedProjects?: ExcludedProject[];
   controls: Record<string, Control>;
+  sessionTitles?: Record<string, string>;
 };
 export type ModelChoice = {
   providerId: string;
@@ -123,10 +128,12 @@ export type GitAction =
   | "pull"
   | "push";
 export type TerminalAction =
-  "list" | "create" | "read" | "input" | "resize" | "close";
+  "list" | "create" | "createShared" | "read" | "input" | "resize" | "close";
+export type ProjectTool = "memory" | "reviews" | "artifacts" | "browser" | "appPreview" | "tasks" | "automations" | "agents";
 export type HostOperation =
+  | { op: "projectTool"; sessionId: string; tool: ProjectTool; action: string; rootId?: string; payload?: unknown }
   | { op: "requestStatus"; requestId: string }
-  | { op: "hello" | "projects" }
+  | { op: "hello" | "projects" | "workspaceCatalog" | "focusedSession" }
   | { op: "sessions"; projectId: string }
   | {
       op: "createSession";
@@ -136,6 +143,7 @@ export type HostOperation =
       branch?: string;
     }
   | { op: "renameSession"; sessionId: string; title: string }
+  | { op: "deleteSession"; sessionId: string }
   | { op: "setModel"; sessionId: string; model: ModelChoice }
   | { op: "attachWorkspaceFile"; sessionId: string; path: string }
   | { op: "history"; sessionId: string; before?: string; revision?: string }
@@ -201,7 +209,7 @@ export type HostOperation =
     };
 export type HostEvent = {
   sessionId: string;
-  topic: "provider" | "refresh" | "resync" | "checkpoint" | "terminal";
+  topic: "provider" | "refresh" | "resync" | "checkpoint" | "terminal" | "terminalChanged";
   payload: Record<string, unknown> | null;
 };
 export type HostRequest = {
@@ -232,5 +240,6 @@ export type WorkspaceData = {
   snapshot?: Snapshot;
   history?: History;
   git?: GitSnapshot;
+  branches?: GitBranchCatalog;
   terminals: TerminalSnapshot[];
 };

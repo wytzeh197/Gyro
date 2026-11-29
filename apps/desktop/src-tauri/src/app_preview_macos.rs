@@ -26,10 +26,22 @@ mod tests {
         }
         let png = encode(&bitmap).unwrap();
         for (y, expected) in [(2, [220, 10, 20]), (30, [10, 200, 30])] {
-            let png = crop(&png, super::super::PixelRegion { x: 2, y, width: 6, height: 5 }).unwrap();
+            let png = crop(
+                &png,
+                super::super::PixelRegion {
+                    x: 2,
+                    y,
+                    width: 6,
+                    height: 5,
+                },
+            )
+            .unwrap();
             let pixels = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png)).unwrap();
             assert_eq!((pixels.pixelsWide(), pixels.pixelsHigh()), (6, 5));
-            assert_eq!(unsafe { std::slice::from_raw_parts(pixels.bitmapData(), 3) }, &expected);
+            assert_eq!(
+                unsafe { std::slice::from_raw_parts(pixels.bitmapData(), 3) },
+                &expected
+            );
         }
         for phone in [false, true] {
             let (png, rect) = frame(&encode(&bitmap).unwrap(), 64, 40, phone).unwrap();
@@ -221,8 +233,12 @@ pub(super) fn crop(png: &[u8], region: super::PixelRegion) -> Result<Vec<u8>, St
         NSPoint::new(f64::from(region.x), f64::from(region.y)),
         NSSize::new(f64::from(region.width), f64::from(region.height)),
     );
-    let cropped = CGImage::with_image_in_rect(Some(&image), rect).ok_or("Cannot crop the capture pixels")?;
-    encode(&NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cropped))
+    let cropped =
+        CGImage::with_image_in_rect(Some(&image), rect).ok_or("Cannot crop the capture pixels")?;
+    encode(&NSBitmapImageRep::initWithCGImage(
+        NSBitmapImageRep::alloc(),
+        &cropped,
+    ))
 }
 
 pub fn png_dimensions(png: &[u8]) -> Result<(u32, u32), String> {

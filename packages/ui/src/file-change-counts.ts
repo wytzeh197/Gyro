@@ -14,16 +14,81 @@ export function isAppliedFileMutationEvent(event: SessionEvent): boolean {
 
 /** Exact counts recorded by successful, guarded mutations in this turn. */
 export function appliedFileChangeCounts(events: readonly SessionEvent[]) {
-  const totals = new Map<string, { additions: number; deletions: number }>();
-  const seen = new Set<string>();
-  for (const event of events) {
+  return sumFileChangeEntries(events, (event) => {
     const payload = event.payload as Record<string, unknown> | undefined;
     if (
       !isAppliedFileMutationEvent(event) ||
       !payload ||
       !Array.isArray(payload.fileChanges)
-    )
-      continue;
+    ) {
+      return undefined;
+    }
+    return payload;
+  });
+}
+
+/**
+ * Line counts for files this turn has proposed or already written.
+ *
+ * A pending proposal is measured against its own base, so every model shows
+ * live per-file counts before approval. An applied receipt replaces that
+ * proposal. A rejected or failed one stops counting.
+ */
+export function turnFileChangeCounts(events: readonly SessionEvent[]) {
+  const totals = appliedFileChangeCounts(events);
+  const settled = settledMutationIds(events);
+  const pending = sumFileChangeEntries(events, (event) => {
+    if (event.kind !== "approval-requested") return undefined;
+    const payload = event.payload as Record<string, unknown> | undefined;
+    if (
+      !payload ||
+      payload.kind !== "mutation-approval" ||
+      payload.status !== "pending" ||
+      !Array.isArray(payload.fileChanges)
+    ) {
+      return undefined;
+    }
+    const proposalId = payload.proposalId;
+    if (typeof proposalId === "string" && settled.has(proposalId)) {
+      return undefined;
+    }
+    return payload;
+  });
+  for (const [path, counts] of pending) {
+    const previous = totals.get(path);
+    totals.set(path, {
+      additions: (previous?.additions ?? 0) + counts.additions,
+      deletions: (previous?.deletions ?? 0) + counts.deletions,
+    });
+  }
+  return totals;
+}
+
+function settledMutationIds(events: readonly SessionEvent[]) {
+  const settled = new Set<string>();
+  for (const event of events) {
+    const payload = event.payload as Record<string, unknown> | undefined;
+    const proposalId = payload?.proposalId;
+    const status = payload?.status;
+    if (typeof proposalId !== "string") continue;
+    if (status === "applied" || status === "rejected" || status === "failed") {
+      settled.add(proposalId);
+    }
+  }
+  return settled;
+}
+
+function sumFileChangeEntries(
+  events: readonly SessionEvent[],
+  payloadFor: (
+    event: SessionEvent,
+  ) => Record<string, unknown> | undefined,
+) {
+  const totals = new Map<string, { additions: number; deletions: number }>();
+  const seen = new Set<string>();
+  for (const event of events) {
+    const payload = payloadFor(event);
+    if (!payload || !Array.isArray(payload.fileChanges)) continue;
     const mutationId = payload.proposalId ?? payload.approvalId ?? event.id;
     for (const entry of payload.fileChanges) {
       if (!entry || typeof entry !== "object" || typeof entry.path !== "string")

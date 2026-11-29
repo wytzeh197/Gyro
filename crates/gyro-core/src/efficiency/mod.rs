@@ -112,7 +112,7 @@ pub struct Config {
     pub cache_assembly: bool,
     /// Experimental catalog routing for request-owned tool loops only.
     pub compact_tool_catalog: bool,
-    /// Start native Ollama workspace requests with fewer tool schemas.
+    /// Start native API workspace requests with fewer tool schemas.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub focused_workspace_catalog: bool,
     pub recoverable_evidence: bool,
@@ -244,7 +244,7 @@ impl Config {
     pub fn fresh_read_window(&self, capability: &str) -> Option<usize> {
         (self.enabled && FRESH_READ_CAPABILITIES.contains(&capability)).then_some(
             if self.fresh_read_inline_bytes == 0 {
-                8 * 1024
+                spill::FRESH_READ_DEFAULT_BYTES
             } else {
                 self.fresh_read_inline_bytes as usize
             },

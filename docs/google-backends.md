@@ -32,21 +32,22 @@ answers "installed?" and "signed in?" together.
 
 ## Execution
 
-One `agy` process per turn, as Google's official ACP server, with no extra flags:
+One `agy` process per turn, as Google's official ACP server (`agy acp`):
 
-```
-agy acp
-```
+- **Ask for Approval**: `agy acp --sandbox` with ACP mode `default`
+- **Approve for Me**: `agy acp --sandbox` with ACP mode `auto`
+- **Full Access**: `agy acp --dangerously-skip-permissions` with ACP mode `auto`
+- **Plan mode**: `agy acp --sandbox` with ACP mode `plan`
 
-Gyro does not wrap `agy -p` or pass `--sandbox`, `--mode`, or
-`--dangerously-skip-permissions`. The prompt goes over the ACP session. Only
-Gemini model ids are sent. Claude, GPT, orchestrator modes, and the
-"Automatic" default are refused before the process starts.
+Gyro does not wrap `agy -p`. The prompt goes over the ACP session. Only Gemini
+model ids are sent. Claude, GPT, orchestrator modes, and the "Automatic"
+default are refused before the process starts.
 
 ## Approvals
 
-The provider descriptor still reports `supports_approvals: false`. Permission
-requests that `agy acp` sends are answered by the shared ACP runner.
+The provider descriptor reports `supports_approvals: true`. Permission requests
+that `agy acp` sends are answered by the shared ACP runner (asking in Ask for
+Approval and on Approve for Me escalations, and auto-allowing in Full Access).
 
 ## Models and usage
 

@@ -6,6 +6,7 @@ use super::{
     SessionStore, MAX_SESSION_EVENT_LINE_BYTES,
 };
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,7 +27,7 @@ struct Watermark {
     anchor: String,
 }
 
-fn identity(metadata: &std::fs::Metadata) -> String {
+pub(super) fn identity(metadata: &std::fs::Metadata) -> String {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -231,6 +232,56 @@ impl SessionStore {
             return Ok(0);
         }
 
+        // Scan the JSONL delta and compute the anchor BEFORE opening BEGIN
+        // IMMEDIATE so disk/JSON work never holds the global SQLite write lock.
+        // Callers hold the per-session exclusive flock across this call.
+        file.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(&mut *file);
+        let mut record = Vec::new();
+        let mut offset = start;
+        let mut latest_activity: Option<DateTime<Utc>> = None;
+        let mut turn_messages: Vec<(Uuid, SessionEvent)> = Vec::new();
+        let mut turn_statuses: Vec<(Uuid, String)> = Vec::new();
+        let mut retry_updates: std::collections::HashMap<Uuid, (bool, bool)> =
+            std::collections::HashMap::new();
+        // Reuse one bounded record buffer. Corrupt complete records are
+        // skipped, just as display history skips them. Incomplete tails remain
+        // unindexed until the next append repairs them.
+        while let Some((record, bytes)) = complete_record(&mut reader, &mut record)? {
+            offset += bytes;
+            if let Some(event) =
+                record.and_then(|bytes| serde_json::from_slice::<SessionEvent>(bytes).ok())
+            {
+                if event.session_id != session {
+                    continue;
+                }
+                latest_activity = latest_activity.max(Some(event.created_at));
+                if let Some(turn) = event.turn_id {
+                    if let Some(status) = provider_status_from_payload(&event.payload) {
+                        turn_statuses.push((turn, status));
+                    }
+                    let (interrupted, tool_work) = retry_evidence(&event.payload);
+                    if interrupted || tool_work {
+                        let entry = retry_updates.entry(turn).or_insert((false, false));
+                        entry.0 |= interrupted;
+                        entry.1 |= tool_work;
+                    }
+                    if matches!(
+                        event.kind,
+                        SessionEventKind::UserMessage | SessionEventKind::AssistantMessage
+                    ) {
+                        turn_messages.push((turn, event));
+                    }
+                }
+            }
+        }
+        drop(reader);
+        anyhow::ensure!(
+            identity(&std::fs::metadata(path)?) == file_identity,
+            "session log was replaced during index recovery; retry"
+        );
+        let new_anchor = anchor(file, offset)?;
+
         let transaction =
             rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         // Deletion may win between enumeration/open and acquiring the log
@@ -241,56 +292,52 @@ impl SessionStore {
         if !valid {
             self.clear_turn_index(session)?;
         }
-        file.seek(SeekFrom::Start(start))?;
-        let mut reader = BufReader::new(&mut *file);
-        let mut offset = start;
-        // Allocate at most one bounded record. Corrupt complete records are
-        // skipped, just as display history skips them. Incomplete tails remain
-        // unindexed until the next append repairs them.
-        while let Some((record, bytes)) = complete_record(&mut reader)? {
-            offset += bytes;
-            if let Some(event) =
-                record.and_then(|bytes| serde_json::from_slice::<SessionEvent>(&bytes).ok())
-            {
-                if event.session_id != session {
-                    continue;
-                }
-                if let Some(turn) = event.turn_id {
-                    if matches!(
-                        event.kind,
-                        SessionEventKind::UserMessage | SessionEventKind::AssistantMessage
-                    ) {
-                        self.record_turn_message_index(session, turn, &event)?;
-                    }
-                    if let Some(status) = provider_status_from_payload(&event.payload) {
-                        self.record_turn_provider_status(session, turn, &status)?;
-                    }
-                    let (interrupted, tool_work) = retry_evidence(&event.payload);
-                    if interrupted || tool_work {
-                        self.conn.execute(
-                            "insert into session_turn_retry_evidence
-                             (session_id, turn_id, interrupted, tool_work) values (?1, ?2, ?3, ?4)
-                             on conflict(session_id, turn_id) do update set
-                               interrupted = max(interrupted, excluded.interrupted),
-                               tool_work = max(tool_work, excluded.tool_work)
-                             where excluded.interrupted > interrupted or excluded.tool_work > tool_work",
-                            params![session.to_string(), turn.to_string(), interrupted, tool_work],
-                        )?;
-                    }
-                }
+        for (turn, event) in &turn_messages {
+            self.record_turn_message_index(session, *turn, event)?;
+        }
+        for (turn, status) in &turn_statuses {
+            self.record_turn_provider_status(session, *turn, status)?;
+        }
+        if !retry_updates.is_empty() {
+            let mut retry_stmt = self.conn.prepare_cached(
+                "insert into session_turn_retry_evidence
+                 (session_id, turn_id, interrupted, tool_work) values (?1, ?2, ?3, ?4)
+                 on conflict(session_id, turn_id) do update set
+                   interrupted = max(interrupted, excluded.interrupted),
+                   tool_work = max(tool_work, excluded.tool_work)
+                 where excluded.interrupted > interrupted or excluded.tool_work > tool_work",
+            )?;
+            let session_str = session.to_string();
+            for (turn, (interrupted, tool_work)) in retry_updates {
+                retry_stmt.execute(params![
+                    session_str,
+                    turn.to_string(),
+                    interrupted,
+                    tool_work
+                ])?;
             }
         }
-        drop(reader);
-        anyhow::ensure!(
-            identity(&std::fs::metadata(path)?) == file_identity,
-            "session log was replaced during index recovery; retry"
-        );
+        if let Some(activity) = latest_activity {
+            // Use the actual timestamps. RFC 3339 text can sort differently
+            // for offsets and for subsecond values at the same whole second.
+            let previous: String = self.conn.query_row(
+                "select updated_at from sessions where id = ?1",
+                [session.to_string()],
+                |row| row.get(0),
+            )?;
+            if DateTime::parse_from_rfc3339(&previous).is_ok_and(|previous| previous < activity) {
+                self.conn.execute(
+                    "update sessions set updated_at = ?1 where id = ?2",
+                    params![activity.to_rfc3339(), session.to_string()],
+                )?;
+            }
+        }
         self.conn.execute(
             "insert into session_turn_index (session_id,file_identity,indexed_bytes,file_modified,anchor)
              values (?1,?2,?3,?4,?5) on conflict(session_id) do update set
              file_identity=excluded.file_identity, indexed_bytes=excluded.indexed_bytes,
              file_modified=excluded.file_modified, anchor=excluded.anchor",
-            params![session.to_string(), file_identity, offset, modified, anchor(file, offset)?],
+            params![session.to_string(), file_identity, offset, modified, new_anchor],
         )?;
         transaction
             .commit()
@@ -317,8 +364,11 @@ fn retry_evidence(payload: &serde_json::Value) -> (bool, bool) {
 }
 
 /// Streaming skip of oversized complete lines, without retaining their bytes.
-fn complete_record(reader: &mut impl BufRead) -> Result<Option<(Option<Vec<u8>>, u64)>> {
-    let mut record = Vec::new();
+fn complete_record<'a>(
+    reader: &mut impl BufRead,
+    record: &'a mut Vec<u8>,
+) -> Result<Option<(Option<&'a [u8]>, u64)>> {
+    record.clear();
     let mut bytes = 0u64;
     let mut oversized = false;
     loop {
@@ -326,7 +376,7 @@ fn complete_record(reader: &mut impl BufRead) -> Result<Option<(Option<Vec<u8>>,
         if buffer.is_empty() {
             return Ok(None);
         }
-        let end = buffer.iter().position(|b| *b == b'\n');
+        let end = memchr::memchr(b'\n', buffer);
         let count = end.map_or(buffer.len(), |at| at + 1);
         bytes += count as u64;
         if bytes > MAX_SESSION_EVENT_LINE_BYTES as u64 {
@@ -338,7 +388,7 @@ fn complete_record(reader: &mut impl BufRead) -> Result<Option<(Option<Vec<u8>>,
         }
         reader.consume(count);
         if end.is_some() {
-            return Ok(Some(((!oversized).then_some(record), bytes)));
+            return Ok(Some(((!oversized).then_some(record.as_slice()), bytes)));
         }
     }
 }

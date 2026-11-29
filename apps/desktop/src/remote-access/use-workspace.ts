@@ -43,6 +43,7 @@ import type { RemoteSelection } from "./catalog";
 export function useRemoteWorkspace(
   hostId: string,
   selection?: RemoteSelection,
+  observeOnly = false,
 ) {
   const access = useRemoteAccess();
   const client = useMemo(
@@ -56,7 +57,8 @@ export function useRemoteWorkspace(
       ? {
           projectId: selection.projectId ?? readView(hostId).projectId,
           sessionId: selection.sessionId,
-          panel: "chat" as const,
+          panel: selection.sessionId && selection.sessionId === readView(hostId).sessionId
+            ? readView(hostId).panel : "chat" as const,
         }
       : {}),
   }));
@@ -103,7 +105,7 @@ export function useRemoteWorkspace(
   useEffect(() => {
     mounted.current = true;
     return () => {
-      if (buffersLoaded) void persistViewAsync(hostId, viewRef.current);
+      if (buffersLoaded && !observeOnly) void persistViewAsync(hostId, viewRef.current);
       mounted.current = false;
       generation.current++;
       queueMicrotask(() => {
@@ -112,6 +114,7 @@ export function useRemoteWorkspace(
     };
   }, [client]);
   useEffect(() => {
+    if (observeOnly) return;
     let cancelled = false;
     const initialBuffers = new Set(Object.keys(viewRef.current.buffers));
     hydrationSeenBuffers.current = initialBuffers;
@@ -137,6 +140,7 @@ export function useRemoteWorkspace(
     };
   }, [hostId]);
   useEffect(() => {
+    if (observeOnly) return;
     rememberView(hostId, view);
     if (!buffersLoaded) return;
     hydrationSeenBuffers.current = undefined;
@@ -174,20 +178,23 @@ export function useRemoteWorkspace(
     try {
       let metadata = metadataCache.current;
       if (!metadata || Date.now() - metadata.at > 10_000 || metadata.projectId !== selected.projectId) {
-        const info = await client.capabilities();
+        const catalog = access.getCatalog(hostId);
+        const recent = catalog?.online && catalog.info && Date.now() - (catalog.fetchedAt ?? 0) < 15_000 ? catalog : undefined;
+        const info = recent?.info ?? await client.capabilities();
+        client.useHostInfo(info);
         if (info.protocol !== 1) throw new Error("Update Gyro on both Macs to use remote access");
-        const projects = await client.request<Project[]>({ op: "projects" });
-        const projectId = projects.some((p) => p.id === selected.projectId) ? selected.projectId : projects[0]?.id;
-        const sessions = projectId ? await client.request<Session[]>({ op: "sessions", projectId }) : [];
-        metadata = { at: Date.now(), info, projects, projectId, sessions };
+        const projects = recent?.projects.map(group => group.project) ?? await client.request<Project[]>({op:"projects"});
+        const projectId = projects.some(p => p.id === selected.projectId) ? selected.projectId : projects[0]?.id;
+        const sessions = recent?.projects.find(group => group.project.id === projectId)?.sessions ??
+          (projectId ? await client.request<Session[]>({op:"sessions", projectId}) : []);
+        metadata = {at: Date.now(), info, projects, projectId, sessions};
         metadataCache.current = metadata;
       }
       const { info, projects, projectId, sessions } = metadata;
       if (!mounted.current || current !== generation.current) return;
-      setOnline(true);
-      setLoading(false);
       setData((previous) => previous.info === info && previous.projects === projects && previous.sessions === sessions
         ? previous : { ...previous, info, projects, sessions });
+      if (!selected.sessionId || projectId !== selected.projectId) { setOnline(true); setLoading(false); }
       if (projectId !== selected.projectId) {
         setView((previous) => ({
           ...previous,
@@ -215,6 +222,8 @@ export function useRemoteWorkspace(
         viewRef.current.sessionId !== selected.sessionId
       )
         return;
+      setOnline(true);
+      setLoading(false);
       if (
         snapshot.control?.owner !==
         (hostId.startsWith("ssh:")
@@ -222,6 +231,20 @@ export function useRemoteWorkspace(
           : access.status?.deviceId)
       )
         client.forgetControl(selected.sessionId);
+      // Never feed the rendered live rows back into the durable history.
+      // Their IDs differ from saved activity IDs and would duplicate each call.
+      persistedHistory.current = mergeSessionHistoryPages(
+        persistedHistory.current,
+        history.events,
+      );
+      const persisted = persistedHistory.current;
+      const live =
+        snapshot.running || beforeStream !== streamRevision.current
+          ? optimistic.current.get(selected.sessionId!)
+          : undefined;
+      setEvents((previous) => reconcileRemoteHistory(previous, persisted, live));
+      if (!snapshot.running && beforeStream === streamRevision.current)
+        optimistic.current.delete(selected.sessionId);
       if (history.revision)
         historyRevisions.current.set(selected.sessionId, history.revision);
       setData((previous) => ({
@@ -243,22 +266,23 @@ export function useRemoteWorkspace(
                   : history.hasMoreBefore,
               },
       }));
-      const pending = selected.pendingSubmissions[selected.sessionId];
+      const pending = !observeOnly && selected.pendingSubmissions[selected.sessionId];
       if (pending) {
-        const receipt = await client.request<{ status: string }>({
+        const recorded = persistedHistory.current.some(
+          (event) => event.turnId === pending.turnId && event.kind === "user-message",
+        );
+        const receipt = recorded ? { status: "done" } : await client.request<{ status: string }>({
           op: "requestStatus",
           requestId: pending.requestId,
-        });
+        }).catch(() => undefined);
+        // A failed receipt lookup is inconclusive. Keep the draft and retry on refresh.
+        if (!receipt) return;
         if (
           !mounted.current ||
           current !== generation.current ||
           viewRef.current.sessionId !== selected.sessionId
         )
           return;
-        const recorded = history.events.some(
-          (event) =>
-            event.turnId === pending.turnId && event.kind === "user-message",
-        );
         const outcome = pendingSubmitOutcome(pending, {
           recorded,
           status: receipt.status,
@@ -292,24 +316,21 @@ export function useRemoteWorkspace(
             };
           });
       }
-      // Never feed the rendered live rows back into the durable history.
-      // Their IDs differ from saved activity IDs and would duplicate each call.
-      persistedHistory.current = mergeSessionHistoryPages(
-        persistedHistory.current,
-        history.events,
-      );
-      const persisted = persistedHistory.current;
-      const live =
-        snapshot.running || beforeStream !== streamRevision.current
-          ? optimistic.current.get(selected.sessionId!)
-          : undefined;
-      setEvents((previous) => reconcileRemoteHistory(previous, persisted, live));
-      if (!snapshot.running && beforeStream === streamRevision.current)
-        optimistic.current.delete(selected.sessionId);
     } catch (reason) {
-      fail(reason);
-      setOnline(false);
-      setLoading(false);
+      if (mounted.current && current === generation.current) {
+        fail(reason);
+        if (/not trusted|revoked|not paired|must be shared|session not found/i.test(String(reason))) {
+          metadataCache.current = undefined;
+          persistedHistory.current = [];
+          historyRevisions.current.clear();
+          optimistic.current.clear();
+          terminalCache.current.clear();
+          setEvents([]);
+          setData(previous => ({...previous, sessions: [], snapshot: undefined, history: undefined, files: [], git: undefined, terminals: []}));
+        }
+        setOnline(false);
+        setLoading(false);
+      }
     } finally {
       refreshInFlight.current = false;
       if (refreshRequested.current && mounted.current) {
@@ -322,6 +343,7 @@ export function useRemoteWorkspace(
     hostId,
     access.status?.deviceId,
     access.status?.sshClientId,
+    access.getCatalog,
     fail,
   ]);
   useEffect(() => {
@@ -342,8 +364,15 @@ export function useRemoteWorkspace(
       terminals: [],
     }));
     void load();
-    const timer = setInterval(() => void load(), 10_000);
-    return () => clearInterval(timer);
+    const resume = () => { if (document.visibilityState === "visible") void load(); };
+    const timer = setInterval(resume, 10_000);
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", resume);
+    };
   }, [view.projectId, sessionId, load]);
   useEffect(() => {
     if (!sessionId || !online) return;
@@ -351,6 +380,7 @@ export function useRemoteWorkspace(
     let unlisten: (() => void) | undefined;
     let refreshTimer: number | undefined;
     let reconnectTimer: number | undefined;
+    let terminalTimer: number | undefined;
     const dispatcher = createProviderStreamDispatcher(
       streamOrder.current,
       (event) => {
@@ -378,6 +408,15 @@ export function useRemoteWorkspace(
           reconnectTimer = window.setTimeout(() => {
             if (!disposed) setStreamEpoch((value) => value + 1);
           }, 1000);
+        }
+        if (event.topic === "terminalChanged") {
+          if (viewRef.current.panel === "terminal" && terminalTimer === undefined) {
+            terminalTimer = window.setTimeout(() => {
+              terminalTimer = undefined;
+              if (document.visibilityState === "visible" && viewRef.current.panel === "terminal") void loadToolsRef.current();
+            }, 120);
+          }
+          return;
         }
         if (event.topic === "terminal" && event.payload) {
           const snapshot = event.payload.snapshot as TerminalSnapshot;
@@ -433,6 +472,7 @@ export function useRemoteWorkspace(
       disposed = true;
       unlisten?.();
       dispatcher.dispose();
+      clearTimeout(terminalTimer);
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
     };
@@ -461,6 +501,7 @@ export function useRemoteWorkspace(
           "sessionId" in operation &&
           ([
             "renameSession",
+            "deleteSession",
             "setModel",
             "attachWorkspaceFile",
             "submit",
@@ -473,7 +514,7 @@ export function useRemoteWorkspace(
             (operation.op === "git" &&
               !["status", "diff", "branches"].includes(operation.action)) ||
             (operation.op === "terminal" &&
-              !["list", "read"].includes(operation.action)))
+              !["list", "read", "resize"].includes(operation.action)))
         )
           await client.request({ op: "claim", sessionId: operation.sessionId });
         if (!mounted.current || issued !== generation.current) return;
@@ -497,9 +538,34 @@ export function useRemoteWorkspace(
       } finally {
         if (mounted.current) {
           setBusy(false);
-          if (!(operation.op === "terminal" && ["input", "resize", "read", "list"].includes(operation.action))) {
-            metadataCache.current = undefined;
-            void load();
+          switch (operation.op) {
+            case "renameSession":
+            case "setModel":
+            case "createSession":
+              metadataCache.current = undefined;
+              void access.refreshCatalog(hostId);
+              void load();
+              break;
+            case "submit":
+            case "stop":
+            case "approval":
+            case "question":
+            case "claim":
+            case "release":
+            case "requestControl":
+            case "transferControl":
+              void load();
+              break;
+            case "git":
+              if (!["status", "diff", "branches"].includes(operation.action)) void loadToolsRef.current();
+              break;
+            case "terminal":
+              if (["create", "createShared", "close"].includes(operation.action)) void loadToolsRef.current();
+              break;
+            case "writeFile":
+            case "path":
+              void loadToolsRef.current();
+              break;
           }
         }
       }
@@ -510,7 +576,7 @@ export function useRemoteWorkspace(
     (id?: string) => {
       generation.current++;
       const old = viewRef.current.sessionId;
-      if (old && old !== id)
+      if (old && old !== id && client.hasControl(old))
         void client.request({ op: "release", sessionId: old }).catch(() => {});
       setView((previous) => ({ ...previous, sessionId: id, panel: "chat" }));
       setError(undefined);
@@ -519,7 +585,7 @@ export function useRemoteWorkspace(
   );
   useEffect(() => {
     if (!selection) return;
-    selectSession(selection.sessionId);
+    if (selection.sessionId !== viewRef.current.sessionId) selectSession(selection.sessionId);
     if (selection.projectId)
       setView((previous) => ({ ...previous, projectId: selection.projectId }));
   }, [selection?.projectId, selection?.sessionId, selectSession]);
@@ -733,6 +799,7 @@ export function useRemoteWorkspace(
   loadToolsRef.current = loadTools;
   async function loadTools() {
     if (!sessionId || !online || toolsInFlight.current) return;
+    if (observeOnly) return;
     toolsInFlight.current = true;
     const panelKey = `${sessionId}:${view.panel}`;
     try {
@@ -746,13 +813,28 @@ export function useRemoteWorkspace(
       }
       // The normal Environment card needs the host's branch and diff totals.
       if (view.panel === "git" || view.panel === "chat") {
-        const git = await client.request<GitSnapshot>({
-          op: "git",
-          action: "status",
-          sessionId,
-        });
+        const [git, branches] = await Promise.all([
+          client.request<GitSnapshot>({
+            op: "git",
+            action: "status",
+            sessionId,
+          }),
+          view.panel === "git"
+            ? client
+                .request<WorkspaceData["branches"]>({
+                  op: "git",
+                  action: "branches",
+                  sessionId,
+                })
+                .catch(() => undefined)
+            : Promise.resolve(undefined),
+        ]);
         if (viewRef.current.sessionId === sessionId)
-          setData((previous) => ({ ...previous, git }));
+          setData((previous) => ({
+            ...previous,
+            git,
+            ...(view.panel === "git" ? { branches } : {}),
+          }));
       }
       if (view.panel === "terminal") {
         const summaries = await client.request<TerminalSnapshot[]>({
@@ -763,8 +845,11 @@ export function useRemoteWorkspace(
         const terminals = await Promise.all(
           summaries.map(async (summary) => {
             const previous = terminalCache.current.get(summary.paneId);
-            if (previous && previous.outputRevision === summary.outputRevision && previous.outputCursor?.generation === summary.outputCursor?.generation)
-              return { ...previous, ...summary, output: previous.output };
+            if (previous && previous.outputRevision === summary.outputRevision && previous.outputCursor?.generation === summary.outputCursor?.generation) {
+              const snapshot = { ...previous, ...summary, output: previous.output };
+              terminalCache.current.set(summary.paneId, snapshot);
+              return snapshot;
+            }
             const read = await client.request<TerminalSnapshot>({
               op: "terminal",
               action: "read",
@@ -776,12 +861,18 @@ export function useRemoteWorkspace(
               ...read,
               output: read.output ?? previous?.output ?? "",
             };
+            const latest = terminalCache.current.get(summary.paneId);
+            if (latest && latest !== previous && latest.outputCursor &&
+                (latest.outputCursor.generation !== snapshot.outputCursor?.generation ||
+                 latest.outputCursor.end >= snapshot.outputCursor.end)) return latest;
             terminalCache.current.set(summary.paneId, snapshot);
             return snapshot;
           }),
         );
         if (viewRef.current.sessionId === sessionId)
-          setData((previous) => ({ ...previous, terminals }));
+          setData((previous) => ({ ...previous, terminals: terminals.map(
+            (pane) => terminalCache.current.get(pane.paneId) ?? pane,
+          ) }));
       }
     } catch (reason) {
       fail(reason);
@@ -830,7 +921,7 @@ export function useRemoteWorkspace(
   useEffect(() => {
     void loadTools();
     const timer = setInterval(
-      () => void loadTools(),
+      () => { if (document.visibilityState === "visible") void loadTools(); },
       view.panel === "terminal" && !data.info?.capabilities.includes("terminalPush") ? 1000 : 5000,
     );
     return () => clearInterval(timer);

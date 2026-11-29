@@ -50,7 +50,7 @@ requested reasoning effort, a current immutable price snapshot where required,
 and approved finite call, token, and cost ceilings. Use the existing runner:
 
 ```sh
-node scripts/benchmark-efficiency.mjs --spec /absolute/path/to/approved-live-copy.json
+node ../Gyro-internal/scripts/simulations/benchmark-efficiency.mjs --spec /absolute/path/to/approved-live-copy.json
 ```
 
 Default comparison: baseline, recoverable-evidence, and cache-assembly separately;

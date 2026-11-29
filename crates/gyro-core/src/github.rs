@@ -386,14 +386,18 @@ pub fn pull_request_for_branch(repo: &Path, branch: &str) -> Result<Option<Githu
     if branch.is_empty() {
         return Ok(None);
     }
+    if branch.starts_with('-') || branch.chars().any(char::is_control) {
+        return Err(anyhow!("invalid branch or pull request reference"));
+    }
     let value = match gh_json(
         repo,
         &[
             "pr",
             "view",
-            branch,
             "--json",
             "number,title,state,author,headRefName,baseRefName,url,isDraft,createdAt,updatedAt,statusCheckRollup",
+            "--",
+            branch,
         ],
         GH_TIMEOUT,
     ) {
@@ -416,14 +420,19 @@ pub fn create_pull_request(
         return Err(anyhow!("a pull request title is required"));
     }
     let body = request.body.as_deref().unwrap_or("").trim().to_string();
-    let mut args = vec!["pr", "create", "--title", title, "--body", &body];
+    let title_flag = format!("--title={title}");
+    let body_flag = format!("--body={body}");
+    let mut owned_flags = vec![title_flag, body_flag];
     if let Some(base) = request
         .base
         .as_deref()
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        args.extend(["--base", base]);
+        if base.starts_with('-') || base.chars().any(char::is_control) {
+            return Err(anyhow!("invalid base branch name"));
+        }
+        owned_flags.push(format!("--base={base}"));
     }
     let head = request
         .head
@@ -431,8 +440,13 @@ pub fn create_pull_request(
         .map(str::trim)
         .filter(|value| !value.is_empty());
     if let Some(head) = head {
-        args.extend(["--head", head]);
+        if head.starts_with('-') || head.chars().any(char::is_control) {
+            return Err(anyhow!("invalid head branch name"));
+        }
+        owned_flags.push(format!("--head={head}"));
     }
+    let mut args: Vec<&str> = vec!["pr", "create"];
+    args.extend(owned_flags.iter().map(String::as_str));
     if request.draft {
         args.push("--draft");
     }
@@ -695,8 +709,27 @@ fn gh_error(label: &str, output: &GhOutput) -> anyhow::Error {
     anyhow!("{label} failed: {detail}")
 }
 
+fn redact_json_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            *text = redact_secrets(text);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                redact_json_value(entry);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn gh_json(repo: &Path, args: &[&str], timeout: Duration) -> Result<Value> {
-    let output = gh_output(repo, args, timeout)?;
+    let output = gh_output_raw(repo, args, timeout, GH_MAX_STDOUT_CHARS)?;
     parse_gh_json(&format!("gh {}", args.join(" ")), &output)
 }
 
@@ -704,8 +737,10 @@ fn parse_gh_json(label: &str, output: &GhOutput) -> Result<Value> {
     if !output.succeeded {
         return Err(gh_error(label, output));
     }
-    serde_json::from_str(&output.stdout)
-        .map_err(|error| anyhow!("could not read gh JSON output: {error}"))
+    let mut value: Value = serde_json::from_str(&output.stdout)
+        .map_err(|error| anyhow!("could not read gh JSON output: {error}"))?;
+    redact_json_value(&mut value);
+    Ok(value)
 }
 
 fn gh_output(repo: &Path, args: &[&str], timeout: Duration) -> Result<GhOutput> {
@@ -713,6 +748,17 @@ fn gh_output(repo: &Path, args: &[&str], timeout: Duration) -> Result<GhOutput> 
 }
 
 fn gh_output_with_limits(
+    repo: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_stdout_chars: usize,
+) -> Result<GhOutput> {
+    let mut output = gh_output_raw(repo, args, timeout, max_stdout_chars)?;
+    output.stdout = redact_secrets(&output.stdout);
+    Ok(output)
+}
+
+fn gh_output_raw(
     repo: &Path,
     args: &[&str],
     timeout: Duration,
@@ -738,11 +784,15 @@ fn gh_output_with_limits(
 
     let outcome = run_command(request, CancellationToken::default(), |_| {})?;
     match outcome.termination {
-        ExecutionTermination::Exited { .. } => Ok(GhOutput {
-            stdout: redact_secrets(&outcome.stdout),
-            stderr: redact_secrets(&outcome.stderr),
-            succeeded: outcome.succeeded(),
-        }),
+        ExecutionTermination::Exited { .. } => {
+            let succeeded = outcome.succeeded();
+            let stderr = redact_secrets(&outcome.stderr);
+            Ok(GhOutput {
+                stdout: outcome.stdout,
+                stderr,
+                succeeded,
+            })
+        }
         ExecutionTermination::TimedOut => {
             Err(anyhow!("gh timed out after {} seconds", timeout.as_secs()))
         }

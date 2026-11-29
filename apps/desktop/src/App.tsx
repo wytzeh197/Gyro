@@ -1,3 +1,6 @@
+import { useInactiveCachePressure } from "./use-inactive-cache-pressure";
+import { watchWorkspaceTrees } from "./resource-workspace";
+import { adaptiveRender, backgroundReads, macSnapshot, onWorkbenchReturn, observeMacResources, outputPacer, routineRefresh } from "./mac-resources";
 import { browserTraceRuntime } from "./browser-trace";
 import { useProviderCapabilityEvents } from "./use-provider-capability-events";
 import { refreshOpenEditorBuffers } from "./refresh-open-editor-buffers";
@@ -6,6 +9,7 @@ import { ServerRunsDialog } from "./server-runs-dialog";
 import { Terminal as TerminalIcon } from "@gyro-dev/ui/icons";
 import { useTerminalLaunch } from "./use-terminal-launch";
 import { mergeTerminalOutput } from "./terminal-output";
+import { watchTerminalOutput } from "./terminal-output-updates";
 import { clearFocusedTerminal } from "./terminal-shortcuts";
 import {
   createChatSendLifecycle,
@@ -54,7 +58,6 @@ import {
   validateWorkspaceEntryName,
   WorkspaceEditBar,
   workspaceEntryName,
-  replaceWorkspaceSearchMatches,
   type DocumentSymbol,
   workspaceSearchRequestFlags,
   WorkspacePathUndoContext,
@@ -182,8 +185,6 @@ import {
   sourceControlLineStats,
   suggestedBranchName,
   SYSTEM_ACCESS_PROMPTED_STORAGE_KEY,
-  TERMINAL_CHAT_BUSY_POLL_INTERVAL_MS,
-  TERMINAL_POLL_INTERVAL_MS,
   terminalCommandLine,
   terminalPaneFromSnapshot,
   terminalPaneProcessIsMissing,
@@ -248,6 +249,7 @@ import {
 import { applyTextEdits } from "./editor/workspace-edits";
 import { useDocumentSymbols } from "./editor/use-document-symbols";
 import { useAutoSave } from "./editor/use-auto-save";
+import { useEditorSave } from "./editor/use-editor-save";
 import {
   editorCommandWouldStealTyping,
   runEditorCommandLater,
@@ -369,6 +371,8 @@ import {
   useTerminalAttachmentController,
 } from "./terminal-attachment";
 import * as turnTiming from "./turn-timing";
+import { markJourney, noteJourneyGitStatus } from "./journey-report";
+import { useJourneyShell } from "./use-journey-shell";
 import { readBoundedLocalStorage, safeSetLocalStorage } from "./ui-storage";
 import { useUsageActions } from "./usage-actions";
 import { useAppearanceSaveFeedback } from "./use-appearance-save-feedback";
@@ -405,8 +409,10 @@ import {
   type SessionModelSelection,
 } from "./use-session-model-save";
 import { useSubagents } from "./use-subagents";
+import { artifactsClient } from "./artifacts-client";
 import { projectMemoryClient } from "./project-memory-client";
 import { codeReviewClient } from "./code-review-client";
+import { parseAdvisorCommand, runAdvisorConsult } from "./advisor-client";
 import { workflowClient } from "./workflow-client";
 import { useTaskHandoff } from "./use-task-handoff";
 import { useWorkbenchAppearance } from "./use-workbench-appearance";
@@ -426,6 +432,9 @@ import {
   absoluteWorkspaceFilePath,
   activeChatCompanionPanel,
   AppChrome,
+  ArtifactsPage,
+  artifactsTabPath,
+  artifactsTabWorkspace,
   AppearanceContext,
   applyProviderCapabilityManifest,
   askAboutFilePrompt,
@@ -641,6 +650,7 @@ const SourceControlDiffEditor = lazy(
 );
 
 export function App() {
+  useEffect(observeMacResources, []);
   const remoteSlots = useRemoteWorkspaceSlots();
   const remoteWorkspaceVisible = useRef(false);
   remoteWorkspaceVisible.current = Boolean(remoteSlots.content);
@@ -702,8 +712,14 @@ export function App() {
   // Session persistence and title updates must not interrupt live tool events.
   const sessionsRef = useRef(sessions);
   const sessionsLoadedRef = useRef(false);
+  const sessionListReadRef = useRef<Map<string, Session>>();
   sessionsRef.current = sessions;
   const [activeSessionId, setActiveSessionId] = useState<string>();
+  const reportHostFocus = remoteSlots.focusSession;
+  const showingRemote = Boolean(remoteSlots.content);
+  useEffect(() => {
+    if (!showingRemote) reportHostFocus?.(activeSessionId);
+  }, [activeSessionId, showingRemote, reportHostFocus]);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   // Read inside capability listeners, which must not resubscribe whenever the
@@ -809,8 +825,19 @@ export function App() {
   const [isBranchLoading, setIsBranchLoading] = useState(false);
   /** A push or pull is in flight, so the sync control stays a single press. */
   const [sourceControlSyncing, setSourceControlSyncing] = useState(false);
-  const [files, setFiles] = useState<WorkspaceFile[]>([]);
-  const [selectedFile, setSelectedFile] = useState<string>();
+  const [files, setWorkspaceFiles] = useState<WorkspaceFile[]>([]);
+  const workspaceFilesVersionRef = useRef(0);
+  const setFiles = useCallback((update: React.SetStateAction<WorkspaceFile[]>) => {
+    workspaceFilesVersionRef.current += 1;
+    setWorkspaceFiles(update);
+  }, []);
+  const [selectedEditorPath, setSelectedFile] = useState<string>();
+  const selectedFile = artifactsTabWorkspace(selectedEditorPath) ? undefined : selectedEditorPath;
+  const fileTabs = useMemo(
+    () => workbench.ide.tabs.filter((tab) => !artifactsTabWorkspace(tab.path)),
+    [workbench.ide.tabs],
+  );
+  const paletteFilePaths = useMemo(() => fileTabs.map((tab) => tab.path), [fileTabs]);
   const selectedFileRef = useRef(selectedFile);
   selectedFileRef.current = selectedFile;
   const editorBuffersRef = useRef(workbench.ide.buffers);
@@ -841,6 +868,7 @@ export function App() {
   >("idle");
   const [draftResetToken, setDraftResetToken] = useState(0);
   const [workflowExtractionRequest,setWorkflowExtractionRequest]=useState<WorkflowExtractionRequest>();
+  const [artifactsSelection, setArtifactsSelection] = useState<{ sessionId: string; artifactId: string }>();
   const [workspaceReviewEntry,setWorkspaceReviewEntry]=useState<{sessionId:string;token:number;rootId?:string;scope:{kind:"uncommitted"};paths?:string[]}>();
   const [automationCreateRequestToken, setAutomationCreateRequestToken] =
     useState(0);
@@ -960,6 +988,7 @@ export function App() {
   >({});
   const configSaveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const chatSendLifecycleRef = useRef(createChatSendLifecycle());
+  const firstTextTurnRef = useRef(new Map<string, string>());
   const providerStreamBatchRef = useRef(new Map<string, ProviderStreamBatch>());
   const providerStreamOrderRef = useRef<ProviderStreamOrderState>(new Map());
   const providerStreamFlushTimerRef = useRef<number>();
@@ -972,6 +1001,7 @@ export function App() {
   const terminalPanesRef = useRef(workbench.terminalPanes);
   const terminalOutputRevisionRef = useRef<Record<string, number>>({});
   const terminalReadInFlightRef = useRef(new Set<string>());
+  const terminalReadQueuedRef = useRef(new Set<string>());
   const terminalSourceControlRequestRef = useRef<Record<string, number>>({});
   const branchCatalogRequestsRef = useRef(new Map<string, symbol>());
   const branchLoadingRequestRef = useRef<symbol>();
@@ -1175,7 +1205,6 @@ export function App() {
   const [watchedWorkspaceRoots, setWatchedWorkspaceRoots] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const workspaceRevisionsRef = useRef(new Map<string, number>());
   const refreshEditorFilesRef = useRef<((root: string, paths?: readonly string[]) => void) | undefined>();
   const workspacePreparationRunRef = useRef("");
   const workspacePreparationPathRef = useRef("");
@@ -1249,7 +1278,7 @@ export function App() {
   const [isShellOptimizing, setIsShellOptimizing] = useState(() =>
     isTauriRuntime(),
   );
-  const refreshModelContexts = useLiveModelContext(
+  const { refresh: refreshModelContexts, observe: observeModelContext } = useLiveModelContext(
     config,
     setConfig,
     isShellOptimizing,
@@ -1353,10 +1382,9 @@ export function App() {
     isEnvironmentVisible: workbench.preferences.chatEnvironmentRailOpen,
     legacyPanel: legacyRailPanel,
   });
-  const commandProfiles = terminalLaunchProfiles(
-    config.commandProfiles,
-    providersForConfig(config),
-    workbench.providerStatuses,
+  const commandProfiles = useMemo(
+    () => terminalLaunchProfiles(config.commandProfiles, providersForConfig(config), workbench.providerStatuses),
+    [config, workbench.providerStatuses],
   );
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === activeSessionId),
@@ -1445,6 +1473,18 @@ export function App() {
     workspaceRootForPath(workspaceRoots, selectedFile) ??
     activeWorkspaceRoot;
   const composerBranchRoot = activeSession?.workspacePath ?? workspacePath;
+  const refreshTreePriorityRef = useRef<() => void>();
+  const priorityRoot = workspaceRootForPath(workspaceRoots, selectedFile) ??
+    workspaceRootForPath(workspaceRoots, composerBranchRoot);
+  useEffect(() => {
+    if (macSnapshot()?.stages.includes("workspace")) refreshTreePriorityRef.current?.();
+  }, [priorityRoot]);
+  const readPriorityRef = useRef<string[]>([]);
+  readPriorityRef.current = [
+    workspaceRootForPath(workspaceRoots, selectedFile),
+    workspaceRootForPath(workspaceRoots, composerBranchRoot),
+  ].filter((root): root is string => Boolean(root));
+  useInactiveCachePressure(workspaceRoots, setBranchCatalogs, normalizeProjectPath);
   const branchCatalog = branchCatalogs.get(normalizeProjectPath(composerBranchRoot));
   const workspaceBranchCatalog = branchCatalogs.get(normalizeProjectPath(workspaceActionRoot));
   const scopedIde = useScopedIdeState(workbench.ide, workspaceActionRoot);
@@ -1460,23 +1500,32 @@ export function App() {
     workbench.preferences.workspaceTrust,
     workspaceActionRoot,
   );
-  const effectiveWorkspaceSettings = useMemo(
-    () =>
-      resolvedWorkspaceSettings(
+  const settingsForFolder = useMemo(() => {
+    const cache = new Map<string | undefined, ReturnType<typeof resolvedWorkspaceSettings>>();
+    return (root?: string) => {
+      const cached = cache.get(root);
+      if (cached) return cached;
+      const settings = resolvedWorkspaceSettings(
         workbench.preferences.workspaceUserSettings,
         workbench.preferences.workspaceSettingsByWorkspace,
         workbench.preferences.workspaceSettingsByFolder,
         activeWorkspaceRoot,
-        workspaceActionRoot,
-      ),
-    [
-      activeWorkspaceRoot,
-      workspaceActionRoot,
-      workbench.preferences.workspaceSettingsByFolder,
-      workbench.preferences.workspaceSettingsByWorkspace,
-      workbench.preferences.workspaceUserSettings,
-    ],
-  );
+        root,
+      );
+      cache.set(root, settings);
+      return settings;
+    };
+  }, [
+    activeWorkspaceRoot,
+    workbench.preferences.workspaceSettingsByFolder,
+    workbench.preferences.workspaceSettingsByWorkspace,
+    workbench.preferences.workspaceUserSettings,
+  ]);
+  const settingsForEditor = useCallback((path: string) => {
+    const root = workspaceRootForPath(workspaceRoots, path);
+    return root ? settingsForFolder(root) : undefined;
+  }, [settingsForFolder, workspaceRoots]);
+  const effectiveWorkspaceSettings = settingsForFolder(workspaceActionRoot);
   const activeCapabilityPolicy =
     capabilityPoliciesByProject[
       normalizeProjectPath(activeSession?.workspacePath ?? workspacePath)
@@ -1886,6 +1935,8 @@ export function App() {
     codeReviewEntry: workspaceReviewEntry?.sessionId === (paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId)) ? workspaceReviewEntry : undefined,
     codeReviews: isTauriRuntime() && (paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId)) ? codeReviewClient((paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId))!) : undefined,
     projectMemory: isTauriRuntime() && (paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId)) ? projectMemoryClient((paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId))!) : undefined,
+    artifactsRuntime: isTauriRuntime() ? artifactsClient : undefined,
+    onOpenArtifactsPage: (artifactId?: string) => { const sid = paneId === SOLO_CHAT_PANE_ID ? activeSessionId : sessionForPane(paneId); if (sid && artifactId) setArtifactsSelection({ sessionId: sid, artifactId }); dispatchWorkbench({ type: "select-destination", destination: "artifacts" }); },
     dailyPaceWarning: workbench.preferences.dailyPaceWarning,
     providerLedgerById,
     sideChat: sideChatFor(paneId),
@@ -2254,6 +2305,14 @@ export function App() {
     () => searchableProjects.slice(0, 6),
     [searchableProjects],
   );
+  const paletteWorkspacePath = activeSession?.workspacePath ?? workspacePath;
+  const paletteProjects = useMemo(() => {
+    const current = normalizeProjectPath(paletteWorkspacePath);
+    return searchableProjects.map((project) => ({
+      ...project,
+      current: normalizeProjectPath(project.path) === current,
+    }));
+  }, [searchableProjects, paletteWorkspacePath]);
 
   useEffect(() => {
     if (activeDestination !== "settings") {
@@ -2261,10 +2320,10 @@ export function App() {
     }
   }, [activeDestination]);
   useEffect(() => {
-    if (!selectedFile && workbench.ide.activePath) {
+    if (!selectedEditorPath && workbench.ide.activePath) {
       setSelectedFile(workbench.ide.activePath);
     }
-  }, [selectedFile, workbench.ide.activePath]);
+  }, [selectedEditorPath, workbench.ide.activePath]);
   const liveTerminalPaneIds = useMemo(
     () =>
       workbench.terminalPanes
@@ -2429,29 +2488,21 @@ export function App() {
       isTauriRuntime() ? loadExplorerDirectory : undefined,
       reportExplorerError,
       workspaceWatchMode,
+      routineRefresh,
     );
   const visibleWorkspaceFiles = useMemo(
     () =>
       explorerFiles.filter((file) => {
         if (file.isWorkspaceRoot || !file.workspacePath) return true;
-        const settings = resolvedWorkspaceSettings(
-          workbench.preferences.workspaceUserSettings,
-          workbench.preferences.workspaceSettingsByWorkspace,
-          workbench.preferences.workspaceSettingsByFolder,
-          activeWorkspaceRoot,
-          file.workspacePath,
-        );
+        const settings = settingsForFolder(file.workspacePath);
         return !workspacePathExcluded(
           file.relativePath ?? relativeFilePath(file.path, file.workspacePath),
           settings.filesExclude,
         );
       }),
     [
-      activeWorkspaceRoot,
       explorerFiles,
-      workbench.preferences.workspaceSettingsByFolder,
-      workbench.preferences.workspaceSettingsByWorkspace,
-      workbench.preferences.workspaceUserSettings,
+      settingsForFolder,
     ],
   );
 
@@ -2929,9 +2980,19 @@ export function App() {
       setSessions([]);
       return;
     }
+    const createdDuringRead = new Map<string, Session>();
+    sessionListReadRef.current = createdDuringRead;
     try {
+      const snapshot = await readChatSessionList(() =>
+        invoke<Session[]>("list_sessions"),
+      );
+      if (sessionListReadRef.current !== createdDuringRead) return;
+      const returned = new Set(snapshot.map((session) => session.id));
+      const newSessions = [...createdDuringRead.values()]
+        .filter((session) => !returned.has(session.id))
+        .reverse();
       const nextSessions = withoutSideChatSessions(
-        await readChatSessionList(() => invoke<Session[]>("list_sessions")),
+        [...newSessions, ...snapshot],
         sideChatSessionIdsRef.current,
       );
       const nextVisibleSessions = visibleSessionsForProjects(
@@ -2955,8 +3016,13 @@ export function App() {
         (current) => current ?? nextVisibleSessions[0]?.workspacePath,
       );
     } catch (error) {
+      if (sessionListReadRef.current !== createdDuringRead) return;
       // Failed reads must not authorize pruning restored panes from an empty list.
       notify("command-failed", "Could not load chats", String(error), "session-list-load");
+    } finally {
+      if (sessionListReadRef.current === createdDuringRead) {
+        sessionListReadRef.current = undefined;
+      }
     }
   }, [notify, removedProjectPaths]);
 
@@ -3207,22 +3273,25 @@ export function App() {
     }
   }, [chatGrid.activeProjectKey, chatGrid.layouts, refreshEvents]);
 
-  const flushProviderStreamBatches = useCallback(() => {
-    if (providerStreamFlushTimerRef.current !== undefined) {
+  const flushProviderStreamBatches = useCallback((onlySessionId?: string) => {
+    // A tool, approval or terminal frame needs that chat's preceding text now.
+    // Unrelated chats keep their coalescing window and its original deadline.
+    const pending = providerStreamBatchRef.current;
+    const bySession = new Map<string, ProviderStreamBatch[]>();
+    for (const [key, batch] of pending) {
+      const sessionId = batch.streamEvent.sessionId;
+      if (onlySessionId !== undefined && sessionId !== onlySessionId) continue;
+      pending.delete(key);
+      const group = bySession.get(sessionId);
+      if (group) group.push(batch);
+      else bySession.set(sessionId, [batch]);
+    }
+    if (!pending.size && providerStreamFlushTimerRef.current !== undefined) {
       window.clearTimeout(providerStreamFlushTimerRef.current);
       providerStreamFlushTimerRef.current = undefined;
     }
-    const batches = Array.from(providerStreamBatchRef.current.values());
-    providerStreamBatchRef.current.clear();
     // Stream text must paint at the same priority as the turn itself. Wrapping
-    // flushes in startTransition let concurrent work starve the rail so the
-    // frontend looked frozen while the provider was still producing tokens.
-    const bySession = new Map<string, ProviderStreamBatch[]>();
-    for (const batch of batches) {
-      const group = bySession.get(batch.streamEvent.sessionId) ?? [];
-      group.push(batch);
-      bySession.set(batch.streamEvent.sessionId, group);
-    }
+    // flushes in startTransition let concurrent work starve the live rail.
     for (const [sessionId, sessionBatches] of bySession) {
       applyProviderChatStreamDeltas(
         optimisticEventsRef,
@@ -3261,7 +3330,7 @@ export function App() {
     }
     providerStreamFlushTimerRef.current = window.setTimeout(
       flushProviderStreamBatches,
-      PROVIDER_STREAM_FLUSH_MS,
+      adaptiveRender() && outputPacer.delayed() ? 160 : PROVIDER_STREAM_FLUSH_MS,
     );
   }, [flushProviderStreamBatches]);
 
@@ -3305,7 +3374,9 @@ export function App() {
         streamEvent.phase === "retry-wait" ||
         streamEvent.phase === "retry-started"
       ) {
-        flushProviderStreamBatches();
+        if (["completed", "cancelled", "failed"].includes(streamEvent.phase))
+          firstTextTurnRef.current.delete(streamEvent.sessionId);
+        flushProviderStreamBatches(streamEvent.sessionId);
         applyProviderChatStreamEvent(
           optimisticEventsRef,
           (value) => setEventsForSession(streamEvent.sessionId, value),
@@ -3333,7 +3404,7 @@ export function App() {
         streamEvent.phase === "turn-tokens" ||
         streamEvent.phase === "activity"
       ) {
-        flushProviderStreamBatches();
+        flushProviderStreamBatches(streamEvent.sessionId);
         applyProviderChatStreamPresentation(
           optimisticEventsRef,
           (value) => setEventsForSession(streamEvent.sessionId, value),
@@ -3360,13 +3431,24 @@ export function App() {
         streamEvent.timelineOrder != null &&
         existing.streamEvent.timelineOrder !== streamEvent.timelineOrder
       ) {
-        flushProviderStreamBatches();
+        flushProviderStreamBatches(streamEvent.sessionId);
         existing = undefined;
       }
       providerStreamBatchRef.current.set(batchKey, {
         streamEvent: existing?.streamEvent ?? streamEvent,
         textDelta: `${existing?.textDelta ?? ""}${textDelta}`,
       });
+      if (visibleChatSessionIdsRef.current.has(streamEvent.sessionId)) {
+        const adaptive = adaptiveRender();
+        if (adaptive) outputPacer.sample();
+        // The first visible reply should not sit behind another chat's timer.
+        if ((adaptive || sendingSessionIdsRef.current.size > 1) &&
+            firstTextTurnRef.current.get(streamEvent.sessionId) !== turnId) {
+          firstTextTurnRef.current.set(streamEvent.sessionId, turnId);
+          flushProviderStreamBatches(streamEvent.sessionId);
+          return;
+        }
+      }
       scheduleProviderStreamFlush();
     },
     [
@@ -3402,6 +3484,9 @@ export function App() {
           return;
         }
         queueProviderChatStreamEvent(event.payload);
+        if (event.payload.phase === "context-usage" || event.payload.status === "done") {
+          observeModelContext(event.payload);
+        }
       },
     ).then((unlisten) => {
       if (!isMounted) {
@@ -3417,10 +3502,11 @@ export function App() {
         providerStreamFlushTimerRef.current = undefined;
       }
       providerStreamBatchRef.current.clear();
+      firstTextTurnRef.current.clear();
       providerStreamOrderRef.current.clear();
       unlistenProviderChat?.();
     };
-  }, [flushProviderStreamBatches, queueProviderChatStreamEvent]);
+  }, [flushProviderStreamBatches, queueProviderChatStreamEvent, observeModelContext]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -3432,6 +3518,7 @@ export function App() {
       if (!isMounted) return;
       const approvalEvent = event.payload;
       const sessionId = approvalEvent.sessionId;
+      flushProviderStreamBatches(sessionId);
       const mergeEvent = (items: SessionEvent[]) =>
         limitSessionEventsForUi(
           mergePersistedAndOptimisticEvents(items, [approvalEvent]),
@@ -3454,9 +3541,9 @@ export function App() {
       isMounted = false;
       unlistenProviderApproval?.();
     };
-  }, [setEventsForSession]);
+  }, [flushProviderStreamBatches, setEventsForSession]);
 
-  useSessionCreatedEvents(setSessions);
+  useSessionCreatedEvents(setSessions, sessionListReadRef);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -3564,7 +3651,7 @@ export function App() {
       ) {
         return;
       }
-      flushProviderStreamBatches();
+      flushProviderStreamBatches(sessionId);
       if (response) applyProviderChatResponse(sessionId, response);
       const additions = [userEvent, event].filter(
         (item): item is SessionEvent => Boolean(item),
@@ -3910,6 +3997,7 @@ export function App() {
           type: "ide-set-source-control",
           sourceControl,
         });
+        void noteJourneyGitStatus(root);
         setWorkspacePreparation((current) => reconcileGitPreparation(
           current, { workspacePath: root, runId, check: "status" }, sourceControl,
         ));
@@ -4384,13 +4472,7 @@ export function App() {
         await runWorkspaceSearchRoots<WorkspaceSearchResult>(
           workspaceRoots,
           async (root) => {
-            const settings = resolvedWorkspaceSettings(
-              workbench.preferences.workspaceUserSettings,
-              workbench.preferences.workspaceSettingsByWorkspace,
-              workbench.preferences.workspaceSettingsByFolder,
-              activeWorkspaceRoot,
-              root,
-            );
+            const settings = settingsForFolder(root);
             const globs = [
               ...(query.globs ?? []),
               ...settings.searchExclude.map(
@@ -4434,13 +4516,10 @@ export function App() {
       }
     },
     [
-      activeWorkspaceRoot,
       effectiveWorkspaceSettings.searchMaxResults,
       notify,
       visibleWorkspaceFiles,
-      workbench.preferences.workspaceSettingsByFolder,
-      workbench.preferences.workspaceSettingsByWorkspace,
-      workbench.preferences.workspaceUserSettings,
+      settingsForFolder,
       workspaceRoots,
     ],
   );
@@ -4588,7 +4667,6 @@ export function App() {
       }
       const { files: nextFiles, directoryEntriesChanged } = event.payload;
       if (nextFiles) {
-        workspaceRevisionsRef.current.set(eventRoot, event.payload.generation);
         setFiles((current) => {
           const next = mergeWorkspaceRootFiles(current, workspaceRoots, eventRoot, nextFiles);
           return workspaceTreeSignature(current) === workspaceTreeSignature(next) ? current : next;
@@ -6112,7 +6190,8 @@ export function App() {
       );
       const outputs = await Promise.all(requests);
       const diff = outputs
-        .map((output) => output.stdout || output.stderr)
+        .filter((output) => output.status === "done" || output.status === "output-limit")
+        .map((output) => output.stdout)
         .filter((output) => output.trim())
         .join("\n");
       if (diff) return diff;
@@ -6124,7 +6203,7 @@ export function App() {
         );
         return untrackedWorkspaceFileDiff(path, content);
       }
-      return "No changes to display.";
+      return "";
     },
     [
       activeSession?.workspacePath,
@@ -6606,16 +6685,24 @@ export function App() {
     if (workbench.activeDestination === "workspace" && document.hasFocus()) {
       void refreshIdeSourceControl(workspaceActionRoot);
     }
-    const timer = workbench.activeDestination === "workspace" ? window.setInterval(() => {
+    const gitRead = {
+      priority: () => 0,
+      read: async () => {
+        if (document.visibilityState === "visible" && document.hasFocus())
+          await refreshIdeSourceControl(workspaceActionRoot);
+      },
+    };
+    const polling = !watchedWorkspaceRoots.has(workspaceActionRoot);
+    const stop = workbench.activeDestination === "workspace" ? routineRefresh(() => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      refreshIdeSourceControl(workspaceActionRoot);
-    }, watchedWorkspaceRoots.has(workspaceActionRoot) ? 20_000 : 5_000) : undefined;
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
+      backgroundReads.queue(gitRead);
+      backgroundReads.drain();
+    }, polling ? 5_000 : 20_000, polling) : undefined;
+    const stopFocus = onWorkbenchReturn(onReturn);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
+      stop?.();
+      backgroundReads.cancel(gitRead);
+      stopFocus();
     };
   }, [
     composerBranchRoot, refreshIdeSourceControl, refreshWorkspaceBranches,
@@ -6628,12 +6715,12 @@ export function App() {
       void refreshGithub(workspaceActionRoot, { background: "all" });
     };
     refresh();
-    const timer = window.setInterval(refresh, GITHUB_IDLE_INTERVAL_MS);
+    const stop = routineRefresh(refresh, GITHUB_IDLE_INTERVAL_MS);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);
@@ -6645,11 +6732,11 @@ export function App() {
       if (document.visibilityState !== "visible" || !document.hasFocus() || navigator.onLine === false) return;
       void refreshGithub(workspaceActionRoot, { background: "runs" });
     };
-    const timer = window.setInterval(refresh, GITHUB_ACTIVE_RUN_INTERVAL_MS);
+    const stop = routineRefresh(refresh, GITHUB_ACTIVE_RUN_INTERVAL_MS, true);
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
@@ -8391,6 +8478,7 @@ export function App() {
   ]);
 
   const { launchTerminalPane, addTerminalPane } = useTerminalLaunch({
+    sessionId: activeSessionId,
     commandProfiles,
     config,
     dispatchWorkbench,
@@ -10618,13 +10706,14 @@ export function App() {
           const ask = action === "set-approval-gated";
           void (async () => {
             const session = sessions.find((entry) => entry.id === permissionSessionId);
-            if (hasChatFullAccess(session) && !(await changeFullAccess(false))) return;
+            const revokeFull = hasChatFullAccess(session);
             await persistConfig({
               ...configRef.current,
               requireCommandApproval: ask,
               requireFileEditApproval: ask,
               fullAccess: false,
             });
+            if (revokeFull) await changeFullAccess(false);
           })();
           break;
         }
@@ -11803,7 +11892,28 @@ export function App() {
               persistConfig(configRef.current, { notifySuccess: false }),
             );
             preparation.start();
-            if (isCouncilTurn && councilResolution) {
+            const advisorQuestion = !isCouncilTurn
+              ? parseAdvisorCommand(message)
+              : null;
+            if (advisorQuestion !== null) {
+              if (!advisorQuestion) {
+                throw new Error(
+                  "Add a question after /advisor (for example: /advisor Compare these two state designs).",
+                );
+              }
+              const advisorResponse = await runAdvisorConsult({
+                sessionId: persistedSession.id,
+                question: advisorQuestion,
+                turnId,
+              });
+              setSessionEventsById((current) => ({
+                ...current,
+                [persistedSession.id]: [
+                  ...(current[persistedSession.id] ?? []),
+                  advisorResponse.assistantEvent,
+                ],
+              }));
+            } else if (isCouncilTurn && councilResolution) {
               const councilResponse = await invoke<CouncilChatInvokeResponse>(
                 "run_council_chat",
                 {
@@ -11820,6 +11930,9 @@ export function App() {
                     synthesizerModelId: councilResolution.synthesizerModelId,
                     synthesizerModelLabel:
                       councilResolution.synthesizerModelLabel,
+                    synthesizerReasoningEffort:
+                      councilResolution.synthesizerReasoningEffort,
+                    synthesizerFastMode: councilResolution.synthesizerFastMode,
                     workspacePath: persistedSession.workspacePath,
                     attachments: persistedTurnAttachments,
                     requireCommandApproval: true,
@@ -11834,6 +11947,25 @@ export function App() {
                   "run_provider_chat",
                   {
                     secondOpinion: overrideContext?.secondOpinion,
+                    secondOpinions: overrideContext?.secondOpinion?.additionalReviewers?.length
+                      ? [
+                          {
+                            providerId: overrideContext.secondOpinion.providerId,
+                            modelId: overrideContext.secondOpinion.modelId,
+                            reasoningEffort:
+                              overrideContext.secondOpinion.reasoningEffort,
+                            fastMode: overrideContext.secondOpinion.fastMode,
+                          },
+                          ...overrideContext.secondOpinion.additionalReviewers.map(
+                            (extra) => ({
+                              providerId: extra.providerId,
+                              modelId: extra.modelId,
+                              reasoningEffort: extra.reasoningEffort,
+                              fastMode: extra.fastMode,
+                            }),
+                          ),
+                        ]
+                      : undefined,
                     request: {
                       sessionId: persistedSession.id,
                       message,
@@ -11848,6 +11980,7 @@ export function App() {
                       modelId: sessionModel.modelId,
                       modelLabel: sessionModel.modelLabel,
                       reasoningEffort: sessionModel.reasoningEffort,
+                      fastMode: sessionModel.fastMode,
                       requireCommandApproval,
                       requireFileEditApproval,
                       fullAccess,
@@ -13313,7 +13446,11 @@ export function App() {
       if (!isSteering) {
         setStoppingSessionIds((current) => updateSendingSessions(current, sessionId, true));
       }
+      let journeyStopped = false;
       void invoke("stop_provider_chat", { sessionId, waitForStop: true })
+        .then(() => {
+          journeyStopped = true;
+        })
         .catch((error) => {
           if (!isSteering) {
             setStoppingSessionIds((current) =>
@@ -13323,6 +13460,7 @@ export function App() {
           notify("command-failed", "Stop could not be confirmed", String(error));
         })
         .finally(() => {
+          if (journeyStopped) markJourney("turn-settled");
           if (isSteering) pendingSteerStopsRef.current.delete(sessionId);
           setQueueRetryTick((current) => current + 1);
         });
@@ -13494,8 +13632,44 @@ export function App() {
     [activeSessionId, refreshEvents],
   );
 
+  const openWorkspaceArtifacts = (root = workspaceActionRoot) => {
+    if (!root) return;
+    const path = artifactsTabPath(root);
+    const owner = workbench.ide.layout.groups.find((group) =>
+      group.tabs.some((tab) => tab.path === path),
+    );
+    if (workbench.ide.activeView === "settings") {
+      dispatchWorkbench({ type: "ide-select-view", view: "explorer" });
+    }
+    if (owner) {
+      if (owner.id !== workbench.ide.layout.activeGroupId) {
+        dispatchWorkbench({ type: "ide-select-group", groupId: owner.id });
+      }
+      dispatchWorkbench({ type: "ide-select-tab", path });
+    } else {
+      dispatchWorkbench({
+        type: "ide-open-tab",
+        tab: { path, title: "Artifacts", dirty: false, pinned: true },
+      });
+    }
+    setSelectedWorkspaceRoot(root);
+    setSelectedFile(path);
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLButtonElement>(
+        ".gyro-editor-pane.is-active-group button.is-active[data-artifacts-workspace]",
+      )?.focus();
+    });
+  };
+
   const openEditorFile = useCallback(
     (path: string) => {
+      const artifactsRoot = artifactsTabWorkspace(path);
+      if (artifactsRoot) {
+        setSelectedWorkspaceRoot(artifactsRoot);
+        setSelectedFile(path);
+        dispatchWorkbench({ type: "ide-select-tab", path });
+        return;
+      }
       const reviewTab = workbench.ide.tabs.find(
         (tab) => tab.path === path && tab.sourceControlDiff,
       );
@@ -13569,7 +13743,7 @@ export function App() {
       dispatchWorkbench({ type: "ide-close-tab", path, groupId });
       // Committed tab/buffer ownership releases the model after editors detach.
       if (
-        selectedFile === path &&
+        selectedEditorPath === path &&
         (!groupId || groupId === workbench.ide.layout.activeGroupId)
       ) {
         const nextPath = groupId
@@ -13587,7 +13761,7 @@ export function App() {
       }
     },
     [
-      selectedFile,
+      selectedEditorPath,
       workbench.ide.buffers,
       workbench.ide.layout.activeGroupId,
       workbench.ide.layout.groups,
@@ -13652,7 +13826,7 @@ export function App() {
             ...current,
             content,
             status:
-              content === current.savedContent
+              current.error ? current.status : content === current.savedContent
                 ? ("ready" as const)
                 : ("dirty" as const),
           },
@@ -13690,13 +13864,7 @@ export function App() {
    */
   const formatBufferBeforeSave = useCallback(
     async (path: string, root: string) => {
-      const settings = resolvedWorkspaceSettings(
-        workbench.preferences.workspaceUserSettings,
-        workbench.preferences.workspaceSettingsByWorkspace,
-        workbench.preferences.workspaceSettingsByFolder,
-        activeWorkspaceRoot,
-        root,
-      );
+      const settings = settingsForFolder(root);
       const request = languageRequestRef.current;
       const before = editorBuffersRef.current[path]?.content;
       if (
@@ -13730,131 +13898,25 @@ export function App() {
       }
     },
     [
-      activeWorkspaceRoot,
       updateEditorBuffer,
       workbench.ide.buffers,
-      workbench.preferences.workspaceSettingsByFolder,
-      workbench.preferences.workspaceSettingsByWorkspace,
-      workbench.preferences.workspaceUserSettings,
+      settingsForFolder,
     ],
   );
 
-  const saveEditorBuffer = useCallback(
-    async (path: string, options?: { quiet?: boolean }) => {
-      const root = workspaceRootForPath(workspaceRoots, path);
-      const initial = editorBuffersRef.current[path];
-      if (initial && root && !initial.truncated)
-        await formatBufferBeforeSave(path, root);
-      const buffer = editorBuffersRef.current[path];
-      if (!buffer || !root) {
-        notify("command-failed", "Save blocked", "Open a workspace first");
-        return false;
-      }
-      if (buffer.truncated) {
-        notify(
-          "command-failed",
-          "Save blocked",
-          "This is a truncated preview. The complete file must be loaded before saving.",
-        );
-        return false;
-      }
-      if (!isTauriRuntime()) {
-        dispatchWorkbench({
-          type: "ide-mark-buffer-saved",
-          path,
-          content: buffer.content,
-          contentHash: buffer.contentHash,
-          sizeBytes: buffer.content.length,
-        });
-        setSelectedFileContent({
-          path,
-          content: buffer.content,
-          contentHash: buffer.contentHash,
-          sizeBytes: buffer.content.length,
-          truncated: false,
-        });
-        void appendEditorEvent("file-write-approved", `Saved ${path}`, {
-          path,
-          preview: true,
-        });
-        return true;
-      }
-      try {
-        const saved = await invoke<WorkspaceFileContent>(
-          "write_workspace_file",
-          {
-            request: {
-              workspacePath: root,
-              path,
-              content: buffer.content,
-              expectedHash: buffer.contentHash,
-            } satisfies WorkspaceFileWriteRequest,
-          },
-        );
-        const live = editorBuffersRef.current[path] ?? buffer;
-        const next = {
-          ...editorBuffersRef.current,
-          [path]: {
-            ...live,
-            savedContent: saved.content,
-            contentHash: saved.contentHash,
-            status:
-              live.content === saved.content
-                ? ("saved" as const)
-                : ("dirty" as const),
-          },
-        };
-        editorBuffersRef.current = next;
-        if (hasEditRecovery()) {
-          try {
-            writeEditRecovery(next);
-          } catch (failure) {
-            notify(
-              "command-failed",
-              "Could not update edit recovery",
-              String(failure),
-            );
-          }
-        }
-        dispatchWorkbench({
-          type: "ide-mark-buffer-saved",
-          path,
-          content: saved.content,
-          contentHash: saved.contentHash,
-          sizeBytes: saved.sizeBytes,
-        });
-        if (selectedFileRef.current === path)
-          setSelectedFileContent({ ...saved, content: live.content });
-        if (!options?.quiet) notify("tests-passed", "File saved", path);
-        void appendEditorEvent("file-write-approved", `Saved ${path}`, {
-          path,
-          contentHash: saved.contentHash,
-        });
-        return true;
-      } catch (error) {
-        const detail = String(error);
-        dispatchWorkbench({
-          type: "ide-mark-buffer-error",
-          path,
-          error: detail,
-        });
-        notify("command-failed", "Save failed", detail);
-        void appendEditorEvent(
-          "file-write-rejected",
-          `Save rejected for ${path}`,
-          {
-            path,
-            error: detail,
-          },
-        );
-        return false;
-      }
-    },
-    [appendEditorEvent, formatBufferBeforeSave, notify, workspaceRoots],
-  );
+  const saveEditorBuffer = useEditorSave({
+    roots: workspaceRoots,
+    buffers: editorBuffersRef,
+    settingsForPath: settingsForEditor,
+    formatBeforeSave: formatBufferBeforeSave,
+    dispatch: dispatchWorkbench,
+    notify,
+    appendEvent: appendEditorEvent,
+    selectedPath: selectedFileRef,
+    setFileContent: setSelectedFileContent,
+  });
   useAutoSave({
-    mode: effectiveWorkspaceSettings.filesAutoSave ?? "off",
-    delay: effectiveWorkspaceSettings.filesAutoSaveDelay ?? 1000,
+    settingsForPath: settingsForEditor,
     buffers: workbench.ide.buffers,
     activePath: workbench.ide.activePath,
     save: (path) => saveEditorBuffer(path, { quiet: true }),
@@ -14036,17 +14098,20 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigateEditorHistory, workspaceRename.draft, workspaceRename.saveAll]);
 
+  const replaceWorkspace = useRef({ roots: workspaceRoots, trust: workbench.preferences.workspaceTrust });
+  replaceWorkspace.current = { roots: workspaceRoots, trust: workbench.preferences.workspaceTrust };
   const applyWorkspaceReplace = useCallback(
     async (
       query: WorkspaceSearchQuery,
       replacement: string,
       paths: string[],
     ) => {
+      const searchRequest = workspaceSearchRequestRef.current;
       const searchText = query.query;
       const uniquePaths = [...new Set(paths)];
       if (!searchText || uniquePaths.length === 0) return;
       const dirtyPath = uniquePaths.find((path) =>
-        editorBufferHasUnsavedChanges(workbench.ide.buffers[path]),
+        editorBufferHasUnsavedChanges(editorBuffersRef.current[path]),
       );
       if (dirtyPath) {
         notify(
@@ -14056,12 +14121,13 @@ export function App() {
         );
         return;
       }
+      const { roots, trust } = replaceWorkspace.current;
       const restrictedRoot = uniquePaths
-        .map((path) => workspaceRootForPath(workspaceRoots, path))
+        .map((path) => workspaceRootForPath(roots, path))
         .find(
           (root) =>
             root &&
-            !isWorkspaceTrusted(workbench.preferences.workspaceTrust, root),
+            !isWorkspaceTrusted(trust, root),
         );
       if (restrictedRoot) {
         notify(
@@ -14086,21 +14152,37 @@ export function App() {
         );
         return;
       }
+      const writableRoot = (path: string) => {
+        const current = replaceWorkspace.current;
+        const root = workspaceRootForPath(current.roots, path);
+        if (!root || !isWorkspaceTrusted(current.trust, root))
+          throw new Error(`The file is no longer in a trusted workspace folder: ${path}`);
+        return root;
+      };
+      let replacements = 0;
+      let changedFiles = 0;
       try {
-        let replacements = 0;
         for (const path of uniquePaths) {
-          const root = workspaceRootForPath(workspaceRoots, path);
-          if (!root) continue;
+          const root = writableRoot(path);
           const file = await invoke<WorkspaceFileContent>(
             "read_workspace_file_full",
             { workspacePath: root, path },
           );
-          const replaced = replaceWorkspaceSearchMatches(
-            file.content,
-            query,
-            replacement,
+          if (file.truncated || !file.contentHash)
+            throw new Error(`Could not load the complete file for replacement: ${path}`);
+          const replaced = await invoke<{ content: string; occurrences: number }>(
+            "preview_workspace_search_replace",
+            {
+              request: {
+                content: file.content,
+                query: searchText,
+                replacement,
+                ...workspaceSearchRequestFlags(query),
+              },
+            },
           );
-          if (!replaced || replaced.occurrences === 0) continue;
+          if (replaced.occurrences === 0 || replaced.content === file.content) continue;
+          if (writableRoot(path) !== root) throw new Error(`The workspace folder changed: ${path}`);
           if (editorBufferHasUnsavedChanges(editorBuffersRef.current[path]))
             throw new Error(`Replace stopped: ${workspaceName(path)} now has unsaved changes.`);
           const { content, occurrences } = replaced;
@@ -14116,6 +14198,7 @@ export function App() {
             },
           );
           replacements += occurrences;
+          changedFiles++;
           dispatchWorkbench({
             type: "ide-replace-buffer-saved",
             path,
@@ -14130,20 +14213,19 @@ export function App() {
         notify(
           "tests-passed",
           "Workspace replace complete",
-          `${replacements} replacements across ${uniquePaths.length} files`,
+          `${replacements} replacements across ${changedFiles} ${changedFiles === 1 ? "file" : "files"}`,
         );
-        await runWorkspaceSearch(query);
       } catch (error) {
-        notify("command-failed", "Workspace replace failed", String(error));
+        const detail = changedFiles
+          ? `Saved changes to ${changedFiles} ${changedFiles === 1 ? "file" : "files"} before stopping. ${error}`
+          : String(error);
+        notify("command-failed", "Workspace replace stopped", detail);
       }
+      if (searchRequest === workspaceSearchRequestRef.current) await runWorkspaceSearch(query);
     },
     [
       notify,
       runWorkspaceSearch,
-      selectedFile,
-      workbench.ide.buffers,
-      workbench.preferences.workspaceTrust,
-      workspaceRoots,
     ],
   );
 
@@ -14176,7 +14258,9 @@ export function App() {
       if (!checkProviderReadiness("chat")) {
         return;
       }
-      const path = workbench.ide.activePath ?? selectedFile;
+      const path = artifactsTabWorkspace(workbench.ide.activePath)
+        ? undefined
+        : workbench.ide.activePath ?? selectedFile;
       const selection =
         workbench.ide.selection?.path === path
           ? workbench.ide.selection
@@ -14194,7 +14278,7 @@ export function App() {
         instruction,
         path,
         selection,
-        visibleTabs: workbench.ide.tabs.map((tab) => tab.path),
+        visibleTabs: fileTabs.map((tab) => tab.path),
         providerId: provider?.id,
         model: provider?.selectedModelId,
         createdAt: new Date().toISOString(),
@@ -14237,7 +14321,7 @@ export function App() {
       sendDraft,
       workbench.ide.activePath,
       workbench.ide.selection,
-      workbench.ide.tabs,
+      fileTabs,
     ],
   );
 
@@ -14432,10 +14516,13 @@ export function App() {
     [activeSessionGoal, activeSessionId, appendGoalEvent, stopChatSession],
   );
 
-  const syncTerminalSnapshot = useCallback((snapshot: TerminalPaneSnapshot) => {
+  const syncTerminalSnapshot = useCallback((
+    snapshot: TerminalPaneSnapshot,
+    outputBase?: Pick<TerminalPane, "output" | "outputCursor">,
+  ) => {
     const status = terminalStatusFromSnapshot(snapshot.status);
     const selectedPaneId = selectedTerminalPaneIdRef.current;
-    const currentPane = terminalPanesRef.current.find(
+    const currentPane = outputBase ?? terminalPanesRef.current.find(
       (pane) => pane.id === snapshot.paneId,
     );
     const { output, outputCursor } = mergeTerminalOutput(currentPane?.output ?? "", currentPane?.outputCursor, snapshot.output, snapshot.outputCursor);
@@ -14465,31 +14552,42 @@ export function App() {
     ) {
       setTerminalOutput((current) => (current === output ? current : output));
     }
+    return { output, outputCursor };
   }, []);
 
   const refreshTerminalPane = useCallback(
-    async (paneId: string) => {
+    async (paneId: string, catchUp = false) => {
       if (!isTauriRuntime()) {
         return;
       }
       if (terminalReadInFlightRef.current.has(paneId)) {
+        if (catchUp) terminalReadQueuedRef.current.add(paneId);
         return;
       }
       terminalReadInFlightRef.current.add(paneId);
-      const requestedRevision = terminalOutputRevisionRef.current[paneId];
       try {
-        const snapshot = await invoke<TerminalPaneSnapshot>(
-          "read_terminal_output",
-          {
-            paneId,
-            knownOutputRevision: requestedRevision,
-            knownOutputCursor: terminalPanesRef.current.find((pane) => pane.id === paneId)?.outputCursor,
-          },
-        );
-        // A restart or capability event can supersede an in-flight read.
-        if (terminalOutputRevisionRef.current[paneId] === requestedRevision) {
-          syncTerminalSnapshot(snapshot);
-        }
+        let baseRevision: number | undefined;
+        let outputBase: Pick<TerminalPane, "output" | "outputCursor"> | undefined;
+        do {
+          const requestedRevision = terminalOutputRevisionRef.current[paneId];
+          if (!outputBase || requestedRevision !== baseRevision) {
+            outputBase = terminalPanesRef.current.find((pane) => pane.id === paneId);
+          }
+          const snapshot = await invoke<TerminalPaneSnapshot>(
+            "read_terminal_output",
+            {
+              paneId,
+              knownOutputRevision: requestedRevision,
+              knownOutputCursor: outputBase?.outputCursor,
+            },
+          );
+          // A restart or capability event can supersede an in-flight read.
+          if (terminalOutputRevisionRef.current[paneId] === requestedRevision) {
+            // A trailing read can run before React commits the previous one.
+            outputBase = syncTerminalSnapshot(snapshot, outputBase);
+            baseRevision = snapshot.outputRevision;
+          }
+        } while (terminalReadQueuedRef.current.delete(paneId) && document.visibilityState === "visible");
       } catch (error) {
         if (terminalPaneProcessIsMissing(error)) {
           dispatchWorkbench({
@@ -14502,6 +14600,7 @@ export function App() {
           notify("command-failed", "Terminal read failed", paneId);
         }
       } finally {
+        terminalReadQueuedRef.current.delete(paneId);
         terminalReadInFlightRef.current.delete(paneId);
       }
     },
@@ -16377,46 +16476,16 @@ export function App() {
     ],
   );
 
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      setIsShellOptimizing(false);
-      void refreshConfig();
-      void refreshSessions();
-      void refreshAutomations();
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      try {
-        await invoke<{ ready: boolean }>("warm_desktop_shell");
-        if (cancelled) return;
-        await Promise.all([
-          refreshConfig(),
-          refreshSessions(),
-          refreshAutomations(),
-        ]);
-      } catch (error) {
-        console.error("Gyro shell warm-up failed", error);
-        if (!cancelled && /credential|keychain/i.test(String(error))) {
-          notify("command-failed", "Credential migration did not finish", "Existing credentials were kept. Allow Keychain access and restart Gyro to retry securing them.");
-        }
-        if (!cancelled) {
-          await Promise.all([
-            refreshConfig().catch(() => undefined),
-            refreshSessions().catch(() => undefined),
-            refreshAutomations().catch(() => undefined),
-          ]);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsShellOptimizing(false);
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshAutomations, refreshConfig, refreshSessions, notify]);
+  useJourneyShell({
+    warmCommand: "warm_desktop_shell",
+    isShellOptimizing,
+    setIsShellOptimizing,
+    refreshConfig,
+    refreshSessions,
+    refreshAutomations,
+    notify,
+    openWorkspaceFolder,
+  });
 
   useModelCatalog(isShellOptimizing, setConfig, withCouncilConfig, notify);
 
@@ -16450,6 +16519,24 @@ export function App() {
     isShellOptimizing,
     recordProviderHealthOutput,
   ]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const created = listen<TerminalPaneSnapshot>("gyro://shared-terminal-created", ({payload}) => {
+      if (disposed) return;
+      dispatchWorkbench({type: "upsert-restored-terminal-pane",
+        pane: terminalPaneFromSnapshot(payload, initialTerminalRestoreModeRef.current)});
+      syncTerminalSnapshot(payload);
+    });
+    const closed = listen<string>("gyro://shared-terminal-closed", ({payload}) => {
+      if (!disposed) dispatchWorkbench({type: "remove-terminal-pane", paneId: payload});
+    });
+    return () => {
+      disposed = true;
+      for (const subscription of [created, closed]) void subscription.then(stop => stop()).catch(() => {});
+    };
+  }, [syncTerminalSnapshot]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -16599,7 +16686,7 @@ export function App() {
         workbench.ide.activePath
       ) {
         event.preventDefault();
-        if (!event.shiftKey) void saveEditorBuffer(workbench.ide.activePath);
+        if (!event.shiftKey && !artifactsTabWorkspace(workbench.ide.activePath)) void saveEditorBuffer(workbench.ide.activePath);
       } else if (event.key.toLowerCase() === "p" && event.shiftKey) {
         event.preventDefault();
         openGlobalSearch("commands");
@@ -16899,6 +16986,7 @@ export function App() {
       .map((tab) => tab.path)
       .filter(
         (path) =>
+          !artifactsTabWorkspace(path) &&
           !path.startsWith("gyro-diff:") &&
           !workspaceRootForPath(workspaceRoots, path) &&
           !/^(?:[a-z]:)?[/\\]/i.test(path),
@@ -16918,35 +17006,19 @@ export function App() {
   useEffect(() => {
     if (!isTauriRuntime() || workbench.activeDestination !== "workspace" ||
         workspaceRoots.length === 0) return;
-    let cancelled = false;
-    let polling = false;
-    const refreshTrees = async () => {
-      if (polling || document.visibilityState !== "visible" || !document.hasFocus()) return;
-      polling = true;
-      try {
-        await Promise.allSettled(workspaceRoots.map(async (root) => {
-          const revision = workspaceRevisionsRef.current.get(root);
-          const tree = await invoke<WorkspaceFile[]>("watch_workspace", { workspacePath: root });
-          if (cancelled || revision !== workspaceRevisionsRef.current.get(root)) return;
-          setFiles((current) => {
-            const next = mergeWorkspaceRootFiles(current, workspaceRoots, root, tree);
-            return workspaceTreeSignature(current) === workspaceTreeSignature(next) ? current : next;
-          });
-        }));
-      } finally {
-        polling = false;
-      }
-    };
-    void refreshTrees();
-    const timer = window.setInterval(refreshTrees, workspaceWatchMode === "event" ? 20_000 : 3_000);
-    window.addEventListener("focus", refreshTrees);
-    document.addEventListener("visibilitychange", refreshTrees);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refreshTrees);
-      document.removeEventListener("visibilitychange", refreshTrees);
-    };
+    return watchWorkspaceTrees({
+      roots: workspaceRoots,
+      priorities: readPriorityRef,
+      version: workspaceFilesVersionRef,
+      mode: workspaceWatchMode,
+      refreshSelected: refreshTreePriorityRef,
+      read: (workspacePath, knownGeneration) =>
+        invoke("watch_workspace_update", { workspacePath, knownGeneration }),
+      apply: (root, files) => setWorkspaceFiles(current => {
+        const next = mergeWorkspaceRootFiles(current, workspaceRoots, root, files);
+        return workspaceTreeSignature(current) === workspaceTreeSignature(next) ? current : next;
+      }),
+    });
   }, [workbench.activeDestination, workspaceRoots, workspaceWatchMode]);
 
   const hasOpenWorkspaceBuffers = Object.keys(workbench.ide.buffers).some(
@@ -17001,15 +17073,13 @@ export function App() {
     refreshEditorFilesRef.current = enqueue;
     const reconcile = () => enqueue();
     reconcile();
-    const timer = window.setInterval(reconcile, workspaceWatchMode === "event" ? 15_000 : 3_000);
-    window.addEventListener("focus", reconcile);
-    document.addEventListener("visibilitychange", reconcile);
+    const stop = routineRefresh(reconcile, workspaceWatchMode === "event" ? 15_000 : 3_000, workspaceWatchMode !== "event");
+    const stopFocus = onWorkbenchReturn(reconcile);
     return () => {
       cancelled = true;
       refreshEditorFilesRef.current = undefined;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", reconcile);
-      document.removeEventListener("visibilitychange", reconcile);
+      stop();
+      stopFocus();
     };
   }, [hasOpenWorkspaceBuffers, notify, workspaceRoots, workspaceWatchMode]);
 
@@ -17039,8 +17109,8 @@ export function App() {
     if (workspaceWatchMode === "event") {
       return;
     }
-    const interval = window.setInterval(refresh, 2500);
-    return () => window.clearInterval(interval);
+    const stop = routineRefresh(refresh, 2500, true);
+    return () => stop();
   }, [
     activeSession?.workspacePath,
     hasRunningFileEdit,
@@ -17052,51 +17122,9 @@ export function App() {
   ]);
 
   useEffect(() => {
-    if (!isTauriRuntime() || !terminalPanePollKey) {
-      return;
-    }
-    const paneIds = terminalPanePollKey.split("\n");
-    const pollInterval = isActiveSessionSending
-      ? TERMINAL_CHAT_BUSY_POLL_INTERVAL_MS
-      : TERMINAL_POLL_INTERVAL_MS;
-
-    for (const paneId of paneIds) {
-      void refreshTerminalPane(paneId);
-    }
-
-    const lastPoll = new Map<string, number>();
-    const interval = window.setInterval(() => {
-      // Output buffers in Rust while hidden; the visibility listener below
-      // catches up the moment the window returns.
-      if (document.visibilityState !== "visible") return;
-      const visible = new Set(Array.from(document.querySelectorAll<HTMLElement>(".gyro-xterm-host[data-terminal-id]"))
-        .filter((host) => host.getBoundingClientRect().height > 0)
-        .map((host) => host.dataset.terminalId));
-      const now = performance.now();
-      for (const paneId of paneIds) {
-        if (now - (lastPoll.get(paneId) ?? 0) < (visible.has(paneId) ? pollInterval : 1000)) continue;
-        lastPoll.set(paneId, now);
-        void refreshTerminalPane(paneId);
-      }
-    }, pollInterval);
-
-    const refreshWhenVisible = () => {
-      if (document.visibilityState !== "visible") {
-        return;
-      }
-      for (const paneId of paneIds) {
-        void refreshTerminalPane(paneId);
-      }
-    };
-    window.addEventListener("focus", refreshWhenVisible);
-    document.addEventListener("visibilitychange", refreshWhenVisible);
-
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshWhenVisible);
-      document.removeEventListener("visibilitychange", refreshWhenVisible);
-    };
-  }, [isActiveSessionSending, refreshTerminalPane, terminalPanePollKey]);
+    if (!isTauriRuntime() || !terminalPanePollKey) return;
+    return watchTerminalOutput(terminalPanePollKey.split("\n"), refreshTerminalPane, adaptiveRender, outputPacer);
+  }, [refreshTerminalPane, terminalPanePollKey]);
 
   // Live Run and Test commands complete through terminal snapshots instead of
   // the bounded task RPC. Reflect that final state back in the command list.
@@ -17136,19 +17164,13 @@ export function App() {
 
     void refreshTerminalSourceControl(pane.id);
     const handleFocus = () => void refreshTerminalSourceControl(pane.id);
-    window.addEventListener("focus", handleFocus);
-    const interval =
-      pane.status === "running" || pane.status === "waiting"
-        ? window.setInterval(
-            () => void refreshTerminalSourceControl(pane.id),
-            6000,
-          )
-        : undefined;
+    const stopFocus = onWorkbenchReturn(handleFocus);
+    const stopTimer = pane.status === "running" || pane.status === "waiting"
+      ? routineRefresh(handleFocus, 6000)
+      : undefined;
     return () => {
-      window.removeEventListener("focus", handleFocus);
-      if (interval !== undefined) {
-        window.clearInterval(interval);
-      }
+      stopFocus();
+      stopTimer?.();
     };
   }, [
     activeDestination,
@@ -17373,6 +17395,23 @@ export function App() {
       void unlisten.then((dispose) => dispose?.());
     };
   }, [notify, refreshEvents, refreshSessions]);
+
+  const renderArtifacts = (root?: string) => (
+    <ArtifactsPage
+      runtime={isTauriRuntime() ? artifactsClient : undefined}
+      activeWorkspacePath={root ?? workspaceRootForPath(workspaceRoots, selectedFile)}
+      activeSessionId={activeSessionId}
+      sessions={visibleSessions}
+      initialSelection={artifactsSelection}
+      onSelectionConsumed={() => setArtifactsSelection(undefined)}
+      onOpenSession={(id) => {
+        void refreshSessions().then(() => {
+          selectDestination("workspace");
+          selectSession(id);
+        });
+      }}
+    />
+  );
 
   const renderWorkspaceToolPanel = (isPrimary = false) => (
     <WorkspaceToolPanel
@@ -18719,6 +18758,7 @@ export function App() {
             ? { ...current, gitRetrying: false } : current));
       }}
       onExpandedWorkspaceDirectoriesChange={onExpandedDirectoriesChange}
+      onOpenWorkspaceArtifacts={openWorkspaceArtifacts}
       onOpenWorkspaceFile={openEditorLocation}
       onPinEditorTab={pinEditorTab}
       onRefreshWorkspace={refreshWorkspaceTree}
@@ -18862,7 +18902,7 @@ export function App() {
             "gyro-workspace-route",
             `is-${activeWorkspaceLayout}`,
             isBrowserFocusLayout ? "is-browser-focus" : "",
-            isBrowserFocusLayout && !selectedFile
+            isBrowserFocusLayout && !selectedEditorPath
               ? "is-browser-focus-empty-editor"
               : "",
           ]
@@ -19116,11 +19156,13 @@ export function App() {
                 editorSelection={workbench.ide.selection}
                 editorRevealTarget={editorRevealTarget}
                 editorTabs={workbench.ide.tabs}
+                renderArtifacts={renderArtifacts}
                 fileContent={selectedFileContent}
                 fileError={selectedFileError}
                 fileLoadState={selectedFileLoadState}
                 files={visibleWorkspaceFiles}
                 ide={scopedIde}
+                settingsForEditor={settingsForEditor}
                 effectiveMinimapEnabled={
                   effectiveWorkspaceSettings.editorMinimapEnabled
                 }
@@ -19348,7 +19390,7 @@ export function App() {
                       onOpenLocation={openWorkspaceLocation}
                       onRenameSymbol={workspaceRename.begin}
                       onLspRequest={requestLanguageFeature}
-                      editorSettings={effectiveWorkspaceSettings}
+                      editorSettings={props.path ? settingsForEditor(props.path) : effectiveWorkspaceSettings}
                       theme={resolvedTheme}
                     />
                   );
@@ -19706,6 +19748,7 @@ export function App() {
           </div>
         </div>
       ) : null}
+      {activeDestination === "artifacts" ? renderArtifacts(activeWorkspaceRoot) : null}
       {activeDestination === "automations" ? (
         <WorkflowDestination runtime={isTauriRuntime()?workflowClient:undefined} initialSessionId={activeSessionId} onOpenSession={id=>{void refreshSessions().then(()=>selectSession(id));}} openSchedulesToken={automationCreateRequestToken} extractionRequest={workflowExtractionRequest} onExtractionHandled={()=>setWorkflowExtractionRequest(undefined)} renderSchedules={(renderScheduleIndex) => (
         <AutomationsSurface
@@ -20107,15 +20150,8 @@ export function App() {
           mode={commandPaletteMode}
           pinnedSessionIds={pinnedSessionIds}
           files={visibleWorkspaceFiles}
-          recentFilePaths={workbench.ide.tabs.map((tab) => tab.path)}
-          projects={searchableProjects.map((project) => ({
-            ...project,
-            current:
-              normalizeProjectPath(project.path) ===
-              normalizeProjectPath(
-                activeSession?.workspacePath ?? workspacePath,
-              ),
-          }))}
+          recentFilePaths={paletteFilePaths}
+          projects={paletteProjects}
           query={commandPaletteQuery}
           recents={workbench.preferences.commandPaletteRecents}
           sessions={visibleSessions}
@@ -20162,7 +20198,7 @@ export function App() {
                         workspacePath: file.workspacePath,
                         kind: "file" as const,
                       })),
-                    ...workbench.ide.tabs.map((tab) => ({
+                    ...fileTabs.map((tab) => ({
                       path: tab.path,
                       label: tab.path,
                       workspacePath: workspaceRootForPath(

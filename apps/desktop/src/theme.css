@@ -13,8 +13,8 @@ button {
 
 .gyro-root-error {
   align-items: flex-start;
-  background: #181818;
-  color: #ededed;
+  background: var(--gyro-app, #121213);
+  color: var(--gyro-text, #f7f7f8);
   display: flex;
   flex-direction: column;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -30,15 +30,16 @@ button {
 }
 
 .gyro-root-error p {
-  color: #b5b5b5;
+  color: var(--gyro-muted, #c6c6ca);
   margin: 0;
   max-width: 720px;
 }
 
 .gyro-root-error button {
-  background: #303030;
-  border-color: #454545;
+  background: var(--gyro-control-bg, #1f1f22);
+  border: 1px solid var(--gyro-border, rgba(255, 255, 255, 0.16));
   border-radius: 6px;
+  color: inherit;
   font: inherit;
   line-height: 1.2;
   min-height: 32px;
@@ -50,24 +51,21 @@ button {
 }
 
 .gyro-root-error span {
-  color: #b5b5b5;
+  color: var(--gyro-muted, #c6c6ca);
   max-width: 720px;
 }
 
 :root[data-theme="light"] .gyro-root-error {
-  background: #f7f7f7;
-  color: #252525;
+  background: var(--gyro-app, #f9f8f7);
+  color: var(--gyro-text, #0e0e11);
 }
 
-:root[data-theme="light"] .gyro-root-error span {
-  color: #626262;
-}
-
+:root[data-theme="light"] .gyro-root-error span,
 :root[data-theme="light"] .gyro-root-error p {
-  color: #626262;
+  color: var(--gyro-muted, #3d3d44);
 }
 
 :root[data-theme="light"] .gyro-root-error button {
-  background: #ffffff;
-  border-color: #dedede;
+  background: var(--gyro-surface, #ffffff);
+  border-color: var(--gyro-border, rgb(19 19 22 / 11%));
 }

@@ -63,26 +63,29 @@ pub(crate) struct CapabilityIdeEvidenceManager {
     pub(crate) task_outputs: terminal_capability::RetainedTaskOutputs,
 }
 
-/// Runs `reader` over the live IDE evidence for this turn's workspace.
-///
-/// A snapshot can carry unsaved text for every open buffer that fits, so
-/// capability paths that only need to look something up borrow it under the
-/// cache lock instead of cloning the whole workspace's editor text first.
+/// Runs `reader` over a shared snapshot of live IDE evidence.
 pub(crate) fn with_ide_evidence<T>(
     app: &tauri::AppHandle,
     bound: &BoundProviderCapabilityContext,
     reader: impl FnOnce(&WorkspaceContextSnapshot) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    let snapshot = ide_evidence_snapshot(app, bound)?;
+    reader(&snapshot)
+}
+
+/// Hold one evidence revision while letting the IDE publish later revisions.
+pub(crate) fn ide_evidence_snapshot(
+    app: &tauri::AppHandle,
+    bound: &BoundProviderCapabilityContext,
+) -> anyhow::Result<Arc<WorkspaceContextSnapshot>> {
     let manager = app.state::<CapabilityIdeEvidenceManager>();
     let evidence = manager
         .evidence
         .lock()
         .map_err(|_| anyhow::anyhow!("IDE evidence state is unavailable"))?;
-    match evidence.get(&bound.workspace_key) {
-        // The shell has pushed newer evidence than the turn started with.
-        Some(snapshot) => reader(snapshot),
-        None => reader(&bound.workspace_context),
-    }
+    Ok(evidence
+        .snapshot(&bound.workspace_key)
+        .unwrap_or_else(|| bound.workspace_context.clone()))
 }
 
 pub(crate) static ATTACHMENT_SESSION_LOCKS: OnceLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
@@ -124,7 +127,12 @@ impl TaskRunHandle {
 impl Drop for TaskRunHandle {
     fn drop(&mut self) {
         if let Ok(mut runs) = active_task_runs().lock() {
-            runs.remove(&self.key);
+            if runs
+                .get(&self.key)
+                .is_some_and(|current| current.same_token(&self.cancellation))
+            {
+                runs.remove(&self.key);
+            }
         }
     }
 }

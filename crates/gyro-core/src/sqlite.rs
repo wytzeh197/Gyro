@@ -55,6 +55,8 @@ pub fn configure_connection(conn: &Connection) -> Result<()> {
 pub fn open_private_database(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)
         .with_context(|| format!("open sqlite database {}", path.display()))?;
+    conn.busy_timeout(DEFAULT_BUSY_TIMEOUT)
+        .context("set sqlite busy timeout")?;
     ensure_supported_schema(&conn)?;
     configure_connection(&conn)?;
     Ok(conn)
@@ -62,7 +64,10 @@ pub fn open_private_database(path: &Path) -> Result<Connection> {
 
 /// Check before any schema maintenance, including on a reused connection.
 pub(crate) fn ensure_supported_schema(conn: &Connection) -> Result<i32> {
-    let version: i32 = conn.query_row("pragma user_version", [], |row| row.get(0))?;
+    let version: i32 = with_busy_retry(|| {
+        conn.query_row("pragma user_version", [], |row| row.get(0))
+            .context("read sqlite user_version")
+    })?;
     anyhow::ensure!(version <= crate::sessions::SESSION_STORE_SCHEMA_VERSION,
         "This database uses schema version {version}, but this Gyro build supports up to {}. Open it with a newer Gyro version; no schema migration was performed.",
         crate::sessions::SESSION_STORE_SCHEMA_VERSION);

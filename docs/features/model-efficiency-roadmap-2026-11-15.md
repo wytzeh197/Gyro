@@ -26,7 +26,7 @@ by provider path and model. One policy cannot be promised to improve every model
 | Conditional workspace reads inspect current content and omit the body only when the caller supplies a matching prior hash. | `apps/desktop/src-tauri/src/workspace_capability_read.rs` | Promote correct use of existing evidence reuse; a hash is not permission to omit a previously unseen range. |
 | Checkpoints, repository signals and repeated-work detection exist, but their activation is gated. `experimental` and standalone repeated-work detection default to false. | `crates/gyro-core/src/efficiency/mod.rs`, `apps/desktop/src-tauri/src/efficiency.rs` | Existing code does not mean every feature is active. Test and graduate capabilities independently. |
 | Shared prompts distinguish fresh/resumed turns and isolate internal requests. | `apps/desktop/src-tauri/src/providers/prompt.rs` | Preserve these reductions; do not rebuild a universal giant prompt. |
-| A paired runner, complete-cohort report gates and frozen repository tasks already exist. | `scripts/benchmark-efficiency.mjs`, `scripts/efficiency-report.mjs`, `scripts/fixtures/efficiency-repo/README.md` | The next useful deliverable is comparative evidence, not another benchmark framework. |
+| A paired runner, complete-cohort report gates and frozen repository tasks already exist. | `Gyro-internal/scripts/simulations/benchmark-efficiency.mjs`, `scripts/efficiency-report.mjs`, `scripts/fixtures/efficiency-repo/README.md` | The next useful deliverable is comparative evidence, not another benchmark framework. |
 
 Offline validation run during this audit:
 

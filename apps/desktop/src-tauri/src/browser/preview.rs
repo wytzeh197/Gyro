@@ -283,96 +283,110 @@ pub(crate) async fn capture_browser_preview_diagnostics(
         .ok_or_else(|| "browser diagnostic payload was invalid".to_string())
 }
 
+pub(crate) fn mark_capture_owner(
+    paths: &GyroPaths,
+    filename: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    let ownership = paths
+        .browser_captures_dir
+        .join(format!("{}.owner", filename));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut owner = options.open(ownership).map_err(to_string)?;
+    owner.write_all(session_id.as_bytes()).map_err(to_string)?;
+    owner.sync_all().map_err(to_string)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn capture_session_browser_preview(
     app: tauri::AppHandle,
     session_id: String,
 ) -> Result<BrowserPreviewCapture, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let manager = app.state::<session_browser::SessionBrowserManager>();
-        let resource_id = manager
-            .get_snapshot(&session_id)?
-            .ok_or_else(|| "this chat has no open browser".to_string())?
-            .resource_id;
-        let before =
-            session_browser::observe_agent(&app, &session_id, "status", serde_json::json!({}))?;
-        // Readiness may have followed a redirect. Pin the document that is
-        // ready now, rather than rejecting it against a pre-wait snapshot.
-        let owned = manager
-            .get_snapshot(&session_id)?
-            .ok_or_else(|| "this chat has no open browser".to_string())?;
-        if owned.resource_id != resource_id {
-            return Err("browser changed during capture; take a new screenshot".into());
-        }
-        let screenshot = session_browser::capture_session_browser_png(&app, &session_id)?;
-        let after =
-            session_browser::call_agent(&app, &session_id, "status", serde_json::json!({}))?;
-        let current = manager
-            .get_snapshot(&session_id)?
-            .ok_or_else(|| "browser closed during capture".to_string())?;
-        if current.resource_id != owned.resource_id
-            || current.navigation_id != owned.navigation_id
-            || before.get("url") != after.get("url")
-            || before.pointer("/navigation/id") != after.pointer("/navigation/id")
-            || before.get("viewport") != after.get("viewport")
-        {
-            return Err("browser changed during capture; take a new screenshot".into());
-        }
-        let paths = GyroPaths::for_current_user().map_err(to_string)?;
-        let mut capture = persist_browser_preview_capture(
-            &paths,
-            &screenshot.png,
-            screenshot.width,
-            screenshot.height,
-            chrono::Utc::now(),
-        )?;
-        let url = after
-            .get("url")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "browser capture has no URL".to_string())?
-            .to_string();
-        let viewport = after
-            .get("viewport")
-            .cloned()
-            .ok_or_else(|| "browser capture has no viewport".to_string())?;
-        manager.remember_pointer_capture_at_navigation(
-            &session_id,
-            owned.navigation_id,
-            capture.filename.clone(),
-            url.clone(),
-            viewport.clone(),
-        )?;
-        // Ownership is written by the native session capture path, never inferred
-        // from a filename supplied by a remote client or from prompt text.
-        let ownership = paths
-            .browser_captures_dir
-            .join(format!("{}.owner", capture.filename));
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut owner = options.open(ownership).map_err(to_string)?;
-        owner.write_all(session_id.as_bytes()).map_err(to_string)?;
-        owner.sync_all().map_err(to_string)?;
-        capture.source_url = Some(url);
-        capture.title = after
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
-        capture.resource_id = Some(owned.resource_id);
-        capture.viewport = Some(viewport);
-        // An image can remain useful even if animated content changed. Only
-        // offer element hit testing when the captured document stayed stable.
-        capture.annotation_state = (before.get("annotationState") == after.get("annotationState"))
-            .then(|| after.get("annotationState").cloned())
-            .flatten();
-        Ok(capture)
+        capture_session_browser_blocking(&app, &session_id)
     })
     .await
     .map_err(|error| format!("browser capture worker failed: {error}"))?
+}
+
+pub(crate) fn capture_session_browser_blocking(
+    app: &tauri::AppHandle,
+    session_id: &str,
+) -> Result<BrowserPreviewCapture, String> {
+    let manager = app.state::<session_browser::SessionBrowserManager>();
+    let resource_id = manager
+        .get_snapshot(session_id)?
+        .ok_or_else(|| "this chat has no open browser".to_string())?
+        .resource_id;
+    let before = session_browser::observe_agent(app, session_id, "status", serde_json::json!({}))?;
+    // Readiness may have followed a redirect. Pin the document that is
+    // ready now, rather than rejecting it against a pre-wait snapshot.
+    let owned = manager
+        .get_snapshot(session_id)?
+        .ok_or_else(|| "this chat has no open browser".to_string())?;
+    if owned.resource_id != resource_id {
+        return Err("browser changed during capture; take a new screenshot".into());
+    }
+    let screenshot = session_browser::capture_session_browser_png(app, session_id)?;
+    let after = session_browser::call_agent(app, session_id, "status", serde_json::json!({}))?;
+    let current = manager
+        .get_snapshot(session_id)?
+        .ok_or_else(|| "browser closed during capture".to_string())?;
+    if current.resource_id != owned.resource_id
+        || current.navigation_id != owned.navigation_id
+        || before.get("url") != after.get("url")
+        || before.pointer("/navigation/id") != after.pointer("/navigation/id")
+        || before.get("viewport") != after.get("viewport")
+    {
+        return Err("browser changed during capture; take a new screenshot".into());
+    }
+    let paths = GyroPaths::for_current_user().map_err(to_string)?;
+    let mut capture = persist_browser_preview_capture(
+        &paths,
+        &screenshot.png,
+        screenshot.width,
+        screenshot.height,
+        chrono::Utc::now(),
+    )?;
+    let url = after
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "browser capture has no URL".to_string())?
+        .to_string();
+    let viewport = after
+        .get("viewport")
+        .cloned()
+        .ok_or_else(|| "browser capture has no viewport".to_string())?;
+    manager.remember_pointer_capture_at_navigation(
+        session_id,
+        owned.navigation_id,
+        capture.filename.clone(),
+        url.clone(),
+        viewport.clone(),
+    )?;
+    // Ownership is written by the native session capture path, never inferred
+    // from a filename supplied by a remote client or from prompt text.
+    mark_capture_owner(&paths, &capture.filename, session_id)?;
+    capture.source_url = Some(url);
+    capture.title = after
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    capture.resource_id = Some(owned.resource_id);
+    capture.viewport = Some(viewport);
+    // An image can remain useful even if animated content changed. Only
+    // offer element hit testing when the captured document stayed stable.
+    capture.annotation_state = (before.get("annotationState") == after.get("annotationState"))
+        .then(|| after.get("annotationState").cloned())
+        .flatten();
+    Ok(capture)
 }
 
 #[tauri::command]

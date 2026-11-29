@@ -206,16 +206,16 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     match id {
         CapabilityId::CodeModeDiscover => Some((
             json!({
-                "query": { "type": "string", "maxLength": 200 },
-                "offset": { "type": "integer", "minimum": 0 },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 4 },
+                "query": { "type": "string", "maxLength": 200, "description": "Case-insensitive filter over tool names and descriptions. Omit to list the page in order." },
+                "offset": { "type": "integer", "minimum": 0, "description": "Pass nextOffset from the previous page, or 0 to start over." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Tools on this page, at most 4, default 4." },
             }),
             vec![],
         )),
         CapabilityId::CodeModeExecute => Some((
             json!({
-                "label": { "type": "string", "minLength": 1, "maxLength": 100 },
-                "code": { "type": "string", "minLength": 1, "maxLength": MAX_SOURCE },
+                "label": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Short user-facing name for this script, shown while it runs." },
+                "code": { "type": "string", "minLength": 1, "maxLength": MAX_SOURCE, "description": "Script using await tools.gyro_workspace_list, search, read, or read_range, after discovering schemas." },
             }),
             vec!["label", "code"],
         )),

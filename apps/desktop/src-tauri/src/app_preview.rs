@@ -190,6 +190,15 @@ pub fn select<R: Runtime>(
             .find(|t| t.id == id)
             .ok_or("Target is unavailable; refresh targets")?
     };
+    select_target(app, session, workspace, target)
+}
+
+fn select_target<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+    workspace: &str,
+    target: Target,
+) -> Result<Target, String> {
     app.state::<ManagerState>()
         .with(session, workspace, |slot| {
             slot.target = Some(target.clone());
@@ -206,6 +215,52 @@ pub fn select<R: Runtime>(
     }
     Ok(target)
 }
+/// The shared session can see its selected host window and simulator choices.
+pub(crate) fn shared_targets(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+) -> Result<Value, String> {
+    let selected = selected(app, session, workspace)?;
+    let mut targets = vec![web_target()];
+    let mut issues = Vec::<String>::new();
+    #[cfg(target_os = "macos")]
+    match simulator::targets() {
+        Ok(devices) => targets.extend(devices),
+        Err(error) => issues.push(error),
+    }
+    if !targets.iter().any(|t| t.id == selected.id) {
+        targets.push(selected.clone());
+    }
+    Ok(json!({ "selected": selected, "targets": targets, "issues": issues }))
+}
+
+pub(crate) fn select_shared_target(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+    id: &str,
+) -> Result<Target, String> {
+    let current = selected(app, session, workspace)?;
+    if current.id == id {
+        return Ok(current);
+    }
+    if id == "web" {
+        return select_target(app, session, workspace, web_target());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(target) = simulator::targets()?.into_iter().find(|t| t.id == id) {
+        return select_target(app, session, workspace, target);
+    }
+    Err("Select this window on the host first".into())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn shared_schemes(session: &str, workspace: &str) -> Result<Value, String> {
+    serde_json::to_value(simulator::schemes(&project_root(session, workspace)?)?)
+        .map_err(|e| e.to_string())
+}
+
 fn current_target(target: &Target) -> Result<Target, String> {
     if target.kind == "web" {
         return Ok(target.clone());
@@ -283,14 +338,23 @@ pub fn capture<R: Runtime>(
     use sha2::{Digest, Sha256};
     let digest = (target.kind != "web").then(|| Sha256::digest(&png).to_vec());
     let raw_frame = Frame {
-        x: 0., y: 0., width: f64::from(width), height: f64::from(height),
-        image_width: width, image_height: height,
+        x: 0.,
+        y: 0.,
+        width: f64::from(width),
+        height: f64::from(height),
+        image_width: width,
+        image_height: height,
     };
     #[cfg(target_os = "macos")]
     let (png, frame) = if target.kind != "web" {
         (png, raw_frame)
     } else {
-        platform::frame(&png, width, height, target.kind == "web" && target.width < 500.)?
+        platform::frame(
+            &png,
+            width,
+            height,
+            target.kind == "web" && target.width < 500.,
+        )?
     };
     #[cfg(not(target_os = "macos"))]
     let frame = raw_frame;
@@ -416,9 +480,16 @@ pub(super) struct PixelRegion {
 
 impl PixelRegion {
     fn is_inside(self, width: u32, height: u32) -> bool {
-        self.width > 0 && self.height > 0
-            && self.x.checked_add(self.width).is_some_and(|end| end <= width)
-            && self.y.checked_add(self.height).is_some_and(|end| end <= height)
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|end| end <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|end| end <= height)
     }
 }
 
@@ -435,8 +506,10 @@ fn project_root(session: &str, workspace: &str) -> Result<std::path::PathBuf, St
         }
     } else {
         let store = crate::stores::open_store()?;
-        let chat = store.get_session(crate::stores::parse_uuid(session)?)
-            .map_err(crate::stores::to_string)?.ok_or("The preview chat no longer exists")?;
+        let chat = store
+            .get_session(crate::stores::parse_uuid(session)?)
+            .map_err(crate::stores::to_string)?
+            .ok_or("The preview chat no longer exists")?;
         if chat.workspace_path.as_os_str().is_empty()
             || crate::providers::binding::session_execution_workspace(&chat, store.paths())? != root
         {
@@ -447,29 +520,48 @@ fn project_root(session: &str, workspace: &str) -> Result<std::path::PathBuf, St
 }
 
 #[cfg(target_os = "macos")]
-fn run_simulator(
-    app: &AppHandle, session: &str, workspace: &str, options: PreviewOptions,
+pub(crate) fn run_simulator(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+    options: PreviewOptions,
 ) -> Result<Value, String> {
     use sha2::{Digest, Sha256};
     let root = project_root(session, workspace)?;
     let state = app.state::<ManagerState>();
-    let _build = state.build.try_lock().map_err(|_| "A Simulator build is already running")?;
+    let _build = state
+        .build
+        .try_lock()
+        .map_err(|_| "A Simulator build is already running")?;
     let (target, revision) = state.with(session, workspace, |slot| {
-        let target = slot.target.clone().filter(|target| target.kind == "simulator")
+        let target = slot
+            .target
+            .clone()
+            .filter(|target| target.kind == "simulator")
             .ok_or("Select an iPhone or iPad Simulator")?;
         slot.revision += 1;
         slot.capture = None;
         Ok((target, slot.revision))
     })?;
     let cache_key = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
-    let derived = app.path().app_cache_dir().map_err(|e| e.to_string())?
-        .join("simulator-derived-data").join(cache_key);
-    let project = options.project.as_deref().ok_or("Choose an Xcode project")?;
+    let derived = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("simulator-derived-data")
+        .join(cache_key);
+    let project = options
+        .project
+        .as_deref()
+        .ok_or("Choose an Xcode project")?;
     let scheme = options.scheme.as_deref().ok_or("Choose an Xcode scheme")?;
     simulator::run(&root, &derived, &target, project, scheme, |phase| {
-        let _ = app.emit("gyro:app-preview-build", json!({
-            "sessionId":session, "workspace":workspace, "targetId":target.id, "phase":phase,
-        }));
+        let _ = app.emit(
+            "gyro:app-preview-build",
+            json!({
+                "sessionId":session, "workspace":workspace, "targetId":target.id, "phase":phase,
+            }),
+        );
     })?;
     let available = current_target(&target)?;
     state.with(session, workspace, |slot| {
@@ -485,7 +577,11 @@ fn run_simulator(
 /// Transient preview pixels stay in memory. Only explicit captures enter the
 /// persisted capture queue, so auto-refresh cannot prune a comparison baseline.
 #[cfg(target_os = "macos")]
-fn simulator_frame(app: &AppHandle, session: &str, workspace: &str) -> Result<Value, String> {
+pub(crate) fn simulator_frame(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+) -> Result<Value, String> {
     use base64::Engine as _;
     let target = selected(app, session, workspace)?;
     if target.kind != "simulator" {
@@ -498,7 +594,10 @@ fn simulator_frame(app: &AppHandle, session: &str, workspace: &str) -> Result<Va
     if selected(app, session, workspace)?.id != target.id {
         return Err("Preview selection changed during refresh".into());
     }
-    let src = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
+    let src = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png)
+    );
     Ok(json!({
         "target": target,
         "screenshot": {
@@ -512,15 +611,30 @@ fn simulator_frame(app: &AppHandle, session: &str, workspace: &str) -> Result<Va
 }
 
 #[cfg(target_os = "macos")]
-fn crop_capture(app: &AppHandle, session: &str, workspace: &str, id: &str, region: PixelRegion) -> Result<Value, String> {
-    let reference = app.state::<ManagerState>().with(session, workspace, |slot| {
-        // Annotation freezes the selected image. The input expiry is for clicks,
-        // not for the time someone spends writing feedback about frozen pixels.
-        slot.capture.clone().filter(|capture| capture.id == id && capture.revision == slot.revision
-            && capture.target.kind != "web").ok_or_else(|| "Preview changed. Select the region again.".into())
-    })?;
+pub(crate) fn crop_capture(
+    app: &AppHandle,
+    session: &str,
+    workspace: &str,
+    id: &str,
+    region: PixelRegion,
+) -> Result<Value, String> {
+    let reference = app
+        .state::<ManagerState>()
+        .with(session, workspace, |slot| {
+            // Annotation freezes the selected image. The input expiry is for clicks,
+            // not for the time someone spends writing feedback about frozen pixels.
+            slot.capture
+                .clone()
+                .filter(|capture| {
+                    capture.id == id
+                        && capture.revision == slot.revision
+                        && capture.target.kind != "web"
+                })
+                .ok_or_else(|| "Preview changed. Select the region again.".into())
+        })?;
     if !region.is_inside(reference.frame.image_width, reference.frame.image_height)
-        || f64::from(region.x) < reference.frame.x || f64::from(region.y) < reference.frame.y
+        || f64::from(region.x) < reference.frame.x
+        || f64::from(region.y) < reference.frame.y
         || f64::from(region.x + region.width) > reference.frame.x + reference.frame.width
         || f64::from(region.y + region.height) > reference.frame.y + reference.frame.height
     {
@@ -529,11 +643,18 @@ fn crop_capture(app: &AppHandle, session: &str, workspace: &str, id: &str, regio
     let paths = gyro_core::GyroPaths::for_current_user().map_err(|e| e.to_string())?;
     let path = paths.browser_captures_dir.join(id);
     let (png, _) = crate::workspace::files::read_bounded_regular_file(
-        &path, crate::app::limits::MAX_BROWSER_PREVIEW_CAPTURE_BYTES, "app preview capture",
-    ).map_err(|_| "The preview capture is unavailable")?;
+        &path,
+        crate::app::limits::MAX_BROWSER_PREVIEW_CAPTURE_BYTES,
+        "app preview capture",
+    )
+    .map_err(|_| "The preview capture is unavailable")?;
     let cropped = platform::crop(&png, region)?;
     let saved = crate::browser::preview::persist_browser_preview_capture(
-        &paths, &cropped, region.width, region.height, chrono::Utc::now(),
+        &paths,
+        &cropped,
+        region.width,
+        region.height,
+        chrono::Utc::now(),
     )?;
     serde_json::to_value(saved).map_err(|e| e.to_string())
 }
@@ -557,8 +678,13 @@ pub async fn app_preview_request(
         #[cfg(target_os = "macos")]
         "choose-xcode" => {
             let state = app.state::<ManagerState>();
-            let _build = state.build.try_lock().map_err(|_| "Wait for the Simulator build to finish before switching Xcode")?;
-            let path = options.and_then(|options| options.xcode_path).ok_or("Choose Xcode")?;
+            let _build = state
+                .build
+                .try_lock()
+                .map_err(|_| "Wait for the Simulator build to finish before switching Xcode")?;
+            let path = options
+                .and_then(|options| options.xcode_path)
+                .ok_or("Choose Xcode")?;
             xcode::choose(std::path::Path::new(&path))?;
             Ok(Value::Null)
         }
@@ -583,7 +709,12 @@ pub async fn app_preview_request(
             serde_json::to_value(simulator::schemes(&root)?).map_err(|e| e.to_string())
         }
         #[cfg(target_os = "macos")]
-        "run" => run_simulator(&app, &session_id, &workspace_key, options.ok_or("Choose an Xcode scheme")?),
+        "run" => run_simulator(
+            &app,
+            &session_id,
+            &workspace_key,
+            options.ok_or("Choose an Xcode scheme")?,
+        ),
         #[cfg(target_os = "macos")]
         "open-device" => {
             let target = selected(&app, &session_id, &workspace_key)?;
@@ -591,8 +722,15 @@ pub async fn app_preview_request(
             Ok(Value::Null)
         }
         #[cfg(target_os = "macos")]
-        "crop" => crop_capture(&app, &session_id, &workspace_key, capture_id.as_deref().ok_or("Capture required")?,
-            options.and_then(|options| options.region).ok_or("Select a region")?),
+        "crop" => crop_capture(
+            &app,
+            &session_id,
+            &workspace_key,
+            capture_id.as_deref().ok_or("Capture required")?,
+            options
+                .and_then(|options| options.region)
+                .ok_or("Select a region")?,
+        ),
         "click" => click(
             &app,
             &session_id,
@@ -635,11 +773,24 @@ mod tests {
     }
     #[test]
     fn native_pixel_region_is_exact_and_cannot_overflow() {
-        let region = PixelRegion { x: 920, y: 225, width: 240, height: 83 };
+        let region = PixelRegion {
+            x: 920,
+            y: 225,
+            width: 240,
+            height: 83,
+        };
         assert!(region.is_inside(1206, 2622));
         assert!(!PixelRegion { x: 1206, ..region }.is_inside(1206, 2622));
-        assert!(!PixelRegion { width: u32::MAX, ..region }.is_inside(1206, 2622));
-        assert!(!PixelRegion { height: 0, ..region }.is_inside(1206, 2622));
+        assert!(!PixelRegion {
+            width: u32::MAX,
+            ..region
+        }
+        .is_inside(1206, 2622));
+        assert!(!PixelRegion {
+            height: 0,
+            ..region
+        }
+        .is_inside(1206, 2622));
     }
     #[test]
     fn capture_identity_revision_and_expiry_are_required() {

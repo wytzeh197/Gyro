@@ -20,19 +20,19 @@ body,
 :root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
   -webkit-backdrop-filter: blur(32px) saturate(0);
   backdrop-filter: blur(32px) saturate(0);
-  background: color-mix(in srgb, var(--gyro-sidebar, #212120) 55%, transparent);
+  background: color-mix(in srgb, var(--gyro-sidebar, #0c0c0d) 72%, transparent);
   border-radius: 0;
 }
 
 :root[data-native-material="sidebar"] .gyro-early-shell-main {
-  background: var(--gyro-app, #1e1e1d);
+  background: var(--gyro-app, #121213);
   border-radius: 14px 0 0 14px;
 }
 
 :root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-sidebar {
   -webkit-backdrop-filter: blur(32px) saturate(1.08);
   backdrop-filter: blur(32px) saturate(1.08);
-  background: color-mix(in srgb, var(--gyro-sidebar, #ecebe9) 88%, transparent);
+  background: color-mix(in srgb, var(--gyro-sidebar, #f5f4f2) 65%, transparent);
 }
 
 :root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-main {
@@ -43,11 +43,11 @@ body,
   :root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: var(--gyro-sidebar, #272726);
+    background: var(--gyro-sidebar, #0c0c0d);
   }
 
   :root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-sidebar {
-    background: var(--gyro-sidebar, #ecebe9);
+    background: var(--gyro-sidebar, #f5f4f2);
   }
 }
 
@@ -68,7 +68,7 @@ body,
   font:
     14px/1.6 system-ui,
     sans-serif;
-  color: #ededed;
+  color: var(--gyro-text, #f6f6f7);
 }
 .gyro-root-error h1 {
   font-size: 22px;
@@ -88,12 +88,12 @@ body,
   outline-offset: 3px;
 }
 html[data-theme="light"] .gyro-root-error {
-  color: #222;
+  color: var(--gyro-text, #0e0e11);
 }
 
 .gyro-early-shell {
-  background: var(--gyro-app, #1e1e1d);
-  color: var(--gyro-text, #ededed);
+  background: var(--gyro-app, #121213);
+  color: var(--gyro-text, #f7f7f8);
   display: grid;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   grid-template-columns: 240px minmax(0, 1fr);
@@ -104,12 +104,12 @@ html[data-theme="light"] .gyro-root-error {
 
 html[data-theme="light"] .gyro-early-shell {
   background: var(--gyro-app, #f9f8f7);
-  color: var(--gyro-text, #252525);
+  color: var(--gyro-text, #0e0e11);
 }
 
 .gyro-early-shell-sidebar {
-  background: var(--gyro-sidebar, #272726);
-  border-right: 1px solid var(--gyro-border, #2c2c2c);
+  background: var(--gyro-sidebar, #0c0c0d);
+  border-right: 1px solid var(--gyro-border, rgba(255, 255, 255, 0.14));
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -117,16 +117,16 @@ html[data-theme="light"] .gyro-early-shell {
 }
 
 html[data-theme="light"] .gyro-early-shell-sidebar {
-  background: var(--gyro-sidebar, #ecebe9);
-  border-right-color: var(--gyro-border, #dedede);
+  background: var(--gyro-sidebar, #f5f4f2);
+  border-right-color: var(--gyro-border, rgb(19 19 22 / 11%));
 }
 
 html[data-theme="light"] .gyro-early-shell-brand {
-  color: #252525;
+  color: var(--gyro-text, #0e0e11);
 }
 
 .gyro-early-shell-brand {
-  color: #ededed;
+  color: var(--gyro-text, #f6f6f7);
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -140,7 +140,7 @@ html[data-theme="light"] .gyro-early-shell-brand {
 
 .gyro-early-shell-nav span {
   border-radius: 4px;
-  color: #b5b5b5;
+  color: var(--gyro-muted, #c6c6ca);
   font-size: 13px;
   font-weight: 400;
   min-height: 30px;
@@ -148,20 +148,20 @@ html[data-theme="light"] .gyro-early-shell-brand {
 }
 
 .gyro-early-shell-nav span.is-active {
-  background: #323232;
-  color: #ededed;
+  background: var(--gyro-sidebar-soft, #242427);
+  color: var(--gyro-text, #f7f7f8);
 }
 
 html[data-theme="light"] .gyro-early-shell-nav span.is-active {
-  background: #fff;
-  color: #252525;
+  background: var(--gyro-sidebar-soft, #e6e5e3);
+  color: var(--gyro-text, #0e0e11);
 }
 
 html[data-theme="light"] .gyro-early-shell-nav span,
 html[data-theme="light"] .gyro-early-shell-optimizing,
 html[data-theme="light"] .gyro-early-shell-input,
 html[data-theme="light"] .gyro-early-shell-composer-row {
-  color: #626262;
+  color: var(--gyro-muted, #3d3d44);
 }
 
 .gyro-early-shell-footer {
@@ -171,7 +171,7 @@ html[data-theme="light"] .gyro-early-shell-composer-row {
 
 .gyro-early-shell-optimizing {
   align-items: center;
-  color: #a0a0a0;
+  color: var(--gyro-faint, #aaaaaf);
   display: inline-flex;
   font-size: 11px;
   font-weight: 500;
@@ -180,9 +180,9 @@ html[data-theme="light"] .gyro-early-shell-composer-row {
 
 .gyro-early-shell-spinner {
   animation: gyro-early-spin 0.75s linear infinite;
-  border: 1.5px solid color-mix(in srgb, #a0a0a0 35%, transparent);
+  border: 1.5px solid color-mix(in srgb, currentColor 35%, transparent);
   border-radius: 999px;
-  border-top-color: #c8c8c8;
+  border-top-color: currentColor;
   display: inline-block;
   height: 11px;
   width: 11px;
@@ -195,52 +195,60 @@ html[data-theme="light"] .gyro-early-shell-composer-row {
 }
 
 .gyro-early-shell-main {
-  align-items: center;
+  align-items: stretch;
   display: flex;
   justify-content: center;
   min-width: 0;
-  padding: 32px 24px;
+  padding: 48px 24px 16px;
 }
 
 .gyro-early-shell-hero {
   display: grid;
-  gap: 22px;
+  grid-template-rows: minmax(0, 1fr) auto;
   justify-items: center;
   max-width: 720px;
   width: min(100%, 720px);
 }
 
 .gyro-early-shell-hero h1 {
+  align-self: center;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.03em;
+  font-size: var(--gyro-chat-start-heading-size, 30px);
+  font-weight: 500;
+  letter-spacing: -0.02em;
   margin: 0;
   text-align: center;
 }
 
+.gyro-early-shell-hero h1::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 32px;
+  margin: 0 auto 12px;
+  background: currentColor;
+  mask: url("../../../packages/ui/src/assets/gyro-logo.svg") center / contain no-repeat;
+}
+
 .gyro-early-shell-composer {
-  background: #2e2e2d;
-  border: 1px solid #383838;
-  border-radius: 18px;
-  box-shadow: none;
   display: grid;
-  gap: 12px;
-  padding: 14px 14px 12px;
+  gap: 8px;
   width: 100%;
 }
 
-html[data-theme="light"] .gyro-early-shell-composer {
-  background: #fff;
-  border-color: #dedede;
-  box-shadow: none;
+.gyro-early-shell-input {
+  background: var(--gyro-surface-raised, #222226);
+  border: 1px solid var(--gyro-border-heavy, rgb(255 255 255 / 25%));
+  border-radius: 18px;
+  color: #cacad0;
+  font-size: 14px;
+  min-height: 42px;
+  padding: 11px 12px;
 }
 
-.gyro-early-shell-input {
-  color: #b5b5b5;
-  font-size: 14px;
-  min-height: 28px;
-  padding: 4px 4px 0;
+html[data-theme="light"] .gyro-early-shell-input {
+  background: var(--gyro-surface-raised, #fff);
+  border-color: var(--gyro-border-heavy, rgb(19 19 22 / 21%));
 }
 
 .gyro-early-shell-composer-row {
@@ -249,6 +257,7 @@ html[data-theme="light"] .gyro-early-shell-composer {
   display: flex;
   font-size: 12px;
   justify-content: space-between;
+  padding-inline: 4px;
 }
 
 .gyro-early-shell-send {

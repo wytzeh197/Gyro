@@ -106,7 +106,7 @@
 :root[data-theme] .gyro-settings-surface {
   --gyro-settings-card: color-mix(
     in srgb,
-    var(--gyro-surface) 35%,
+    var(--gyro-surface) 80%,
     var(--gyro-pane)
   );
   --gyro-settings-row-height: calc(var(--gyro-row-height) * 72 / 28);
@@ -384,7 +384,7 @@
 .gyro-theme-preview-workspace {
   --preview-canvas: var(--gyro-theme-preview-light-canvas);
   --preview-content: var(--gyro-theme-preview-light-content);
-  --preview-ink: #787878;
+  --preview-ink: #55555d;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -394,7 +394,7 @@
 .gyro-theme-preview-workspace.is-dark {
   --preview-canvas: var(--gyro-theme-preview-dark-canvas);
   --preview-content: var(--gyro-theme-preview-dark-content);
-  --preview-ink: #b5b5b5;
+  --preview-ink: #aaaaaf;
 }
 .gyro-theme-preview-sidebar {
   width: 28%;
@@ -2030,7 +2030,8 @@
 
 /* Settings uses the same inset canvas and continuous surround as Sessions. */
 :root[data-theme] .gyro-app-shell.is-settings-layout > .gyro-main .gyro-settings-surface {
-  border: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-chat-canvas-radius);
   background: var(--gyro-pane);
   flex: 1;

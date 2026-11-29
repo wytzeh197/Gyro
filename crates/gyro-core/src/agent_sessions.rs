@@ -1351,7 +1351,19 @@ fn write_new_token(paths: &GyroPaths) -> Result<String> {
     OsRng.fill_bytes(&mut bytes);
     let token = encode_hex(&bytes);
     let path = token_path(paths);
-    fs::write(&path, format!("{token}\n"))?;
+    let temp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&temp)?;
+    file.write_all(format!("{token}\n").as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, &path)?;
     secure_private_file(&path)?;
     Ok(token)
 }
@@ -1628,15 +1640,31 @@ fn accept_loop(
     }
 }
 
+fn read_local_before_deadline(
+    stream: &mut TcpStream,
+    buffer: &mut [u8],
+    deadline: std::time::Instant,
+) -> std::io::Result<usize> {
+    let remaining = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "local MCP request timed out")
+        })?;
+    stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))))?;
+    stream.read(buffer)
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     store: &AgentSessionStore,
     paths: &GyroPaths,
 ) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
-        let read = stream.read(&mut chunk)?;
+        let read = read_local_before_deadline(&mut stream, &mut chunk, deadline)?;
         if read == 0 {
             return Ok(());
         }
@@ -1645,20 +1673,28 @@ fn handle_connection(
             break end;
         }
         if buffer.len() > 64 * 1024 {
+            write_http(&mut stream, 400, br#"{"error":"headers too large"}"#)?;
             return Ok(());
         }
     };
     let header_text = String::from_utf8_lossy(&buffer[..header_end]).to_string();
     let mut body = buffer[header_end + 4..].to_vec();
-    let content_length = content_length(&header_text).unwrap_or(0);
+    let content_length = match parse_content_length(&header_text) {
+        Ok(length) => length,
+        Err(status) => {
+            write_http(&mut stream, status, br#"{"error":"invalid framing"}"#)?;
+            return Ok(());
+        }
+    };
     if content_length > MAX_HTTP_BODY {
         write_http(&mut stream, 413, br#"{"error":"body too large"}"#)?;
         return Ok(());
     }
     while body.len() < content_length {
-        let read = stream.read(&mut chunk)?;
+        let read = read_local_before_deadline(&mut stream, &mut chunk, deadline)?;
         if read == 0 {
-            break;
+            write_http(&mut stream, 400, br#"{"error":"incomplete body"}"#)?;
+            return Ok(());
         }
         body.extend_from_slice(&chunk[..read]);
     }
@@ -1965,15 +2001,24 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn content_length(headers: &str) -> Option<usize> {
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        if name.eq_ignore_ascii_case("content-length") {
-            value.trim().parse().ok()
-        } else {
-            None
+fn parse_content_length(headers: &str) -> std::result::Result<usize, u16> {
+    let mut parsed: Option<usize> = None;
+    for line in headers.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err(501);
         }
-    })
+        if name.eq_ignore_ascii_case("content-length") {
+            let value = value.trim().parse::<usize>().map_err(|_| 400u16)?;
+            if parsed.is_some() {
+                return Err(400);
+            }
+            parsed = Some(value);
+        }
+    }
+    Ok(parsed.unwrap_or(0))
 }
 
 fn bearer_token(headers: &str) -> Option<String> {
@@ -2347,23 +2392,33 @@ pub fn validate_relay_url(raw: &str) -> Result<url::Url> {
     Ok(url)
 }
 
+fn ipv4_is_local(address: std::net::Ipv4Addr) -> bool {
+    let octets = address.octets();
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0xc0) == 0x40;
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        || address.is_multicast()
+        || is_cgnat
+}
+
 fn host_is_local(host: &str) -> bool {
-    let host = host.trim_matches(['[', ']']);
-    if host.eq_ignore_ascii_case("localhost") {
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
         return true;
     }
     match host.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(address)) => {
-            address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_unspecified()
-                || address.is_broadcast()
-        }
+        Ok(std::net::IpAddr::V4(address)) => ipv4_is_local(address),
         Ok(std::net::IpAddr::V6(address)) => {
+            if let Some(mapped) = address.to_ipv4_mapped() {
+                return ipv4_is_local(mapped);
+            }
             let octets = address.octets();
             address.is_loopback()
                 || address.is_unspecified()
+                || address.is_multicast()
                 || (octets[0] & 0xfe) == 0xfc
                 || (octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80)
         }
@@ -2383,15 +2438,22 @@ fn relay_endpoint(relay: &url::Url, path: &str) -> Result<url::Url> {
     Ok(endpoint)
 }
 
+fn relay_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(10))
+            .timeout_write(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
+            .redirects(0)
+            .build()
+    })
+}
+
 fn post_relay(url: &url::Url, bearer: Option<&str>, body: &Value) -> Result<Value> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
-        .timeout_write(Duration::from_secs(10))
-        .timeout(Duration::from_secs(10))
-        .redirects(0)
-        .build();
-    let mut request = agent
+    let mut request = relay_http_agent()
         .post(url.as_str())
         .set("Content-Type", "application/json")
         .set("Accept", "application/json");
@@ -2399,9 +2461,27 @@ fn post_relay(url: &url::Url, bearer: Option<&str>, body: &Value) -> Result<Valu
         request = request.set("Authorization", &format!("Bearer {bearer}"));
     }
     match request.send_json(body) {
-        Ok(response) => response.into_json().context("read relay response"),
+        Ok(response) => {
+            let status = response.status();
+            if (300..400).contains(&status) {
+                return Err(anyhow!(
+                    "relay redirected ({status}); configure the canonical relay URL"
+                ));
+            }
+            let mut bytes = Vec::new();
+            response
+                .into_reader()
+                .take((MAX_HTTP_BODY + 1) as u64)
+                .read_to_end(&mut bytes)
+                .context("read relay response")?;
+            if bytes.len() > MAX_HTTP_BODY {
+                return Err(anyhow!("relay response exceeded size limit"));
+            }
+            serde_json::from_slice(&bytes).context("parse relay response")
+        }
         Err(ureq::Error::Status(status, response)) => {
-            let _ = response.into_string();
+            let mut discard = Vec::new();
+            let _ = response.into_reader().take(4096).read_to_end(&mut discard);
             if status == 401 || status == 403 {
                 Err(anyhow!("relay rejected the Mac"))
             } else {
@@ -3103,7 +3183,7 @@ mod tests {
     fn parse_relay_request(buffer: &[u8]) -> Option<(String, Option<String>, String)> {
         let header_end = find_header_end(buffer)?;
         let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
-        let length = content_length(&headers).unwrap_or(0);
+        let length = parse_content_length(&headers).unwrap_or(0);
         let body_start = header_end + 4;
         if buffer.len() < body_start + length {
             return None;

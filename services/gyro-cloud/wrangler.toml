@@ -1,6 +1,8 @@
 name = "gyro-cloud-staging"
 main = "worker.mjs"
 compatibility_date = "2026-07-22"
+workers_dev = false
+preview_urls = false
 
 [[r2_buckets]]
 binding = "CHATS"

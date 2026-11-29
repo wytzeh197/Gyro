@@ -1,8 +1,7 @@
 mod agent_session_worker;
+mod antigravity_usage;
 mod app;
 mod automation;
-#[cfg(test)]
-mod backend_performance_tests;
 mod browser;
 mod canvas_preview;
 mod capabilities;
@@ -32,6 +31,7 @@ mod browser_pointer;
 mod browser_shell_review;
 #[cfg(debug_assertions)]
 mod browser_smoke;
+mod browser_trace;
 mod browser_viewport;
 mod capability_execution_guard;
 mod capability_inspection;
@@ -60,12 +60,14 @@ mod goal_runner;
 #[cfg(test)]
 mod gyro_cloud;
 mod ide_evidence;
+mod journey_report;
 mod launch_integrity;
 mod live_model_context;
 mod local_check;
 mod lsp_capability;
 #[cfg(debug_assertions)]
 mod lsp_smoke;
+mod mac_resources;
 mod memory_capability;
 mod menu_bar;
 mod model_catalog;
@@ -89,7 +91,6 @@ mod provider_tool_batch;
 mod quit_confirmation;
 mod reply_segments;
 mod session_browser;
-mod browser_trace;
 mod session_goal;
 mod session_history;
 mod session_model;

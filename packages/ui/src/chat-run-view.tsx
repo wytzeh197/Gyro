@@ -26,6 +26,7 @@ import {
 } from "./icons";
 
 import {
+  displayCommand,
   failureDetail,
   formatRunDuration,
   groupRunSteps,
@@ -40,7 +41,6 @@ import {
   segmentLineStats,
   segmentRunSteps,
   segmentWorkSteps,
-  splitSegmentSummary,
   summarizeSegment,
 } from "./chat-run";
 import type {
@@ -355,16 +355,16 @@ export function ChatRun({
                 if (calls.length === 0) {
                   return null;
                 }
-                const { completed, visible } = partitionSegmentCalls(calls);
+                const { summarized, visible } = partitionSegmentCalls(calls);
                 return (
                   <li
                     className="gyro-run-row-item gyro-run-segment-item"
                     key={segment.id}
                   >
-                    {completed.length > 0 ? (
+                    {summarized.length > 0 ? (
                       <RunSegmentSummary
                         aggregateFileStats={aggregateFileStats}
-                        calls={completed}
+                        calls={summarized}
                         onOpenChanges={onOpenChanges}
                       />
                     ) : null}
@@ -546,9 +546,6 @@ function RunWorkGroup({
     .filter(Boolean)
     .join(" ");
   const detailLabel = isExpanded ? "Hide details" : "Show details";
-  const lifecycleFiles = group.steps.flatMap((step) =>
-    step.item.kind === "file" && step.item.lifecycle ? [step.item] : [],
-  );
 
   return (
     <div className={className}>
@@ -583,7 +580,6 @@ function RunWorkGroup({
           <ChevronRight size={13} />
         </span>
       </button>
-      {!isExpanded ? <PathUndoButton files={lifecycleFiles} /> : null}
       <MotionDisclosure open={isExpanded}>
         <ol aria-label="Technical details" className="gyro-run-group-details">
           {group.steps.map((step) => (
@@ -602,8 +598,7 @@ function RunWorkGroup({
 }
 
 /**
- * A finished stretch of work as one line — "Edited 4 files, Ran 16 commands
- * +26 -9 ›" — that opens onto the exact calls behind it.
+ * A one-line summary of settled tool calls that opens onto their details.
  */
 function RunSegmentSummary({
   aggregateFileStats,
@@ -616,15 +611,13 @@ function RunSegmentSummary({
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const detailsId = useId();
-  const summary = splitSegmentSummary(summarizeSegment(calls));
-  const lineStats = segmentLineStats(calls);
-  const lifecycleFiles = calls.flatMap((step) =>
-    step.item.kind === "file" && step.item.lifecycle ? [step.item] : [],
-  );
+  const { lead, failed } = summarizeSegment(calls);
+  const completedCalls = calls.filter((step) => step.item.status === "done");
+  const lineStats = segmentLineStats(completedCalls);
   const className = [
     "gyro-run-segment",
     isExpanded ? "is-expanded" : "",
-    summary.failed ? "is-failed" : "",
+    failed > 0 ? "is-failed" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -643,13 +636,7 @@ function RunSegmentSummary({
           size={13}
         />
         <span className="gyro-run-segment-label">
-          {summary.lead.replace(/, /g, " · ")}
-          {summary.failed ? (
-            <>
-              {", "}
-              <span className="gyro-run-segment-failed">{summary.failed}</span>
-            </>
-          ) : null}
+          {lead || "Tool calls"}
         </span>
         {lineStats ? (
           <span className="gyro-run-row-stat">
@@ -661,8 +648,10 @@ function RunSegmentSummary({
             ) : null}
           </span>
         ) : null}
+        {failed > 0 ? (
+          <span className="gyro-run-segment-failed">{failed} failed</span>
+        ) : null}
       </button>
-      {!isExpanded ? <PathUndoButton files={lifecycleFiles} /> : null}
       <MotionDisclosure open={isExpanded}>
         <div id={detailsId}>
           <RunCalls
@@ -676,7 +665,7 @@ function RunSegmentSummary({
   );
 }
 
-/** Exact details, or every in-flight/failed call; completed history folds above. */
+/** The tool call details behind a summary, or the calls still on the work rail. */
 function RunCalls({
   aggregateFileStats,
   calls,
@@ -716,11 +705,16 @@ function RunCallRow({
   step: WorkStep;
 }) {
   const item = step.item;
-  const callText = runCallText(step);
   const text =
     item.kind === "command" && item.status === "running"
-      ? { ...callText, label: runRowText(step).label }
-      : callText;
+      ? runRowText(step)
+      : runCallText(step);
+  const fullCommand =
+    item.kind === "command" ? displayCommand(item.command) : undefined;
+  const isProseCommandTarget =
+    item.kind === "command" &&
+    item.status === "running" &&
+    Boolean(item.intent);
   const Icon = item.status === "running" ? LoaderCircle : workIcon(item);
   const repeat = step.repeat ?? 1;
   const file = item.kind === "file" ? item : undefined;
@@ -750,7 +744,15 @@ function RunCallRow({
       <span className="gyro-run-call-text">
         <span className="gyro-run-call-verb">{text.label}</span>
         {text.description ? (
-          <span className="gyro-run-call-target">{text.description}</span>
+          <span
+            className={
+              isProseCommandTarget
+                ? "gyro-run-call-target is-prose"
+                : "gyro-run-call-target"
+            }
+          >
+            {text.description}
+          </span>
         ) : null}
       </span>
       {repeat > 1 ? (
@@ -777,11 +779,15 @@ function RunCallRow({
 
   if (item?.status === "failed" && "error" in item && item.error) {
     return <details className="gyro-import-tool-details">
-      <summary className={`${className} gyro-import-tool-summary`}>{body}<ChevronRight aria-hidden="true" className="gyro-import-tool-chevron" size={12} /></summary>
+      <summary className={`${className} gyro-import-tool-summary`} title={fullCommand ?? text.description}>{body}<ChevronRight aria-hidden="true" className="gyro-import-tool-chevron" size={12} /></summary>
       <div className="gyro-import-tool-content">
         {item.kind === "search" && item.path ? <span>{item.path}</span> : null}
-        {item.kind === "command" && item.grouped ? (
-          <pre aria-label="Shell command group">{text.description}</pre>
+        {item.kind === "command" &&
+        fullCommand &&
+        (item.grouped || fullCommand !== text.description) ? (
+          <pre aria-label={item.grouped ? "Shell command group" : "Command"}>
+            {fullCommand}
+          </pre>
         ) : null}
         <pre aria-label="Tool failure details" tabIndex={0}>{item.error}</pre>
       </div>
@@ -814,7 +820,7 @@ function RunCallRow({
         />
       </button>
     ) : (
-      <div className={className} title={text.description}>
+      <div className={className} title={fullCommand ?? text.description}>
         {body}
       </div>
     );
@@ -822,7 +828,7 @@ function RunCallRow({
   return (
     <div className="gyro-run-call-line">
       {row}
-      <PathUndoButton files={[file]} />
+      <PathUndoButton file={file} />
     </div>
   );
 }
@@ -906,6 +912,8 @@ function RunRow({
 }) {
   const text = runRowText(step);
   const item = step.kind === "work" ? step.item : undefined;
+  const fullCommand =
+    item?.kind === "command" ? displayCommand(item.command) : undefined;
   const Icon = item
     ? workIcon(item)
     : step.kind === "ask"
@@ -960,11 +968,15 @@ function RunRow({
 
   if (item?.status === "failed" && "error" in item && item.error) {
     return <details className="gyro-import-tool-details">
-      <summary className={`${className} gyro-import-tool-summary`}>{body}<ChevronRight aria-hidden="true" className="gyro-import-tool-chevron" size={12} /></summary>
+      <summary className={`${className} gyro-import-tool-summary`} title={fullCommand ?? text.description}>{body}<ChevronRight aria-hidden="true" className="gyro-import-tool-chevron" size={12} /></summary>
       <div className="gyro-import-tool-content">
         {item.kind === "search" && item.path ? <span>{item.path}</span> : null}
-        {item.kind === "command" && item.grouped ? (
-          <pre aria-label="Shell command group">{text.description}</pre>
+        {item.kind === "command" &&
+        fullCommand &&
+        (item.grouped || fullCommand !== text.description) ? (
+          <pre aria-label={item.grouped ? "Shell command group" : "Command"}>
+            {fullCommand}
+          </pre>
         ) : null}
         <pre aria-label="Tool failure details" tabIndex={0}>{item.error}</pre>
       </div>
@@ -998,16 +1010,15 @@ function RunRow({
     return (
       <div className="gyro-run-call-line">
         {row}
-        <PathUndoButton files={[file]} />
+        <PathUndoButton file={file} />
       </div>
     );
   }
   // Only attach a native tooltip when it adds detail the row does not already
   // show (truncated path, full command). Duplicating the label on hover is noise.
+  const detailTitle = fullCommand ?? text.description;
   const title =
-    text.description && text.description !== text.label
-      ? text.description
-      : undefined;
+    detailTitle && detailTitle !== text.label ? detailTitle : undefined;
   const row = (
     <div className={className} title={title}>
       {body}
@@ -1017,7 +1028,7 @@ function RunRow({
   return (
     <div className="gyro-run-call-line">
       {row}
-      <PathUndoButton files={[file]} />
+      <PathUndoButton file={file} />
     </div>
   );
 }
@@ -1054,19 +1065,16 @@ function HistoricalToolDetails({
 
 /** Undo for a path card, shown only while that action is still the journal top. */
 function PathUndoButton({
-  files,
+  file,
 }: {
-  files: Array<Extract<WorkItem, { kind: "file" }>>;
+  file: Extract<WorkItem, { kind: "file" }>;
 }) {
   const undo = useContext(WorkspacePathUndoContext);
-  const match = files.some(
-    (file) =>
-      file.status === "done" &&
-      fileMatchesPathUndo(file, undo.offer, undo.roots),
-  );
-  if (!match || !undo.offer) return null;
+  if (!undo.offer || !fileMatchesPathUndo(file, undo.offer, undo.roots)) return null;
   return (
     <button
+      aria-label={undo.offer.label}
+      title={undo.offer.label}
       className="gyro-run-path-undo"
       onClick={(event) => {
         event.preventDefault();
@@ -1075,7 +1083,7 @@ function PathUndoButton({
       }}
       type="button"
     >
-      {undo.offer.label}
+      Undo
     </button>
   );
 }

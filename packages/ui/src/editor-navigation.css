@@ -21,8 +21,13 @@
 .gyro-editor-breadcrumbs > span {
   align-items: center;
   display: inline-flex;
-  flex: none;
+  min-width: 0;
   gap: 2px;
+}
+
+.gyro-editor-breadcrumbs > span > svg,
+.gyro-breadcrumb-symbol .gyro-outline-kind {
+  flex: none;
 }
 
 .gyro-editor-breadcrumbs > span > svg {
@@ -30,12 +35,13 @@
 }
 
 .gyro-editor-breadcrumbs .gyro-breadcrumb-file {
-  color: var(--gyro-muted);
+  color: var(--gyro-text-primary);
+  font-weight: var(--gyro-weight-medium);
 }
 
-.gyro-editor-breadcrumbs .gyro-breadcrumb-symbol {
-  flex: 0 1 auto;
-  min-width: 0;
+.gyro-breadcrumb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gyro-breadcrumb-symbol > button {
@@ -51,7 +57,6 @@
   min-width: 0;
   overflow: hidden;
   padding: 1px 4px;
-  text-overflow: ellipsis;
 }
 
 .gyro-breadcrumb-symbol > button:hover {
@@ -115,33 +120,54 @@
 /* A tab is a file name first. Its close affordance appears with the pointer,
    for the active tab, or while the tab holds keyboard focus; the 20px hit
    target is unchanged, so nothing moves when it appears. */
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-slot {
+  flex: none;
+  height: 100%;
+  position: relative;
+}
+
+.gyro-workspace-route.is-code .gyro-editor-tab-slot > .gyro-editor-tab,
+.gyro-editor-tab-slot > .gyro-editor-tab {
+  padding-inline-end: 36px;
+}
+
+.gyro-editor-tab-strip .gyro-editor-tab {
   transition: background-color 120ms ease;
 }
 
-.gyro-editor-tab-strip > button .gyro-editor-tab-close {
+.gyro-editor-tab-slot > .gyro-editor-tab-close {
+  background: transparent;
+  border: 0;
+  color: var(--gyro-muted);
+  margin: 0;
   opacity: 0;
+  padding: 0;
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   transition: opacity 120ms ease;
 }
 
-.gyro-editor-tab-strip > button:hover .gyro-editor-tab-close,
-.gyro-editor-tab-strip > button.is-active .gyro-editor-tab-close,
-.gyro-editor-tab-strip > button:focus-within .gyro-editor-tab-close {
+.gyro-editor-tab-slot:hover > .gyro-editor-tab-close,
+.gyro-editor-tab.is-dirty + .gyro-editor-tab-close,
+.gyro-editor-tab.is-active + .gyro-editor-tab-close,
+.gyro-editor-tab-slot:focus-within > .gyro-editor-tab-close {
   opacity: 0.85;
 }
 
-.gyro-editor-tab-strip > button .gyro-editor-tab-close:hover {
+.gyro-editor-tab-slot > .gyro-editor-tab-close:hover {
   background: color-mix(in srgb, var(--gyro-text) 14%, transparent);
   opacity: 1;
 }
 
 /* Hovering an inactive tab previews the switch without competing with the
    active tab accent underline. */
-.gyro-editor-tab-strip > button:hover:not(.is-active) {
+.gyro-editor-tab-strip .gyro-editor-tab:hover:not(.is-active) {
   background: color-mix(in srgb, var(--gyro-text) 5%, transparent);
 }
 
-.gyro-editor-tab-strip > button:focus-visible,
+.gyro-editor-tab-strip .gyro-editor-tab:focus-visible,
 .gyro-editor-tab-close:focus-visible {
   outline: 1px solid color-mix(in srgb, var(--gyro-accent) 70%, transparent);
   outline-offset: -1px;
@@ -179,8 +205,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gyro-editor-tab-strip > button,
-  .gyro-editor-tab-strip > button .gyro-editor-tab-close {
+  .gyro-editor-tab-strip .gyro-editor-tab,
+  .gyro-editor-tab-slot > .gyro-editor-tab-close {
     transition: none;
   }
 }
@@ -207,6 +233,30 @@
   padding-left: calc(210px + 108px * (var(--gyro-ui-scale, 1) - 1));
 }
 
+/* Two narrow panes cannot fit the window controls, the active file and the
+   editor actions on one line. Give both tab strips the row below the titlebar. */
+.gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
+  .gyro-ide-editor-stack:has(> .gyro-editor-groups.is-split-right:not([data-group-count="1"])) {
+  container: gyro-split-workspace / inline-size;
+}
+
+@container gyro-split-workspace (max-width: 1040px) {
+  .gyro-editor-groups {
+    padding-top: var(--gyro-window-header-height);
+    --gyro-ide-tab-height: var(--gyro-control-height);
+  }
+
+  :root[data-theme] .gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
+    .gyro-workspace-route.is-code .gyro-editor-pane > .gyro-editor-tabs {
+    padding-left: 0;
+    padding-bottom: 0;
+  }
+
+  .gyro-editor-tab-strip > .gyro-preview-tag {
+    display: none;
+  }
+}
+
 .gyro-app-shell.is-workspace-chrome-active .gyro-titlebar-switch {
   border-radius: var(--gyro-radius-md);
   height: calc(26px * var(--gyro-ui-scale, 1));
@@ -229,7 +279,7 @@
 .gyro-app-shell.is-workspace-chrome-active
   .gyro-workspace-route.is-code
   .gyro-editor-tab-strip
-  > button.is-empty {
+  .gyro-editor-tab.is-empty {
   border-right: 0;
   color: var(--gyro-faint);
   gap: 8px;
@@ -239,7 +289,7 @@
 .gyro-app-shell.is-workspace-chrome-active
   .gyro-workspace-route.is-code
   .gyro-editor-tab-strip
-  > button.is-empty
+  .gyro-editor-tab.is-empty
   > svg {
   opacity: 0.65;
 }

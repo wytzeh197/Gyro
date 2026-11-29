@@ -57,7 +57,8 @@ fn browser_observation_serializes_the_provider_neutral_evidence_contract() {
         framing: BROWSER_OBSERVATION_FRAMING,
     };
 
-    let value = serde_json::to_value(observation).expect("serialize browser observation");
+    let value = serde_json::to_value(&observation).expect("serialize browser observation");
+    assert_eq!(observation.into_value().unwrap(), value);
     assert_eq!(value["schema"], "gyro.browser-observation.v1");
     assert_eq!(value["owner"]["sessionId"], "session-1");
     assert_eq!(value["viewport"]["width"], 1280);
@@ -108,6 +109,46 @@ fn browser_knowledge_context_uses_capabilities_across_adapters() {
             }
         }
     }
+}
+
+#[test]
+fn browser_text_reads_without_tools_explain_how_to_supply_evidence() {
+    let mut request = anthropic_provider_request();
+    for message in [
+        "Read the visible text and summarize it. Use Gyro Browser.",
+        "Please extract the page text. Use Gyro Browser.",
+        "Use Gyro Browser to read the visible text.",
+        "Translate the visible text at https://example.com. Use Gyro Browser.",
+    ] {
+        request.message = message.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, false, true);
+        let compact = browser_knowledge::text_read_without_tools(true, "normal");
+        let full = browser_knowledge::context(false, true, "normal", true);
+        assert!(prompt.contains(&compact), "{message}");
+        assert!(!prompt.contains(browser_knowledge::GUIDE));
+        assert!(!prompt.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+        assert!(compact.len() * 4 < full.len());
+        assert!(compact.contains("captured URL and time"));
+        assert!(compact.contains("attach a Browser snapshot or paste the page text"));
+        assert!(compact.contains(r#""commands":[]"#));
+
+        let tool_prompt = provider_context_message_with_capabilities(&request, None, true, true);
+        assert!(tool_prompt.contains(browser_knowledge::GUIDE));
+    }
+    for message in [
+        "Use Gyro Browser to read the visible text and capture a screenshot.",
+        "Read the visible text, then use Gyro Browser to click Submit.",
+        "Read page text in Gyro Browser and use it to build an interactive Canvas.",
+        "Use Gyro Browser to summarize the page text and compare its layout to the preview.",
+    ] {
+        request.message = message.into();
+        let prompt = provider_context_message_with_capabilities(&request, None, false, true);
+        assert!(prompt.contains(browser_knowledge::GUIDE), "{message}");
+        assert!(prompt.contains(browser_knowledge::SIDE_PANEL_GUIDE));
+    }
+    request.message = "Read the visible text at https://example.com.".into();
+    let prompt = provider_context_message_with_capabilities(&request, None, true, true);
+    assert!(prompt.contains(browser_knowledge::web_research_context()));
 }
 
 #[test]

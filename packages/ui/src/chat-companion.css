@@ -122,8 +122,8 @@
 .gyro-companion-tool-heading {
   display: grid;
   gap: var(--gyro-space-compact);
-  padding: var(--gyro-space-panel);
-  border-bottom: 1px solid var(--gyro-border-soft);
+  padding: var(--gyro-space-card) var(--gyro-tool-gutter);
+  border-bottom: 1px solid var(--gyro-border);
 }
 .gyro-companion-tool-heading strong {
   font-size: var(--gyro-font-chrome);
@@ -133,7 +133,7 @@
   white-space: nowrap;
 }
 .gyro-companion-tool-heading span {
-  color: var(--gyro-muted);
+  color: var(--gyro-text-tertiary);
   font-size: var(--gyro-font-support);
   line-height: 1.5;
 }
@@ -207,8 +207,8 @@
   background: var(--gyro-control-bg);
 }
 :root[data-theme] .gyro-chat-companion .gyro-browser-preview.is-chat .gyro-url-bar:focus-within {
-  border-color: var(--gyro-accent);
-  box-shadow: 0 0 0 1px var(--gyro-accent);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 :root[data-theme] .gyro-chat-companion .gyro-browser-preview.is-chat .gyro-url-bar input {
   font-size: var(--gyro-font-support);

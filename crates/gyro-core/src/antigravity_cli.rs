@@ -67,7 +67,15 @@ pub fn final_text(value: &Value) -> Option<&str> {
     if name != "result" {
         return None;
     }
-    result_payload(payload)
+    let result = result_payload(payload);
+    if result
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| !status.eq_ignore_ascii_case("SUCCESS"))
+    {
+        return None;
+    }
+    result
         .get("response")
         .and_then(Value::as_str)
         .filter(|text| !text.trim().is_empty())
@@ -160,13 +168,19 @@ pub fn turn_usage(stdout: &str, resumed: bool) -> Option<AntigravityUsage> {
 /// Text alone is not proof that a stream completed. Preserve partial text in
 /// the UI, but require the CLI's terminal success frame before saving success.
 pub fn stream_failure(stdout: &str) -> Option<String> {
+    stream_result(stdout)
+        .unwrap_or_else(|| Err("Antigravity stopped before reporting a completed result".into()))
+        .err()
+}
+
+pub(crate) fn stream_result(stdout: &str) -> Option<Result<(), String>> {
     let mut completed = false;
     for value in stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
         if let Some(error) = failure_detail(&value) {
-            return Some(error);
+            return Some(Err(error));
         }
         if let Some(("result", payload)) = frame(&value) {
             completed = result_payload(payload)
@@ -175,7 +189,7 @@ pub fn stream_failure(stdout: &str) -> Option<String> {
                 .is_some_and(|status| status.eq_ignore_ascii_case("SUCCESS"));
         }
     }
-    (!completed).then(|| "Antigravity stopped before reporting a completed result".into())
+    completed.then_some(Ok(()))
 }
 
 /// The failure detail a `result` frame reports, when the turn did not succeed.
@@ -350,8 +364,9 @@ mod tests {
             contract.prompt_delivery,
             crate::provider_contract::PromptDelivery::Protocol
         );
-        let runtime = crate::provider_runtime::runners::kimi_acp::acp_provider_runtime("antigravity")
-            .expect("agy acp");
+        let runtime =
+            crate::provider_runtime::runners::kimi_acp::acp_provider_runtime("antigravity")
+                .expect("agy acp");
         assert_eq!(runtime.program, PROGRAM);
         assert_eq!(runtime.args, &["acp"]);
     }

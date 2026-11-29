@@ -9,9 +9,14 @@ pub fn supports_code_review(kind: ProviderAdapterKind) -> bool {
     matches!(
         kind,
         ProviderAdapterKind::AnthropicClaude
+            | ProviderAdapterKind::OpenAiCodex
             | ProviderAdapterKind::Ollama
             | ProviderAdapterKind::OpenAiCompatible
     )
+}
+
+pub fn supports_code_review_provider(provider_id: &str, kind: ProviderAdapterKind) -> bool {
+    supports_code_review(kind) || (kind == ProviderAdapterKind::KimiAcp && provider_id == "xai")
 }
 
 pub fn is_advisory(request: &ProviderChatRequest) -> bool {
@@ -21,6 +26,7 @@ pub fn is_advisory(request: &ProviderChatRequest) -> bool {
             InternalRequestPurpose::CodeReview
                 | InternalRequestPurpose::BrowserTrace
                 | InternalRequestPurpose::WorkflowExtraction
+                | InternalRequestPurpose::Advisor
         )
     )
 }
@@ -33,9 +39,11 @@ pub fn validate_advisory_request(
         return Ok(());
     }
     let supported = match request.internal_purpose {
-        Some(InternalRequestPurpose::CodeReview | InternalRequestPurpose::BrowserTrace) => {
-            supports_code_review(kind)
-        }
+        Some(
+            InternalRequestPurpose::CodeReview
+            | InternalRequestPurpose::BrowserTrace
+            | InternalRequestPurpose::Advisor,
+        ) => supports_code_review_provider(&request.provider_id, kind),
         _ => matches!(
             kind,
             ProviderAdapterKind::Ollama | ProviderAdapterKind::OpenAiCompatible

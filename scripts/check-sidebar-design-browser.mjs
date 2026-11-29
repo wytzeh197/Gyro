@@ -59,8 +59,13 @@ try {
   });
   let sequence = 0;
   const pending = new Map();
+  const browserErrors = [];
   ws.onmessage = (event) => {
     const message = JSON.parse(String(event.data));
+    if (message.method === "Runtime.exceptionThrown") {
+      const detail = message.params.exceptionDetails;
+      browserErrors.push(detail.exception?.description ?? detail.text);
+    }
     const callback = pending.get(message.id);
     if (!callback) return;
     pending.delete(message.id);
@@ -74,6 +79,7 @@ try {
       pending.set(id, { resolve, reject });
       ws.send(JSON.stringify({ id, method, params }));
     });
+  await call("Runtime.enable");
   const evaluate = async (expression) => {
     const result = await call("Runtime.evaluate", {
       expression,
@@ -85,12 +91,24 @@ try {
     return result.result.value;
   };
   const click = async (selector) => {
-    const point = await evaluate(
-      "(()=>{const e=document.querySelector(" +
-        JSON.stringify(selector) +
-        ");if(!e)throw Error('missing');e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()",
+    const center = (requireHit) => evaluate(
+      `(() => {
+        const element = document.querySelector(${JSON.stringify(selector)});
+        if (!element) return null;
+        element.scrollIntoView({ block: "nearest" });
+        const rect = element.getBoundingClientRect();
+        if (!rect.width || !rect.height) return null;
+        const x = rect.x + rect.width / 2;
+        const y = rect.y + rect.height / 2;
+        return !${requireHit} || element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+      })()`,
     );
-    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    const hover = await until(() => center(false), `positioned control ${selector}`);
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...hover });
+    const point = await until(
+      () => center(true),
+      `interactive control ${selector}`,
+    );
     await call("Input.dispatchMouseEvent", {
       type: "mousePressed",
       button: "left",
@@ -167,11 +185,11 @@ try {
   };
   for (const theme of ["light", "dark"]) {
     await load(`scene=chat&theme=${theme}&reset=1`);
-    assert.equal(
+    assert.deepEqual(
       await evaluate(
-        "document.querySelectorAll('.gyro-sidebar-quick-actions > button').length",
+        "[...document.querySelectorAll('.gyro-sidebar-quick-actions > button')].map(button => button.getAttribute('aria-label') ?? button.textContent.trim())",
       ),
-      2,
+      ["Search", "Workflows", "Artifacts"],
     );
     const geometry = await evaluate(
       `(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();const toggle=r('.gyro-sidebar-toggle-button'), mode=r('.gyro-titlebar-switch'), actions=r('.gyro-sidebar-quick-actions'), list=r('.gyro-sidebar-project-chat-list');return {gap:mode.left-toggle.right, actions:actions.height, overlap:actions.bottom>list.top+1, row:r('.gyro-sidebar-thread-main').height, overflow:[...document.querySelectorAll('.gyro-sidebar-quick-actions,.gyro-sidebar-project-chat-list')].some(e=>e.scrollWidth>e.clientWidth+1)};})()`,
@@ -239,7 +257,7 @@ try {
     await click('[aria-label="New Chat"]');
     await until(
       () =>
-        evaluate("!!document.querySelector('.gyro-composer-input textarea')"),
+        evaluate("!!document.querySelector('.gyro-composer-input textarea') && document.querySelector('.gyro-sidebar-new-session > button')?.getAttribute('aria-expanded') !== 'true'"),
       "new chat",
     );
     await click('.gyro-sidebar-quick-actions [aria-label="Search"]');
@@ -248,6 +266,10 @@ try {
       "search",
     );
     await key("Escape", "Escape", 27);
+    await until(
+      () => evaluate("!document.querySelector('.gyro-command-palette')"),
+      "search closes",
+    );
     await click('[aria-label="Hide sidebar"]');
     await until(
       () =>
@@ -264,14 +286,25 @@ try {
         ),
       "restore sidebar",
     );
-    await click('.gyro-sidebar-quick-actions [aria-label="Workflows"]');
-    await until(
-      () =>
-        evaluate(
-          "document.querySelector('.gyro-sidebar-quick-actions [aria-label=\"Workflows\"]').getAttribute('aria-current')==='page'",
-        ),
-      "workflows",
-    );
+    await evaluate(`(async () => {
+      const sidebar = document.querySelector('.gyro-sidebar');
+      for (const animation of sidebar.getAnimations()) await animation.finished.catch(() => {});
+    })()`);
+    assert.equal(await evaluate(`(() => {
+      const button = document.querySelector('.gyro-sidebar-quick-actions [aria-label="Workflows"]');
+      button?.focus();
+      return document.activeElement === button;
+    })()`), true);
+    await key("Enter", "Enter", 13);
+    try {
+      await until(
+        () => evaluate("!!document.querySelector('[aria-label=\"Workflow views\"]')"),
+        "workflows",
+      );
+    } catch (error) {
+      console.error(await evaluate("document.body.innerText.slice(0,1500)"), browserErrors);
+      throw error;
+    }
     console.log(
       theme +
         ": geometry, pin persistence, collapse persistence, new chat, search, workflows, hide/restore passed",

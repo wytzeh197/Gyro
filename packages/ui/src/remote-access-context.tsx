@@ -21,6 +21,7 @@ export const RemoteAccessSlots = createContext<{
   projects?: ReactNode;
   content?: ReactNode;
   selectLocal?: () => void;
+  openProjectTool?: (panel: "artifacts" | "automations" | "terminal" | "git" | "output" | "problems" | "test-results" | "browser") => void;
   projectChoices?: RemoteProjectChoice[];
   composerWorkspace?: {
     hostName: string;
@@ -31,6 +32,7 @@ export const RemoteAccessSlots = createContext<{
   createSession?: () => void;
   localProjects?: Array<{ path: string; label: string }>;
   selectLocalProject?: (path: string | undefined, draft: string) => void;
+  focusSession?: (sessionId?: string) => void;
   syncProjects?: (projects: Array<{ path: string; name: string }>) => void;
 }>({});
 export function MachineNavigation() {

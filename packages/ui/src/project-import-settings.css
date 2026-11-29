@@ -211,7 +211,8 @@
 }
 
 .gyro-import-search:focus-within {
-  border-color: var(--gyro-focus-ring);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 .gyro-import-search input {
   background: transparent;

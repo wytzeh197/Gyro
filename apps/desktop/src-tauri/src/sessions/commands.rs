@@ -236,6 +236,8 @@ pub(crate) async fn delete_session(
     })
     .await
     .map_err(to_string)??;
+    gyro_core::discard_warm_acp(&session_id);
+    gyro_core::discard_warm_codex(&session_id);
     let reservation = Arc::new(ProviderRunControl::default());
     {
         let manager = app.state::<ProviderCancellationManager>();

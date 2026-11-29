@@ -53,6 +53,8 @@ pub enum UsageOrigin {
     SessionTitle,
     /// A read-only research sub-agent started by a chat turn.
     SubAgent,
+    /// An advisory consultation with the configured Advisor role model.
+    Advisor,
     Optimization,
     /// A session an external agent started on this Mac.
     AgentSession,
@@ -73,6 +75,7 @@ impl UsageOrigin {
             Self::ContextCompaction => "context-compaction",
             Self::SessionTitle => "session-title",
             Self::SubAgent => "sub-agent",
+            Self::Advisor => "advisor",
             Self::Optimization => "optimization",
             Self::AgentSession => "agent-session",
         }
@@ -91,6 +94,7 @@ impl UsageOrigin {
             "context-compaction" => Self::ContextCompaction,
             "session-title" => Self::SessionTitle,
             "sub-agent" => Self::SubAgent,
+            "advisor" => Self::Advisor,
             "optimization" => Self::Optimization,
             "agent-session" => Self::AgentSession,
             _ => Self::Chat,
@@ -112,6 +116,7 @@ impl UsageOrigin {
             Self::ContextCompaction => "Context compaction",
             Self::SessionTitle => "Chat titles",
             Self::SubAgent => "Sub-agents",
+            Self::Advisor => "Advisor",
             Self::Optimization => "Optimization",
             Self::AgentSession => "Agent sessions",
         }
@@ -1130,7 +1135,32 @@ pub fn ensure_usage_schema(conn: &Connection) -> Result<()> {
          );",
     )?;
     crate::usage_receipts::ensure_schema(conn)?;
+    ensure_spend_revision_tracking(conn)?;
     crate::efficiency::accounting::ensure_schema(conn)?;
+    Ok(())
+}
+
+fn ensure_spend_revision_tracking(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "create table if not exists usage_spend_revision (
+            singleton integer primary key check (singleton = 1),
+            revision integer not null
+         );
+         insert or ignore into usage_spend_revision values (1, 0);",
+    )?;
+    // The ledger is shared with older desktop and CLI processes. Invalidate
+    // in SQLite, in the same transaction as each ledger or receipt change.
+    for table in ["usage_ledger", "usage_receipt_revisions"] {
+        for event in ["insert", "update", "delete"] {
+            conn.execute_batch(&format!(
+                "create trigger if not exists {table}_spend_revision_{event}
+                 after {event} on {table}
+                 begin
+                    update usage_spend_revision set revision = revision + 1 where singleton = 1;
+                 end;"
+            ))?;
+        }
+    }
     Ok(())
 }
 
@@ -1239,10 +1269,7 @@ fn totals_from_rows(
                         .saturating_add(tokens.total_tokens),
                 );
             }
-            let unknown_consumption =
-                matches!(accounting.scope, UsageScope::Context | UsageScope::Session)
-                    || (accounting.coverage == UsageCoverage::Unavailable
-                        && accounting.source != UsageSource::Legacy);
+            let unknown_consumption = receipt_consumption_unknown(accounting);
             if unknown_consumption {
                 input_tokens = 0;
                 cached_input_tokens = 0;
@@ -1316,6 +1343,12 @@ fn totals_from_rows(
     Ok(totals)
 }
 
+fn receipt_consumption_unknown(accounting: UsageAccounting) -> bool {
+    matches!(accounting.scope, UsageScope::Context | UsageScope::Session)
+        || (accounting.coverage == UsageCoverage::Unavailable
+            && accounting.source != UsageSource::Legacy)
+}
+
 /// What one chat has cost, across every call it produced.
 pub fn session_usage_totals(conn: &Connection, session_id: Uuid) -> Result<UsageTotals> {
     let session = session_id.to_string();
@@ -1354,6 +1387,97 @@ pub fn provider_usage_totals_since(
         "provider_id = ?1 and occurred_at >= ?2",
         &[&provider_id, &since],
     )
+}
+
+/// A single rolling total for this store connection. The cutoff and oldest
+/// matching row use the same stored timestamp ordering as the ledger query.
+pub(crate) struct ProviderSpendSnapshot {
+    provider: String,
+    since: String,
+    oldest_included: Option<String>,
+    revision: (i64, i64),
+    tokens: u64,
+}
+
+fn spend_revision(conn: &Connection) -> Result<(i64, i64)> {
+    let mut statement = conn.prepare_cached(
+        "select revision, schema_version from usage_spend_revision, pragma_schema_version
+         where singleton = 1",
+    )?;
+    Ok(statement.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?)
+}
+
+/// Refresh the guard's total as soon as an included receipt expires or any
+/// connection commits a ledger change. Never cache an uncommitted view.
+pub(crate) fn provider_token_spend_since(
+    conn: &Connection,
+    provider_id: &str,
+    since: DateTime<Utc>,
+    previous: &mut Option<ProviderSpendSnapshot>,
+) -> Result<u64> {
+    let since = since.to_rfc3339();
+    if !conn.is_autocommit() {
+        return scan_provider_spend(conn, provider_id, &since).map(|spend| spend.0);
+    }
+    if let Some(snapshot) = previous.as_ref().filter(|snapshot| {
+        snapshot.provider == provider_id
+            && since >= snapshot.since
+            && snapshot
+                .oldest_included
+                .as_deref()
+                .is_none_or(|oldest| since.as_str() <= oldest)
+    }) {
+        if spend_revision(conn).ok() == Some(snapshot.revision) {
+            return Ok(snapshot.tokens);
+        }
+    }
+    // Read the revision and its ledger contents from the same SQLite
+    // snapshot. Releasing the transaction lets other writers keep using WAL.
+    let reader = conn.unchecked_transaction()?;
+    let revision = spend_revision(&reader).ok();
+    let (tokens, oldest_included) = scan_provider_spend(&reader, provider_id, &since)?;
+    reader.commit()?;
+    *previous = revision.map(|revision| ProviderSpendSnapshot {
+        provider: provider_id.to_owned(),
+        since,
+        oldest_included,
+        revision,
+        tokens,
+    });
+    Ok(tokens)
+}
+
+fn scan_provider_spend(
+    conn: &Connection,
+    provider_id: &str,
+    since: &str,
+) -> Result<(u64, Option<String>)> {
+    let mut statement = conn.prepare_cached(
+        "select l.total_tokens, l.occurred_at,
+            (select tokens_json from usage_receipt_revisions r
+             where r.usage_id = l.id order by r.id desc limit 1)
+         from usage_ledger l where l.provider_id = ?1 and l.occurred_at >= ?2
+         order by l.occurred_at",
+    )?;
+    let mut rows = statement.query(params![provider_id, since])?;
+    let mut total = 0u64;
+    let mut oldest_included = None;
+    while let Some(row) = rows.next()? {
+        if oldest_included.is_none() {
+            oldest_included = Some(row.get(1)?);
+        }
+        let legacy = row.get::<_, i64>(0)?.max(0) as u64;
+        let receipt = row
+            .get_ref(2)?
+            .as_str_or_null()?
+            .and_then(|text| serde_json::from_str::<UsageTokens>(text).ok());
+        total = total.saturating_add(match receipt {
+            Some(tokens) if receipt_consumption_unknown(tokens.effective_accounting()) => 0,
+            Some(tokens) => tokens.total_tokens.min(i64::MAX as u64),
+            None => legacy,
+        });
+    }
+    Ok((total, oldest_included))
 }
 
 /// Rolling spend from other turns. The active turn supplies its live receipt,
@@ -2565,6 +2689,151 @@ mod tests {
                 .calls,
             0
         );
+    }
+
+    #[test]
+    fn streaming_budget_reads_the_latest_spend_with_legacy_fallbacks() {
+        let conn = memory_conn();
+        let session = Uuid::new_v4();
+        let since = Utc::now() - chrono::Duration::hours(1);
+        let record = |count| {
+            insert_usage_entry(
+                &conn,
+                &entry(
+                    session,
+                    UsageOrigin::Chat,
+                    UsageTokens::measured(Some(count), None, Some(0), None, None),
+                ),
+            )
+            .unwrap()
+        };
+        let corrected = record(90);
+        let occupancy = record(300);
+        let legacy = record(14);
+        let malformed = record(6);
+        let expired = record(200);
+        conn.execute(
+            "delete from usage_receipt_revisions where usage_id = ?1",
+            [legacy.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "update usage_receipt_revisions set tokens_json = 'bad json' where usage_id = ?1",
+            [malformed.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "update usage_ledger set occurred_at = ?1 where id = ?2",
+            params![
+                (since - chrono::Duration::minutes(1)).to_rfc3339(),
+                expired.to_string()
+            ],
+        )
+        .unwrap();
+        crate::usage_receipts::append_revision(
+            &conn,
+            occupancy,
+            UsageTokens::measured(Some(300), None, Some(0), None, None)
+                .with_scope(UsageScope::Context),
+        )
+        .unwrap();
+
+        let snapshot = std::cell::RefCell::new(None);
+        let spend = || {
+            provider_token_spend_since(&conn, "anthropic", since, &mut snapshot.borrow_mut())
+                .unwrap()
+        };
+        assert_eq!(spend(), 110);
+        crate::usage_receipts::append_revision(
+            &conn,
+            corrected,
+            UsageTokens::measured(Some(37), None, Some(0), None, None),
+        )
+        .unwrap();
+        assert_eq!(spend(), 57);
+        assert_eq!(
+            spend(),
+            provider_usage_totals_since(&conn, "anthropic", since)
+                .unwrap()
+                .total_tokens
+        );
+        assert_eq!(
+            provider_token_spend_since(&conn, "openai", since, &mut snapshot.borrow_mut()).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn spend_snapshot_observes_other_connections_and_rolling_cutoff() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ledger.sqlite");
+        let writer = Connection::open(&path).unwrap();
+        crate::sqlite::configure_connection(&writer).unwrap();
+        ensure_usage_schema(&writer).unwrap();
+        let reader = Connection::open(path).unwrap();
+        let session = Uuid::new_v4();
+        let record = |amount| {
+            insert_usage_entry(
+                &writer,
+                &entry(
+                    session,
+                    UsageOrigin::Chat,
+                    UsageTokens::measured(Some(amount), None, Some(0), None, None),
+                ),
+            )
+            .unwrap()
+        };
+        let cutoff = Utc::now() - chrono::Duration::minutes(5);
+        let early = record(50);
+        let later = record(100);
+        writer
+            .execute(
+                "update usage_ledger set occurred_at = ?1 where id = ?2",
+                params![cutoff.to_rfc3339(), early.to_string()],
+            )
+            .unwrap();
+
+        let mut previous = None;
+        let spend = |since, previous: &mut _| {
+            provider_token_spend_since(&reader, "anthropic", since, previous).unwrap()
+        };
+        let earlier = cutoff - chrono::Duration::seconds(1);
+        let later_cutoff = cutoff + chrono::Duration::seconds(1);
+        assert_eq!(spend(earlier, &mut previous), 150);
+        assert_eq!(spend(cutoff, &mut previous), 150);
+        assert_eq!(previous.as_ref().unwrap().since, earlier.to_rfc3339());
+        assert_eq!(spend(later_cutoff, &mut previous), 100);
+        assert_eq!(spend(cutoff, &mut previous), 150);
+
+        record(12);
+        assert_eq!(spend(cutoff, &mut previous), 162);
+        crate::usage_receipts::append_revision(
+            &writer,
+            later,
+            UsageTokens::unavailable(UsageReason::MissingUsage),
+        )
+        .unwrap();
+        assert_eq!(spend(cutoff, &mut previous), 62);
+
+        let writing = writer.unchecked_transaction().unwrap();
+        writing
+            .execute(
+                "delete from usage_ledger where id = ?1",
+                [early.to_string()],
+            )
+            .unwrap();
+        assert_eq!(spend(cutoff, &mut previous), 62);
+        writing.commit().unwrap();
+        assert_eq!(spend(cutoff, &mut previous), 12);
+
+        let temporary = reader.unchecked_transaction().unwrap();
+        temporary.execute("delete from usage_ledger", []).unwrap();
+        assert_eq!(
+            provider_token_spend_since(&temporary, "anthropic", cutoff, &mut previous).unwrap(),
+            0
+        );
+        temporary.rollback().unwrap();
+        assert_eq!(spend(cutoff, &mut previous), 12);
     }
 
     fn window(window_id: &str, status: &str, resets_at: Option<&str>) -> ProviderRateLimitRecord {

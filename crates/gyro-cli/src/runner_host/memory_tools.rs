@@ -11,11 +11,11 @@ use serde_json::{json, Value};
 pub(super) fn schema(id: CapabilityId) -> Option<Value> {
     let (properties, required) = match id {
         CapabilityId::MemoryRead => (
-            json!({"query":{"type":"string","maxLength":512},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":200},"raw":{"type":"boolean"},"maxBytes":{"type":"integer","minimum":1024,"maximum":49152}}),
+            json!({"query":{"type":"string","maxLength":512,"description":"Return only entries containing this text. Prefer a focused query over reading the whole file."},"offset":{"type":"integer","minimum":0,"description":"Pass nextOffset from the previous page, or 0 to start over."},"limit":{"type":"integer","minimum":1,"maximum":200,"description":"Entries on this page, default 20."},"raw":{"type":"boolean","description":"Return raw file text instead of parsed entries."},"maxBytes":{"type":"integer","minimum":1024,"maximum":49152,"description":"Result size cap in bytes. Raise it only when the default page is not enough."}}),
             vec![],
         ),
         CapabilityId::MemoryWrite => (
-            json!({"action":{"type":"string","enum":["append","forget"]},"text":{"type":"string"},"match":{"type":"string"}}),
+            json!({"action":{"type":"string","enum":["append","forget"],"description":"append adds one entry. forget removes the single entry matching match."},"text":{"type":"string","description":"The entry to remember, as one line. Required for append."},"match":{"type":"string","description":"Text that identifies exactly one existing entry. Required for forget."}}),
             vec!["action"],
         ),
         _ => return None,
@@ -112,10 +112,6 @@ pub(super) fn invoke(host: &CliRunnerHost, id: CapabilityId, args: &Value) -> Re
     };
     let expected = source.as_ref().map(|_| document.document_hash.as_str());
     let plan = plan_write(source.as_deref(), expected, operation)?;
-    let directory = workspace.join(".gyro");
-    if !directory.exists() {
-        std::fs::create_dir(&directory)?;
-    }
     // Prove the directory was not replaced by a symlink before proposing.
     let current = read_project_memory(workspace)?;
     ensure!(current == source, "project memory changed on disk; reload");
@@ -128,6 +124,12 @@ pub(super) fn invoke(host: &CliRunnerHost, id: CapabilityId, args: &Value) -> Re
         source.is_some(),
     )?;
     let approved = host.confirm_file_proposal(&proposal)?;
+    if approved {
+        let directory = workspace.join(".gyro");
+        if !directory.exists() {
+            std::fs::create_dir(&directory)?;
+        }
+    }
     let result = gyro_core::decide_mutation_proposal_with_cancellation(
         &store,
         proposal.id,

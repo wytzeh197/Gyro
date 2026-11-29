@@ -34,6 +34,52 @@ pub(crate) fn destinations(value: &serde_json::Value) -> Result<BTreeSet<String>
         .collect()
 }
 
+/// Host of a configured Git remote, in the same form as an approved destination.
+///
+/// Accepts https, ssh, and git URLs, including scp-style `git@host:path`.
+/// Local paths and any other scheme fail closed. Userinfo is never returned.
+pub(crate) fn git_remote_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty()
+        || url.contains(['\0', ' ', '\n', '\r', '\t'])
+        || url.starts_with(['/', '.', '~'])
+        || url.starts_with("file:")
+    {
+        return None;
+    }
+    let host = if let Some((scheme, rest)) = url.split_once("://") {
+        if !matches!(scheme, "https" | "ssh" | "git") {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next()?;
+        let hostport = authority
+            .rsplit_once('@')
+            .map(|(_, host)| host)
+            .unwrap_or(authority);
+        if hostport.starts_with('[') {
+            return None;
+        }
+        match hostport.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => host,
+            Some(_) => return None,
+            None => hostport,
+        }
+    } else if let Some((left, _)) = url.split_once(':') {
+        // scp-style git@github.com:org/repo.git. A slash on the left is a path.
+        if left.contains('/') {
+            return None;
+        }
+        let host = left.rsplit_once('@').map(|(_, host)| host).unwrap_or(left);
+        if host.is_empty() || host.contains(':') {
+            return None;
+        }
+        host
+    } else {
+        return None;
+    };
+    canonical_host(host)
+}
+
 fn canonical_host(host: &str) -> Option<String> {
     let labels: Vec<_> = host.split('.').collect();
     (host.len() <= 253
@@ -272,5 +318,44 @@ mod tests {
             assert!(!public_address(value.parse().unwrap()), "{value}");
         }
         assert!(public_address("1.1.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn git_remote_host_is_the_public_name_and_drops_userinfo() {
+        assert_eq!(
+            git_remote_host("https://github.com/wytzeh197/Gyro.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            git_remote_host("https://user:token@GitHub.com/org/repo").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            git_remote_host("git@github.com:wytzeh197/Gyro.git").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            git_remote_host("ssh://git@github.com:22/wytzeh197/Gyro.git").as_deref(),
+            Some("github.com")
+        );
+        for value in [
+            "https://github.com.evil.com/repo.git",
+            "http://github.com/org/repo.git",
+            "file:///Users/wytze/Gyro",
+            "/Users/wytze/Gyro",
+            "https://127.0.0.1/repo.git",
+            "https://localhost/repo.git",
+            "https://github.com%2eattacker.com/repo.git",
+        ] {
+            assert!(
+                git_remote_host(value).is_none()
+                    || git_remote_host(value).as_deref() != Some("github.com"),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            git_remote_host("https://github.com.evil.com/repo.git").as_deref(),
+            Some("github.com.evil.com")
+        );
     }
 }

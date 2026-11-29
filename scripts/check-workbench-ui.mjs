@@ -638,6 +638,9 @@ const appAndStreamSource = `${appSource}\n${providerStreamSource}`;
 const liveTerminalPaneSource = readRepoFile(
   "apps/desktop/src/live-terminal-pane.tsx",
 );
+const terminalOutputUpdatesSource = readRepoFile(
+  "apps/desktop/src/terminal-output-updates.ts",
+);
 const systemAccessBootstrapStart = appSource.indexOf("const alreadyPrompted =");
 const systemAccessRestartGuard = appSource.indexOf(
   "if (alreadyPrompted)",
@@ -677,6 +680,8 @@ const surfaceSource = [
   readRepoFile("packages/ui/src/desktop-notification-settings.tsx"),
   readRepoFile("packages/ui/src/use-chat-transcript-scroll.ts"),
   readRepoFile("packages/ui/src/chat-run-view.tsx"),
+  readRepoFile("packages/ui/src/composer-usage-layout.ts"),
+  readRepoFile("packages/ui/src/composer-usage-popover.tsx"),
   readRepoFile("packages/ui/src/settings-disclosure.tsx"),
   readRepoFile("packages/ui/src/efficiency-settings.tsx"),
 ].join("\n");
@@ -1207,7 +1212,7 @@ expect(
     desktopRustSource.includes(
       "wait_timeout(state, WORKSPACE_PREPARATION_WAIT_TIMEOUT)",
     ) &&
-    appSource.includes('workspaceWatchMode === "event" ? 20_000 : 3_000') &&
+    readRepoFile("apps/desktop/src/resource-workspace.ts").includes("polling ? 3_000 : 20_000") &&
     appSource.includes("workspacePreparationPathRef.current ===") &&
     appSource.includes("normalizeProjectPath(activeSession.workspacePath)") &&
     appSource.includes(
@@ -4897,7 +4902,7 @@ expect(
     sourceIncludes(tauriSource, "polished, scannable Markdown") &&
     sourceIncludes(tauriSource, "provider_activity_event_entry") &&
     sourceIncludes(tauriSource, "append_system_events_with_turn_id") &&
-    sourceIncludes(tauriSource, 'phase: "activity".into()') &&
+    sourceIncludes(tauriSource, 'phase: "activity"') &&
     sourceIncludes(tauriSource, "run_provider_chat_with_retry") &&
     sourceIncludes(tauriSource, "run_provider_chat_once") &&
     sourceIncludes(tauriSource, "TEXT_TRUNCATION_SUFFIX") &&
@@ -4957,8 +4962,10 @@ expect(
     sourceIncludes(tauriSource, "run_streaming_command") &&
     sourceIncludes(tauriSource, "PROVIDER_STREAM_FLUSH_INTERVAL") &&
     sourceIncludes(tauriSource, "StreamingCommandState") &&
-    coreExecutionSource.includes(".stdin(match request.stdin_file.as_ref()") &&
-    coreExecutionSource.includes("None => Stdio::null()") &&
+    coreExecutionSource.includes("run_command_with_stdin(request, cancellation, None, on_chunk)") &&
+    coreExecutionSource.includes('File::open(path).context("open execution input")') &&
+    coreExecutionSource.includes("(Some(file), _) => Stdio::from(file)") &&
+    coreExecutionSource.includes("_ => Stdio::null()") &&
     coreExecutionSource.includes("finite_stdin_delivers_large_input_and_eof") &&
     sourceIncludes(tauriSource, "sanitize_provider_text_delta") &&
     sourceIncludes(tauriSource, "extract_codex_agent_message_text") &&
@@ -5342,13 +5349,15 @@ expect(
     appSource.includes("@xterm/xterm") &&
     liveTerminalPaneSource.includes("@xterm/addon-fit") &&
     appSource.includes("selectedTerminalPaneIdRef") &&
-    appSource.includes("TERMINAL_CHAT_BUSY_POLL_INTERVAL_MS") &&
     appSource.includes(
       "const terminalPanePollKey = liveTerminalPaneIds.join",
     ) &&
-    appSource.includes("isActiveSessionSending") &&
-    appSource.includes("const pollInterval = isActiveSessionSending") &&
-    appSource.includes('document.addEventListener("visibilitychange"') &&
+    appSource.includes("return watchTerminalOutput(") &&
+    terminalOutputUpdatesSource.includes("gyro://terminal-output-changed") &&
+    sourceIncludes(tauriSource, 'emit_to("main", "gyro://terminal-output-changed"') &&
+    sourceIncludes(tauriSource, "publish_terminal_updates(app.handle().clone())") &&
+    terminalOutputUpdatesSource.includes("RECONCILE_INTERVAL_MS") &&
+    terminalOutputUpdatesSource.includes('document.addEventListener("visibilitychange"') &&
     appSource.includes("selectedPaneId === snapshot.paneId") &&
     appSource.includes("knownOutputRevision") &&
     appSource.includes("terminalOutputRevisionRef") &&
@@ -5592,6 +5601,19 @@ expect(
       readRepoFile("packages/ui/src/workspace-sidebar.tsx").indexOf(
         'className="gyro-sidebar-actions gyro-sidebar-quick-actions"',
       ) &&
+    readRepoFile("packages/ui/src/workspace-sidebar.tsx").includes(
+      'className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "artifacts" ? " is-active" : ""}`}',
+    ) &&
+    readRepoFile("packages/ui/src/workspace-sidebar.tsx").includes(
+      "<Shapes size={15} />",
+    ) &&
+    readRepoFile("packages/ui/src/workspace-sidebar.tsx").includes(
+      "<span>Artifacts</span>",
+    ) &&
+    surfaceSource.includes("<Shapes size={18} />") &&
+    surfaceSource.includes('label="Artifacts"') &&
+    surfaceSource.includes("onOpenArtifacts={onOpenWorkspaceArtifacts}") &&
+    readRepoFile("packages/ui/src/workspace-sidebar.tsx").includes('onSelectDestination("artifacts")') &&
     surfaceSource.includes("gyro-sidebar-project-chat-list") &&
     surfaceSource.includes("gyro-sidebar-small-title") &&
     surfaceSource.includes("collapsedProjectIds") &&
@@ -7296,6 +7318,13 @@ expect(
     styleSource.includes(".gyro-model-rail-tile.is-disconnected") &&
     styleSource.includes(".gyro-model-rail-tile.is-in-use::after") &&
     styleSource.includes(".gyro-model-rail-divider") &&
+    // Switching providers must not resize the card. The list scrolls instead.
+    styleSource.includes("--gyro-model-rail-height:") &&
+    styleSource.includes("height: var(--gyro-model-rail-height);") &&
+    styleSource.includes("max-height: var(--gyro-model-rail-height);") &&
+    /\.gyro-model-rail-list,\s*\.gyro-model-rail-dropdown\s*\{[^}]*overflow-y:\s*auto/.test(
+      styleSource,
+    ) &&
     !surfaceSource.includes('title="Model & effort"') &&
     !appSource.includes('"Model selected"') &&
     appSource.includes("{ notifySuccess: false }"),
@@ -7962,10 +7991,10 @@ expect(
     sourceIncludes(appSource, "fullAccess: true") &&
     sourceIncludes(
       desktopRustSource,
-      "crate::chat_permissions::permits(&app, &session, store.paths())",
+      "crate::chat_permissions::bind_execution_access(",
     ) &&
     sourceIncludes(desktopRustSource, "request.full_access = false") &&
-    sourceIncludes(desktopRustSource, "request.full_access = true") &&
+    sourceIncludes(readRepoFile("apps/desktop/src-tauri/src/chat_permissions.rs"), "request.full_access = true") &&
     sourceIncludes(desktopRustSource, '"danger-full-access"') &&
     readRepoFile("crates/gyro-core/src/provider_permissions.rs").includes(
       '"type": "dangerFullAccess"',
@@ -8430,13 +8459,13 @@ expect(
 expect(
   (styleSource.match(/--gyro-motion:/g) ?? []).length === 1 &&
     styleSource.includes(
-      "--gyro-premium-hairline: rgba(255, 255, 255, 0.09)",
+      "--gyro-premium-hairline: rgba(255, 255, 255, 0.14)",
     ) &&
     styleSource.includes("--gyro-radius-md: 8px") &&
     styleSource.includes(
       "--gyro-motion: calc(130ms * var(--gyro-motion-factor, 1))",
     ) &&
-    styleSource.includes("--gyro-app: #1e1e1d") &&
+    styleSource.includes("--gyro-app: #121213") &&
     styleSource.includes("--gyro-pane: var(--gyro-app)") &&
     styleSource.includes("--gyro-hero-composer: var(--gyro-surface)") &&
     styleSource.includes("--gyro-user-main: #ffffff") &&
@@ -8661,9 +8690,8 @@ expect(
     surfaceSource.includes('onSelectWorkspaceLayout("code")') &&
     surfaceSource.includes("onSelectFile?.(entry.selection.path)") &&
     appSource.includes("files={visibleWorkspaceFiles}") &&
-    appSource.includes(
-      "recentFilePaths={workbench.ide.tabs.map((tab) => tab.path)}",
-    ),
+    appSource.includes("recentFilePaths={paletteFilePaths}") &&
+    sourceIncludes(appSource, "useMemo(() => fileTabs.map((tab) => tab.path), [fileTabs])"),
   "Global search should provide a Workspace Quick Open path that prioritizes open files and routes selections into the code surface.",
 );
 
@@ -8704,7 +8732,7 @@ expect(
       "terminal.options.theme = terminalThemeFor(theme)",
     ) &&
     liveTerminalPaneSource.includes('background: "#f5f5f5"') &&
-    liveTerminalPaneSource.includes('background: "#141414"') &&
+    liveTerminalPaneSource.includes('background: "#0f0f10"') &&
     liveTerminalPaneSource.includes('brightMagenta: "#d19aff"') &&
     liveTerminalPaneSource.includes('brightYellow: "#ffd166"'),
   "System, dark, and light preferences should resolve before live terminals update their palette in place.",
@@ -8769,10 +8797,10 @@ expect(
 expect(
   monacoEditorSource.includes("createMonacoTheme(mode)") &&
     readRepoFile("packages/ui/src/editor/themes/workspace-colors.ts").includes(
-      '"editor.background": "#141414"',
+      '"editor.background": "#0f0f10"',
     ) &&
     readRepoFile("packages/ui/src/editor/themes/workspace-colors.ts").includes(
-      '"editor.lineHighlightBackground": "#1C1C1C"',
+      '"editor.lineHighlightBackground": "#18181b"',
     ) &&
     appSource.includes(
       "stickyScroll: { enabled: !limited, maxLineCount: 3 }",

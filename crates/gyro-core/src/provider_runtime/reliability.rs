@@ -24,6 +24,7 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         || error.contains(RETRY_EXHAUSTED)
         || error.contains(CONTINUATION_UNAVAILABLE)
         || is_stale_resume_error(error)
+        || kimi_subscription_denied(&normalized)
         || crate::is_workspace_unavailable_error(error)
         || is_hopeless_provider_timeout(error)
         || [
@@ -65,6 +66,17 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         ]
         .iter()
         .any(|status| normalized.contains(status))
+}
+
+fn kimi_subscription_denied(normalized: &str) -> bool {
+    normalized.contains("subscription does not have access to kimi code")
+}
+
+#[test]
+fn kimi_subscription_denial_does_not_prompt_reauthentication() {
+    let error = "Authentication required: 403 Your current subscription does not have access to Kimi Code right now.";
+    assert_eq!(provider_failure_recovery(error).0, "provider-config");
+    assert!(!is_transient_provider_error(error));
 }
 
 pub fn is_rate_limit_error(error: &str) -> bool {
@@ -110,7 +122,11 @@ pub fn configured_tool_rounds() -> Option<usize> {
     let config = GyroPaths::for_current_user()
         .ok()
         .and_then(|paths| GyroConfig::load(&paths).ok())?;
-    (config.usage_guard.max_tool_rounds > 0).then_some(config.usage_guard.max_tool_rounds)
+    tool_round_limit(&config.usage_guard)
+}
+
+pub(crate) fn tool_round_limit(guard: &crate::UsageGuardConfig) -> Option<usize> {
+    (guard.max_tool_rounds > 0).then_some(guard.max_tool_rounds)
 }
 
 /// Reserve one final response after the work budget so users retain a useful
@@ -371,6 +387,12 @@ pub fn provider_failure_recovery(error: &str) -> (&'static str, &'static str) {
         return (
             "provider-config",
             "Ask your organization administrator to enable Claude Code subscription access, or explicitly configure API-key access in Settings > Providers.",
+        );
+    }
+    if kimi_subscription_denied(&normalized) {
+        return (
+            "provider-config",
+            "Enable Kimi Code access for the signed-in account or choose another provider.",
         );
     }
     if normalized.contains("macos keychain") {

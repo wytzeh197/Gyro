@@ -19,6 +19,46 @@ pub(super) fn value<T: Serialize>(value: T) -> Result<Value, String> {
 pub(super) fn execute(runtime: &Runtime, peer: &str, request: &Request) -> Result<Value, String> {
     match &request.operation {
         Operation::Hello => hello(runtime),
+        Operation::ProjectTool {
+            session_id,
+            tool,
+            action,
+            root_id,
+            payload,
+        } => super::workbench::execute(
+            runtime,
+            session_id,
+            tool,
+            action,
+            root_id.as_deref(),
+            payload.as_ref(),
+        ),
+        Operation::WorkspaceCatalog => workspace_catalog(runtime),
+        Operation::FocusedSession => {
+            let focused = runtime
+                .app
+                .state::<super::RemoteAccess>()
+                .focused_session
+                .lock()
+                .map_err(err)?
+                .as_ref()
+                .copied();
+            let Some(id) = focused else {
+                return Ok(Value::Null);
+            };
+            let id = id.to_string();
+            // A local focus may point to a private or removed session.
+            let Ok(session) = runtime.session(&id) else {
+                return Ok(Value::Null);
+            };
+            let project = runtime
+                .store
+                .projects()
+                .map_err(err)?
+                .into_iter()
+                .find(|p| runtime.store.belongs(&id, &session.workspace_path, p));
+            Ok(project.map_or(Value::Null, |p| json!({"projectId":p.id, "sessionId":id})))
+        }
         Operation::Projects => value(runtime.store.projects().map_err(err)?),
         Operation::Sessions { project_id } => {
             let project = runtime.store.project(project_id).map_err(err)?;
@@ -114,6 +154,7 @@ pub(super) fn execute(runtime: &Runtime, peer: &str, request: &Request) -> Resul
                     .map_err(err)?,
             )
         }
+        Operation::DeleteSession { session_id } => delete_session(runtime, session_id),
         Operation::SetModel { session_id, model } => {
             validate_model(model)?;
             let updated = open_store()?
@@ -171,13 +212,32 @@ pub(super) fn execute(runtime: &Runtime, peer: &str, request: &Request) -> Resul
                 .map_err(err)?
                 .claim(session_id, peer, true)?,
         ),
-        Operation::RequestControl { session_id } => value(
-            runtime
+        Operation::RequestControl { session_id } => {
+            let control = runtime
                 .controls
                 .lock()
                 .map_err(err)?
-                .request(session_id, peer)?,
-        ),
+                .request(session_id, peer)?;
+            let _ = runtime.app.emit("gyro://remote-access-changed", ());
+            #[cfg(debug_assertions)]
+            let notify = !runtime.fixture;
+            #[cfg(not(debug_assertions))]
+            let notify = true;
+            if notify {
+                let peer_name = runtime
+                    .store
+                    .peers()
+                    .ok()
+                    .and_then(|peers| peers.into_iter().find(|p| p.id == peer).map(|p| p.name))
+                    .unwrap_or_else(|| "A paired device".into());
+                crate::desktop_notifications::notify_remote_access_request(
+                    &runtime.app,
+                    "control",
+                    &peer_name,
+                );
+            }
+            value(control)
+        }
         Operation::TransferControl {
             session_id,
             peer_id,
@@ -276,6 +336,62 @@ struct RemoteModelDetails {
     profile: crate::model_catalog::CatalogModelProfile,
 }
 
+fn workspace_catalog(runtime: &Runtime) -> Result<Value, String> {
+    let scope = runtime.store.catalog_scope().map_err(err)?;
+    let projects = &scope.projects;
+    let focused = runtime
+        .app
+        .try_state::<super::RemoteAccess>()
+        .and_then(|state| state.focused_session.lock().ok().and_then(|id| *id));
+    let running = runtime
+        .app
+        .state::<ProviderCancellationManager>()
+        .flags
+        .lock()
+        .map_err(err)?
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
+    let mut groups = projects.iter().map(|_| Vec::new()).collect::<Vec<_>>();
+    let mut active = None;
+    for session in open_store()?.list_sessions().map_err(err)? {
+        if session.parent_session_id.is_some() {
+            continue;
+        }
+        let id = session.id.to_string();
+        let Ok(primary) = session.workspace_path.canonicalize() else {
+            continue;
+        };
+        if !scope.authorizes(&id, &primary)
+            || session.workspace_identity.roots.iter().any(|root| {
+                root.path != session.workspace_path
+                    && !root
+                        .path
+                        .canonicalize()
+                        .is_ok_and(|path| scope.authorizes(&id, &path))
+            })
+        {
+            continue;
+        }
+        for (project, group) in projects.iter().zip(groups.iter_mut()) {
+            if scope.belongs(&id, &primary, project) {
+                if Some(session.id) == focused {
+                    active = Some(json!({"projectId": project.id, "sessionId": id}));
+                }
+                let mut row = value(&session)?;
+                row["running"] = json!(running.contains(&id));
+                group.push(row);
+            }
+        }
+    }
+    let projects = projects
+        .iter()
+        .zip(groups)
+        .map(|(project, sessions)| json!({"project":project, "sessions":sessions}))
+        .collect::<Vec<_>>();
+    Ok(json!({"projects":projects, "active":active}))
+}
+
 fn hello(runtime: &Runtime) -> Result<Value, String> {
     let paths = gyro_core::GyroPaths::for_current_user().map_err(err)?;
     let config = gyro_core::GyroConfig::load(&paths).map_err(err)?;
@@ -294,8 +410,13 @@ fn hello(runtime: &Runtime) -> Result<Value, String> {
         }).collect::<Vec<_>>();
         json!({"id":p.id,"displayName":p.display_name,"models":models,"modelDetails":model_details,"defaultModelId":p.default_model_id,"kind":p.kind,"runtimeStatus":status})
     }).collect::<Vec<_>>();
+    let host_id = runtime
+        .node
+        .get()
+        .ok_or_else(|| "Device networking is not ready".to_string())?
+        .id();
     Ok(
-        json!({"protocol":1,"hostId":runtime.node.get().unwrap().id(),"name":runtime.store.settings().map_err(err)?.name,"providers":providers,"selectedProviderId":config.selected_provider_id,"fullAccess":config.full_access,"requireCommandApproval":config.require_command_approval,"requireFileEditApproval":config.require_file_edit_approval,"capabilities":["liveCatchup","liveCheckpoint","terminalPush","chat","files","git","terminal","approvals","questions","worktrees","sessionModel","attachments","imagePreviews","chatModes"],"experimental":true}),
+        json!({"protocol":1,"hostId":host_id,"name":runtime.store.settings().map_err(err)?.name,"providers":providers,"selectedProviderId":config.selected_provider_id,"fullAccess":config.full_access,"requireCommandApproval":config.require_command_approval,"requireFileEditApproval":config.require_file_edit_approval,"capabilities":["projectWorkbench","multiWatch","workspaceCatalog","liveCatchup","liveCheckpoint","terminalPush","chat","files","git","terminal","approvals","questions","worktrees","sessionModel","deleteSession","attachments","imagePreviews","chatModes"],"experimental":true}),
     )
 }
 fn validate_model(model: &ModelChoice) -> Result<(), String> {
@@ -387,6 +508,7 @@ fn submit(
         model_id: Some(model.model_id.clone()),
         model_label: None,
         reasoning_effort: model.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: config.require_command_approval,
         require_file_edit_approval: config.require_file_edit_approval,
         full_access: config.full_access,
@@ -441,15 +563,41 @@ fn submit(
     }
     let app = runtime.app.clone();
     let session = session_id.to_string();
+    let keep_awake = runtime.keep_awake.acquire();
+    let _ = app.emit("gyro://remote-access-changed", ());
     tauri::async_runtime::spawn_blocking(move || {
         let _reservation = reservation;
+        let _keep_awake = keep_awake;
         if let Err(error) = crate::goal_runner::run(app.clone(), request, None) {
             if let Ok(store) = open_store() {
                 let _=store.append_event(parse_uuid(&session).unwrap(),gyro_core::SessionEventKind::SystemEvent,"Remote run failed",json!({"kind":"remote-run-error","error":gyro_core::sanitize_harness_text(&error)}));
             }
         }
+        drop(_keep_awake);
+        let _ = app.emit("gyro://remote-access-changed", ());
     });
     Ok(json!({"accepted":true,"event":event,"turnId":turn_id}))
+}
+fn delete_session(runtime: &Runtime, session_id: &str) -> Result<Value, String> {
+    let parsed = parse_uuid(session_id)?;
+    let _ = crate::features::workflow_execution::commands::stop_for_source(&runtime.app, parsed);
+    let reservation =
+        crate::provider_run_cleanup::ProviderRunReservation::reserve(&runtime.app, session_id)
+            .map_err(|_| "Stop the active run before deleting this session".to_string())?;
+    let deleted = crate::sessions::commands::delete_session_blocking(session_id.to_string())?;
+    drop(reservation);
+    if deleted {
+        runtime.close_terminals(|t| t.session == session_id);
+        if let Ok(mut controls) = runtime.controls.lock() {
+            controls.remove_session(session_id);
+        }
+        if let Ok(mut live) = runtime.live_events.lock() {
+            live.remove(session_id);
+        }
+        let _ = runtime.store.remove_scope(session_id);
+        let _ = runtime.app.emit("gyro://remote-access-changed", ());
+    }
+    Ok(json!({ "deleted": deleted }))
 }
 fn snapshot(
     runtime: &Runtime,

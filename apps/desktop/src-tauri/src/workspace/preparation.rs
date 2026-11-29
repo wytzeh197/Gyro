@@ -392,7 +392,7 @@ pub(crate) fn prepare_workspace_impl(
     );
     Ok(WorkspacePreparationSnapshot {
         progress,
-        files: tree.files,
+        files: tree.files.clone(),
         source_control,
         branches,
         tasks,

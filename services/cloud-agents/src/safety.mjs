@@ -233,57 +233,63 @@ export async function checkedPushBody(stream, branch) {
   let buffer = new Uint8Array(0),
     offset = 0,
     commands = 0;
-  for (;;) {
-    while (buffer.length >= offset + 4) {
-      const header = new TextDecoder().decode(
-        buffer.subarray(offset, offset + 4),
-      );
-      if (!/^[0-9a-f]{4}$/.test(header)) throw new ApiError(403, "push_denied");
-      const length = parseInt(header, 16);
-      if (length === 0) {
-        if (!commands) throw new ApiError(403, "push_denied");
-        return new ReadableStream({
-          start(c) {
-            c.enqueue(buffer);
-          },
-          async pull(c) {
-            const item = await reader.read();
-            if (item.done) c.close();
-            else c.enqueue(item.value);
-          },
-          cancel(reason) {
-            return reader.cancel(reason);
-          },
-        });
-      }
-      if (length < 4 || offset + length > 65536)
-        throw new ApiError(403, "push_denied");
-      if (buffer.length < offset + length) break;
-      const line = new TextDecoder()
-        .decode(buffer.subarray(offset + 4, offset + length))
-        .split("\0")[0]
-        .trim();
-      const match =
-        /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (refs\/heads\/[^\s]+)$/.exec(
-          line,
+  try {
+    for (;;) {
+      while (buffer.length >= offset + 4) {
+        const header = new TextDecoder().decode(
+          buffer.subarray(offset, offset + 4),
         );
-      if (
-        !match ||
-        match[3] !== `refs/heads/${branch}` ||
-        /^0+$/.test(match[2])
-      )
-        throw new ApiError(403, "push_denied");
-      commands++;
-      offset += length;
+        if (!/^[0-9a-f]{4}$/.test(header))
+          throw new ApiError(403, "push_denied");
+        const length = parseInt(header, 16);
+        if (length === 0) {
+          if (!commands) throw new ApiError(403, "push_denied");
+          return new ReadableStream({
+            start(c) {
+              c.enqueue(buffer);
+            },
+            async pull(c) {
+              const item = await reader.read();
+              if (item.done) c.close();
+              else c.enqueue(item.value);
+            },
+            cancel(reason) {
+              return reader.cancel(reason);
+            },
+          });
+        }
+        if (length < 4 || offset + length > 65536)
+          throw new ApiError(403, "push_denied");
+        if (buffer.length < offset + length) break;
+        const line = new TextDecoder()
+          .decode(buffer.subarray(offset + 4, offset + length))
+          .split("\0")[0]
+          .trim();
+        const match =
+          /^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (refs\/heads\/[^\s]+)$/.exec(
+            line,
+          );
+        if (
+          !match ||
+          match[3] !== `refs/heads/${branch}` ||
+          /^0+$/.test(match[2])
+        )
+          throw new ApiError(403, "push_denied");
+        commands++;
+        offset += length;
+      }
+      if (buffer.length >= 65536) throw new ApiError(403, "push_denied");
+      const item = await reader.read();
+      if (item.done) throw new ApiError(403, "push_denied");
+      // Fetch chunks are bounded by the runtime; the pack itself is not buffered.
+      const next = new Uint8Array(buffer.length + item.value.length);
+      next.set(buffer);
+      next.set(item.value, buffer.length);
+      buffer = next;
     }
-    if (buffer.length >= 65536) throw new ApiError(403, "push_denied");
-    const item = await reader.read();
-    if (item.done) throw new ApiError(403, "push_denied");
-    // Fetch chunks are bounded by the runtime; the pack itself is not buffered.
-    const next = new Uint8Array(buffer.length + item.value.length);
-    next.set(buffer);
-    next.set(item.value, buffer.length);
-    buffer = next;
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
   }
 }
 

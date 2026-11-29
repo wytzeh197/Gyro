@@ -1,17 +1,21 @@
 import { humanModelName } from "./model-name.ts";
+import { modelRoleTargetKey, normalizeModelRoleTarget } from "./model-roles.ts";
 import {
   getProviderModel,
   isProviderRuntimeUsable,
   providerDefaultModelId,
   providersForConfig,
+  reasoningEffortLabel,
 } from "./provider-catalog.ts";
 import type {
   CouncilConfig,
   CouncilPreset,
   GyroConfig,
   ModelProviderConfig,
+  ModelRoleTarget,
   ProviderId,
   ProviderStatus,
+  ReasoningEffort,
 } from "./types";
 
 /**
@@ -148,14 +152,38 @@ export function builtInCouncilPreset(id: string): CouncilPreset | undefined {
   return preset ? { ...preset } : undefined;
 }
 
+/** Ordered seat targets for a preset, migrating legacy provider/model maps. */
+export function councilPresetSeats(preset: CouncilPreset): ModelRoleTarget[] {
+  if (preset.seats?.length) {
+    return preset.seats
+      .map((seat) => normalizeModelRoleTarget(seat))
+      .filter((seat): seat is ModelRoleTarget => Boolean(seat));
+  }
+  return preset.seatProviderIds
+    .map((providerId) =>
+      normalizeModelRoleTarget({
+        providerId,
+        modelId: preset.seatModelIds?.[providerId] ?? null,
+      }),
+    )
+    .filter((seat): seat is ModelRoleTarget => Boolean(seat));
+}
+
 function presetShape(preset: CouncilPreset) {
+  const seats = councilPresetSeats(preset);
   return JSON.stringify({
     name: preset.name.trim(),
     description: (preset.description ?? "").trim(),
-    seats: preset.seatProviderIds,
-    models: preset.seatProviderIds.map((id) => preset.seatModelIds?.[id] ?? null),
+    seats: seats.map((seat) => ({
+      providerId: seat.providerId,
+      modelId: seat.modelId ?? null,
+      reasoningEffort: seat.reasoningEffort ?? null,
+      fastMode: seat.fastMode ?? null,
+    })),
     synth: preset.synthesizerProviderId,
     synthModel: preset.synthesizerModelId ?? null,
+    synthEffort: preset.synthesizerReasoningEffort ?? null,
+    synthFast: preset.synthesizerFastMode ?? null,
   });
 }
 
@@ -168,14 +196,16 @@ export function isEditedBuiltInCouncilPreset(preset: CouncilPreset): boolean {
 /** Why a preset cannot be saved, or undefined when it can. */
 export function councilPresetProblem(preset: CouncilPreset): string | undefined {
   if (!preset.name.trim()) return "Give the preset a name.";
-  if (preset.seatProviderIds.length < COUNCIL_MIN_SEATS) {
+  const seats = councilPresetSeats(preset);
+  if (seats.length < COUNCIL_MIN_SEATS) {
     return `A council needs at least ${COUNCIL_MIN_SEATS} seats.`;
   }
-  if (preset.seatProviderIds.length > COUNCIL_MAX_SEATS) {
+  if (seats.length > COUNCIL_MAX_SEATS) {
     return `A council holds at most ${COUNCIL_MAX_SEATS} seats.`;
   }
-  if (new Set(preset.seatProviderIds).size !== preset.seatProviderIds.length) {
-    return "Each seat needs a different provider.";
+  const uniqueKeys = new Set(seats.map(modelRoleTargetKey));
+  if (uniqueKeys.size !== seats.length) {
+    return "Each seat needs a distinct model, effort, or speed.";
   }
   if (!preset.synthesizerProviderId) return "Pick who writes the final answer.";
   return undefined;
@@ -194,19 +224,29 @@ export function newCouncilPresetId(name: string, presets: CouncilPreset[]) {
   return id;
 }
 
-/** Keep only the model choices of providers that still have a seat. */
+/** Keep only the model choices of seats that remain in the preset. */
 export function cleanCouncilPreset(preset: CouncilPreset): CouncilPreset {
+  const seats = councilPresetSeats(preset);
+  const seatProviderIds = seats.map((seat) => seat.providerId);
   const seatModelIds: Record<string, string | null> = {};
-  for (const id of preset.seatProviderIds) {
-    const model = preset.seatModelIds?.[id];
-    if (model) seatModelIds[id] = model;
+  for (const seat of seats) {
+    if (seat.modelId && !(seat.providerId in seatModelIds)) {
+      seatModelIds[seat.providerId] = seat.modelId;
+    }
   }
   return {
     ...preset,
     name: preset.name.trim(),
     description: preset.description?.trim() || undefined,
+    seatProviderIds,
     seatModelIds,
+    seats,
     synthesizerModelId: preset.synthesizerModelId || null,
+    synthesizerReasoningEffort: preset.synthesizerReasoningEffort || null,
+    synthesizerFastMode:
+      typeof preset.synthesizerFastMode === "boolean"
+        ? preset.synthesizerFastMode
+        : null,
     toolPolicy: "none",
   };
 }
@@ -272,6 +312,8 @@ export type CouncilSeatRequest = {
   providerLabel?: string;
   modelId?: string | null;
   modelLabel?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  fastMode?: boolean | null;
 };
 
 export type CouncilSeatResolution = {
@@ -280,6 +322,8 @@ export type CouncilSeatResolution = {
   synthesizerProviderLabel?: string;
   synthesizerModelId?: string | null;
   synthesizerModelLabel?: string | null;
+  synthesizerReasoningEffort?: ReasoningEffort | null;
+  synthesizerFastMode?: boolean | null;
   presetId: string;
   presetName: string;
   error?: string;
@@ -321,17 +365,29 @@ export function toggleCouncilActivePreset(
 function seatRequest(
   provider: ModelProviderConfig,
   preferredModelId?: string | null,
+  reasoningEffort?: ReasoningEffort | null,
+  fastMode?: boolean | null,
 ): CouncilSeatRequest {
   const modelId =
     preferredModelId ??
     provider.defaultModelId ??
     providerDefaultModelId(provider);
   const model = getProviderModel(provider, modelId ?? undefined);
+  const baseLabel = model?.displayName ?? humanModelName(modelId) ?? null;
+  const suffixParts: string[] = [];
+  if (fastMode) suffixParts.push("fast");
+  if (reasoningEffort) suffixParts.push(reasoningEffortLabel(reasoningEffort));
+  const modelLabel =
+    baseLabel && suffixParts.length
+      ? `${baseLabel} · ${suffixParts.join(" · ")}`
+      : baseLabel;
   return {
     providerId: provider.id,
     providerLabel: provider.displayName,
     modelId: modelId ?? null,
-    modelLabel: model?.displayName ?? humanModelName(modelId) ?? null,
+    modelLabel,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(typeof fastMode === "boolean" ? { fastMode } : {}),
   };
 }
 
@@ -348,17 +404,26 @@ export function resolveCouncilSeatRequests(
     readyProviders.map((provider) => [provider.id, provider] as const),
   );
   const maxSeats = council.maxSeats;
-  // Loaded presets merge in order. A provider sits once, with the model of the
-  // first preset that seats it, because one run cannot hold a provider twice.
+  // Loaded presets merge in order; duplicate (provider, model, effort, fast)
+  // seats are collapsed while distinct models/efforts on the same provider stay.
   const seatProviders: CouncilSeatRequest[] = [];
+  const seenKeys = new Set<string>();
   for (const preset of presets) {
-    for (const id of preset.seatProviderIds) {
-      const provider = readyById.get(id as ProviderId);
-      if (!provider || seatProviders.some((seat) => seat.providerId === id)) {
-        continue;
-      }
+    for (const target of councilPresetSeats(preset)) {
+      const provider = readyById.get(target.providerId as ProviderId);
+      if (!provider) continue;
+      const key = modelRoleTargetKey(target);
+      if (seenKeys.has(key)) continue;
       if (seatProviders.length >= maxSeats) break;
-      seatProviders.push(seatRequest(provider, preset.seatModelIds?.[id]));
+      seenKeys.add(key);
+      seatProviders.push(
+        seatRequest(
+          provider,
+          target.modelId,
+          target.reasoningEffort,
+          target.fastMode,
+        ),
+      );
     }
   }
 
@@ -376,7 +441,7 @@ export function resolveCouncilSeatRequests(
       presetId,
       presetName,
       error:
-        "Council needs at least two ready providers. Connect more providers or pick a different preset.",
+        "Council needs at least two ready seats. Connect more providers or pick a preset with two models.",
     };
   }
 
@@ -397,13 +462,26 @@ export function resolveCouncilSeatRequests(
       error: "Council synthesizer provider is not ready.",
     };
   }
+  const useLeadSynth = !chosen && synthProvider.id === lead.synthesizerProviderId;
+  const synthEffort = chosen
+    ? council.synthesizer?.reasoningEffort
+    : useLeadSynth
+      ? lead.synthesizerReasoningEffort
+      : undefined;
+  const synthFast = chosen
+    ? council.synthesizer?.fastMode
+    : useLeadSynth
+      ? lead.synthesizerFastMode
+      : undefined;
   const synth = seatRequest(
     synthProvider,
     chosen
       ? council.synthesizer?.modelId
-      : synthProvider.id === lead.synthesizerProviderId
+      : useLeadSynth
         ? lead.synthesizerModelId
         : undefined,
+    synthEffort,
+    synthFast,
   );
 
   return {
@@ -412,6 +490,10 @@ export function resolveCouncilSeatRequests(
     synthesizerProviderLabel: synthProvider.displayName,
     synthesizerModelId: synth.modelId,
     synthesizerModelLabel: synth.modelLabel,
+    ...(synthEffort ? { synthesizerReasoningEffort: synthEffort } : {}),
+    ...(typeof synthFast === "boolean"
+      ? { synthesizerFastMode: synthFast }
+      : {}),
     presetId,
     presetName,
   };

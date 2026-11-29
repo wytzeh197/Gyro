@@ -10,7 +10,7 @@ use std::{
 };
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceWatchManager {
-    pub(crate) snapshots: Arc<Mutex<HashMap<PathBuf, WorkspaceTreeSnapshot>>>,
+    pub(crate) snapshots: Arc<Mutex<HashMap<PathBuf, Arc<WorkspaceTreeSnapshot>>>>,
     pub(crate) watchers: Arc<Mutex<HashMap<PathBuf, RecommendedWatcher>>>,
     pub(crate) rescan_state: Arc<Mutex<WorkspaceRescanState>>,
     pub(crate) next_generation: Arc<AtomicU64>,

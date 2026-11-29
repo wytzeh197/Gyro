@@ -320,13 +320,17 @@ impl Drop for LanguageServerProcess {
 
 #[tauri::command]
 pub async fn lsp_start(
+    app: tauri::AppHandle,
     request: LspStartRequest,
     manager: tauri::State<'_, LanguageServerManager>,
 ) -> Result<LspSessionResult, String> {
     let manager = manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.start(request).map_err(to_string))
-        .await
-        .map_err(|error| format!("language server start worker failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        manager.start(request).map_err(to_string)
+    })
+    .await
+    .map_err(|error| format!("language server start worker failed: {error}"))?
 }
 
 #[tauri::command]

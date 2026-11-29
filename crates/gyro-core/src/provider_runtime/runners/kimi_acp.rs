@@ -3,11 +3,11 @@ use crate::provider_runtime::{
         emit_provider_activity_event, emit_provider_chat_event, emit_provider_context_usage,
         RunnerHost,
     },
-    limits::PROVIDER_CHAT_MAX_RUNTIME_SECS,
+    limits::{PROVIDER_CHAT_INACTIVITY_TIMEOUT_SECS, PROVIDER_CHAT_MAX_RUNTIME_SECS},
     native_args::build_grok_acp_program_args,
     support::{
         provider_billed_usage_from_acp_tokens, provider_chat_cwd, provider_output_summary,
-        sanitize_provider_approval_details,
+        provider_stream_failure_detail, sanitize_provider_approval_details,
     },
     types::{
         ChatMode, PromptTurn, ProviderActivity, ProviderApprovalDecision, ProviderChatRequest,
@@ -22,6 +22,7 @@ use crate::{
 use anyhow::Context;
 use base64::Engine;
 use std::{
+    io::Write,
     path::Path,
     sync::{atomic::AtomicBool, Arc, Mutex},
     time::Duration,
@@ -35,6 +36,30 @@ pub struct AcpProviderRuntime {
     pub cursor_kind: &'static str,
     pub default_model: &'static str,
     pub runner: &'static str,
+}
+
+fn normalize_acp_activity_path(workspace: &Path, raw: &str) -> String {
+    let candidate = Path::new(raw);
+    if let Ok(rel) = candidate.strip_prefix(workspace) {
+        let text = rel.to_string_lossy().replace('\\', "/");
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if candidate.is_absolute() {
+        if let (Ok(canonical_ws), Ok(canonical_target)) = (
+            std::fs::canonicalize(workspace),
+            std::fs::canonicalize(candidate),
+        ) {
+            if let Ok(rel) = canonical_target.strip_prefix(&canonical_ws) {
+                let text = rel.to_string_lossy().replace('\\', "/");
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+        }
+    }
+    raw.to_string()
 }
 
 fn merge_acp_tool_activity(
@@ -119,75 +144,36 @@ mod activity_tests {
         assert_eq!(update.file_counts, Some((3, 1)));
         assert_eq!(update.status, "done");
     }
+
+    #[test]
+    fn normalize_acp_activity_path_strips_workspace_prefix() {
+        let ws = Path::new("/Users/wytze/Gyro");
+        assert_eq!(
+            normalize_acp_activity_path(ws, "/Users/wytze/Gyro/packages/ui/src/surfaces.tsx"),
+            "packages/ui/src/surfaces.tsx"
+        );
+        assert_eq!(
+            normalize_acp_activity_path(ws, "packages/ui/src/surfaces.tsx"),
+            "packages/ui/src/surfaces.tsx"
+        );
+        assert_eq!(
+            normalize_acp_activity_path(ws, "/tmp/outside.txt"),
+            "/tmp/outside.txt"
+        );
+    }
 }
 
 pub fn acp_provider_runtime(provider_id: &str) -> Option<AcpProviderRuntime> {
-    match provider_id {
-        "kimi" => Some(AcpProviderRuntime {
-            label: "Kimi",
-            program: "kimi",
-            args: &["acp"],
-            auth_methods: &["login"],
-            cursor_kind: "kimi-acp-session",
-            default_model: "k3",
-            runner: "kimi-acp",
-        }),
-        "xai" => Some(AcpProviderRuntime {
-            label: "xAI",
-            program: "grok",
-            // Grok ACP agent entry: --no-leader keeps Grok in ACP
-            // client mode. Model/effort are appended dynamically when set.
-            args: &[
-                "--no-auto-update",
-                "--permission-mode",
-                "default",
-                "agent",
-                "--no-leader",
-                "stdio",
-            ],
-            auth_methods: &["xai.api_key", "cached_token"],
-            cursor_kind: "xai-acp-session",
-            default_model: "grok-4.7",
-            runner: "grok-acp",
-        }),
-        "gemini" => Some(AcpProviderRuntime {
-            label: "Gemini",
-            program: "gemini",
-            args: &["--acp"],
-            auth_methods: &["oauth-personal", "gemini-api-key", "vertex-ai", "login"],
-            cursor_kind: "gemini-acp-session",
-            default_model: "gemini-default",
-            runner: "gemini-acp",
-        }),
-        "cursor" => Some(AcpProviderRuntime {
-            label: "Cursor",
-            args: &["acp"],
-            auth_methods: &["cursor_login"],
-            cursor_kind: "cursor-acp-session",
-            default_model: "cursor-default",
-            program: "cursor-agent",
-            runner: "cursor-acp",
-        }),
-        "opencode" => Some(AcpProviderRuntime {
-            label: "OpenCode",
-            args: &["acp"],
-            auth_methods: &["opencode-login"],
-            cursor_kind: "opencode-acp-session",
-            default_model: "opencode-default",
-            program: "opencode",
-            runner: "opencode-acp",
-        }),
-        "antigravity" => Some(AcpProviderRuntime {
-            label: "Google Antigravity",
-            program: "agy",
-            args: &["acp"],
-            auth_methods: &[],
-            cursor_kind: "antigravity-acp-session",
-            default_model: "gemini-default",
-            runner: "agy-acp",
-        }),
-        _ => None,
-    }
+    let identity = crate::acp_session::provider_identity(provider_id)?;
+    Some(AcpProviderRuntime {
+        label: identity.label,
+        program: identity.program,
+        args: identity.default_args,
+        auth_methods: identity.auth_methods,
+        cursor_kind: identity.cursor_kind,
+        default_model: identity.default_model,
+        runner: identity.runner,
+    })
 }
 
 pub fn acp_auth_methods(runtime: AcpProviderRuntime) -> Vec<String> {
@@ -259,6 +245,17 @@ pub fn run_kimi_acp_chat(
     resume_cursor: Option<&ProviderResumeCursor>,
     attempt: &mut ProviderRunAttempt,
 ) -> anyhow::Result<ProviderRunnerOutput> {
+    if crate::provider_runtime::advisory::is_advisory(request) {
+        crate::provider_runtime::advisory::validate_advisory_request(
+            crate::provider_runtime::types::ProviderAdapterKind::KimiAcp,
+            request,
+            resume_cursor,
+        )?;
+        if request.provider_id == "xai" {
+            return run_grok_review(host, request);
+        }
+        anyhow::bail!("this provider has no verified no-tool review/extraction execution path");
+    }
     let runtime = acp_provider_runtime(&request.provider_id)
         .ok_or_else(|| anyhow::anyhow!("{} does not have an ACP runtime", request.provider_id))?;
     let provider_label = request.provider_label.as_deref().unwrap_or(runtime.label);
@@ -296,18 +293,30 @@ pub fn run_kimi_acp_chat(
     let resume_session_id = resume_cursor
         .filter(|cursor| cursor.kind == runtime.cursor_kind)
         .map(|cursor| cursor.session_id.clone());
-    let launched_model = if request.provider_id == "xai" {
+    let model_on_process = crate::acp_session::provider_identity(&request.provider_id)
+        .is_some_and(|identity| identity.model_on_process);
+    let launched_model = if model_on_process {
         let speed_config = host.config()?;
-        crate::fast_mode::launch_model_id(&speed_config, "xai", request.model_id.as_deref())
+        crate::fast_mode::launch_model_id_with_override(
+            &speed_config,
+            "xai",
+            request.model_id.as_deref(),
+            request.fast_mode,
+        )
     } else {
         None
     };
-    let approval_posture = crate::approval_posture(
-        request.full_access,
-        request.require_command_approval,
-        request.require_file_edit_approval,
-    );
-    let program_args = if request.provider_id == "xai" {
+    let plan_mode = request.mode == ChatMode::Plan;
+    let approval_posture = if plan_mode {
+        crate::ApprovalPosture::Ask
+    } else {
+        crate::approval_posture(
+            request.full_access,
+            request.require_command_approval,
+            request.require_file_edit_approval,
+        )
+    };
+    let program_args = if model_on_process {
         build_grok_acp_program_args(
             launched_model.as_deref().or(request.model_id.as_deref()),
             request.reasoning_effort.as_deref(),
@@ -327,7 +336,6 @@ pub fn run_kimi_acp_chat(
     let (program, program_args) = host.acp_program(request, runtime.program, program_args);
     let activities = Arc::new(Mutex::new(Vec::<ProviderActivity>::new()));
     let activity_sink = activities.clone();
-    let plan_mode = request.mode == ChatMode::Plan;
     let require_command_approval = request.require_command_approval;
     let require_file_approval = request.require_file_edit_approval;
     // Same quiet-period heartbeats as Claude/Codex so the desktop keeps the
@@ -370,8 +378,10 @@ pub fn run_kimi_acp_chat(
                 KimiAcpMode::Normal
             },
             // Full Access answers permission requests inside the core, so a card
-            // that cannot be shown can never become a declined tool.
-            auto_allow_permissions: approval_posture == crate::ApprovalPosture::FullAccess,
+            // that cannot be shown can never become a declined tool. Plan mode
+            // never auto-allows.
+            auto_allow_permissions: !plan_mode
+                && approval_posture == crate::ApprovalPosture::FullAccess,
             approval_posture,
             session_meta: if request.provider_id == "xai" && !plan_mode {
                 crate::grok_session_meta(approval_posture)
@@ -389,6 +399,10 @@ pub fn run_kimi_acp_chat(
             // undercut the wall clock.
             inactivity_timeout: Duration::from_secs(PROVIDER_CHAT_MAX_RUNTIME_SECS),
             cancellation: cancellation.clone(),
+            retain_session_id: host
+                .retain_warm_acp(request)
+                .then(|| request.session_id.clone()),
+            capability_nonce: host.capability_run_nonce(&request.session_id),
         },
         Some(&mut |resumed| {
             let prompt = host.context_message(
@@ -401,11 +415,10 @@ pub fn run_kimi_acp_chat(
             );
             // A successful resume already holds this conversation. Read the
             // local transcript only for a fresh session or failed reopen.
-            let history = if resumed {
-                None
-            } else {
-                host.acp_conversation_history(&request.session_id)
-            };
+            let history =
+                super::super::support::local_history_unless_vendor_resumed(resumed, || {
+                    host.acp_conversation_history(&request.session_id)
+                });
             (prompt, history)
         }),
         |delta| {
@@ -436,11 +449,18 @@ pub fn run_kimi_acp_chat(
                 );
                 return;
             }
+            let detail = match activity.kind.as_str() {
+                "file" | "read" => activity
+                    .detail
+                    .as_deref()
+                    .map(|path| normalize_acp_activity_path(&workspace, path)),
+                _ => activity.detail.clone(),
+            };
             let mut activity = ProviderActivity {
                 id: activity.id.clone(),
                 kind: activity.kind.clone(),
                 label: activity.label.clone(),
-                detail: activity.detail.clone(),
+                detail,
                 file_counts: activity.file_counts,
                 note: None,
                 status: activity.status.clone(),
@@ -590,6 +610,186 @@ pub fn run_kimi_acp_chat(
             response.chars().count(),
         )),
     })
+}
+
+// The review subprocess has no workspace, chat history, Gyro MCP server or resume
+// cursor. Feed only the frozen input through `--prompt-file`, keeping source out of argv.
+fn run_grok_review(
+    host: &dyn RunnerHost,
+    request: &ProviderChatRequest,
+) -> anyhow::Result<ProviderRunnerOutput> {
+    let directory = tempfile::tempdir()?;
+    let mut input = tempfile::NamedTempFile::new()?;
+    input.write_all(request.message.as_bytes())?;
+    input.flush()?;
+    let model = request
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Choose an xAI reviewer model"))?;
+    let mut command = host.provider_command("grok", "xai")?;
+    command
+        .current_dir(directory.path())
+        .args(crate::grok::review_program_args(
+            directory.path(),
+            input.path(),
+            model,
+        ));
+    let output = host.stream_command(
+        command,
+        None,
+        Duration::from_secs(PROVIDER_CHAT_MAX_RUNTIME_SECS),
+        Duration::from_secs(PROVIDER_CHAT_INACTIVITY_TIMEOUT_SECS),
+        request,
+        &mut None,
+    )?;
+    anyhow::ensure!(
+        output.status_success,
+        "xAI review failed: {}",
+        crate::security::redact_secrets(&provider_stream_failure_detail(
+            &output.stdout,
+            &output.stderr
+        ))
+    );
+    let (response, parsed_usage) = grok_review_result(&output.stdout)?;
+    let response_chars = response.chars().count();
+    Ok(ProviderRunnerOutput {
+        accounted_usage: output.accounted_usage,
+        activities: Vec::new(),
+        context_usage: output.context_usage.or_else(|| parsed_usage.clone()),
+        billed_usage: output.billed_usage.or(parsed_usage),
+        rate_limits: output.rate_limits,
+        paused_at_tool_budget: false,
+        answer_cut_off: false,
+        response,
+        resume_cursor: None,
+        retry_count: 0,
+        resumed: false,
+        streamed_text: None,
+        output_summary: Some(provider_output_summary(
+            "grok-review",
+            output.status_label.as_str(),
+            None,
+            response_chars,
+        )),
+    })
+}
+
+fn grok_review_usage(usage: &serde_json::Value) -> Option<ProviderContextUsage> {
+    let input = usage["input_tokens"].as_u64();
+    let output = usage["output_tokens"].as_u64();
+    let cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    let cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+    let cached = cache_read.saturating_add(cache_write);
+    let total = input
+        .unwrap_or(0)
+        .saturating_add(output.unwrap_or(0))
+        .saturating_add(cached);
+    if input.is_none() && output.is_none() && cached == 0 {
+        return None;
+    }
+    Some(ProviderContextUsage {
+        input_tokens: input,
+        cached_input_tokens: (cached > 0).then_some(cached),
+        output_tokens: output,
+        total_tokens: (total > 0).then_some(total),
+        ..ProviderContextUsage::default()
+    })
+}
+
+fn grok_review_result(stream: &str) -> anyhow::Result<(String, Option<ProviderContextUsage>)> {
+    let mut initialized = false;
+    let mut result = None;
+    let mut usage = None;
+    for line in stream.lines().filter(|line| !line.trim().is_empty()) {
+        let event: serde_json::Value = serde_json::from_str(line)?;
+        match (event["type"].as_str(), event["subtype"].as_str()) {
+            (Some("system"), Some("init")) => {
+                anyhow::ensure!(
+                    event["tools"].as_array().is_some_and(Vec::is_empty)
+                        && event["mcp_servers"].as_array().is_some_and(Vec::is_empty),
+                    "xAI reviewer did not start with tools disabled"
+                );
+                initialized = true;
+            }
+            (Some("assistant"), _) => {
+                anyhow::ensure!(
+                    !event["message"]["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|block| block["type"]
+                            .as_str()
+                            .is_some_and(|kind| kind.contains("tool"))),
+                    "xAI reviewer attempted a tool call"
+                );
+            }
+            (Some("result"), Some("success")) if event["is_error"] == false => {
+                let web_searches = event["usage"]["server_tool_use"]["web_search_requests"]
+                    .as_u64()
+                    .unwrap_or(0);
+                anyhow::ensure!(
+                    web_searches == 0,
+                    "xAI reviewer attempted web search during tool-free review"
+                );
+                usage = grok_review_usage(&event["usage"]);
+                result = event["result"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned);
+            }
+            (Some("result"), _) if event["is_error"].as_bool() == Some(true) => {
+                let detail = event["result"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or("xAI reported an error during the second opinion");
+                anyhow::bail!("{}", crate::security::redact_secrets(detail));
+            }
+            _ => {}
+        }
+    }
+    anyhow::ensure!(initialized, "xAI did not confirm tool-free review");
+    let text = result.ok_or_else(|| anyhow::anyhow!("xAI did not finish the second opinion"))?;
+    Ok((text, usage))
+}
+
+#[cfg(test)]
+mod grok_review_tests {
+    use super::grok_review_result;
+
+    #[test]
+    fn grok_review_requires_tool_free_init_and_successful_result() {
+        let init = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#;
+        let assistant = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"ok"},{"type":"text","text":"reviewed"}]}}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"reviewed","usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":10,"server_tool_use":{"web_search_requests":0}}}"#;
+        let (text, usage) = grok_review_result(&[init, assistant, result].join("\n")).unwrap();
+        assert_eq!(text, "reviewed");
+        let usage = usage.expect("usage extracted");
+        assert_eq!(usage.input_tokens, Some(100));
+        assert_eq!(usage.output_tokens, Some(20));
+        assert_eq!(usage.cached_input_tokens, Some(10));
+
+        assert!(grok_review_result(result).is_err());
+        assert!(grok_review_result(init).is_err());
+
+        let with_tools = init.replace(r#""tools":[]"#, r#""tools":["read_file"]"#);
+        assert!(grok_review_result(&[&with_tools, result].join("\n")).is_err());
+
+        let with_mcp = init.replace(r#""mcp_servers":[]"#, r#""mcp_servers":["local"]"#);
+        assert!(grok_review_result(&[&with_mcp, result].join("\n")).is_err());
+
+        let tool_call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}"#;
+        assert!(grok_review_result(&[init, tool_call, result].join("\n")).is_err());
+
+        let web_search = result.replace(r#""web_search_requests":0"#, r#""web_search_requests":1"#);
+        assert!(grok_review_result(&[init, assistant, &web_search].join("\n")).is_err());
+
+        let errored = r#"{"type":"result","subtype":"error","is_error":true,"result":"failed"}"#;
+        assert!(grok_review_result(&[init, errored].join("\n")).is_err());
+    }
 }
 
 pub fn provider_resume_cursor_from_binding(

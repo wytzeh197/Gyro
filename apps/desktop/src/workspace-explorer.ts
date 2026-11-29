@@ -77,6 +77,10 @@ export function useWorkspaceExplorerFiles(
   loadDirectory: ((path: string) => Promise<WorkspaceFile[]>) | undefined,
   onError: (path: string, error: unknown) => void,
   watchMode: "event" | "polling" = "polling",
+  scheduleRefresh = (run: () => void, every: number, _fallback: boolean) => {
+    const timer = window.setInterval(run, every);
+    return () => window.clearInterval(timer);
+  },
 ) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [listings, setListings] = useState<DirectoryListing[]>([]);
@@ -214,16 +218,17 @@ export function useWorkspaceExplorerFiles(
     void refresh();
     // Reconcile missed notifications and retain timely updates on polling-only roots.
     const refreshWhenVisible = () => void refresh();
-    const timer = window.setInterval(
+    const stop = scheduleRefresh(
       refreshWhenVisible,
       watchMode === "event" ? 15_000 : 3_000,
+      watchMode === "polling",
     );
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       cancelled = true;
       refreshRef.current = undefined;
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };

@@ -1815,7 +1815,7 @@ button.gyro-account-menu-row:hover {
   font-size: var(--gyro-font-chrome);
 }
 
-.gyro-settings-row span,
+.gyro-settings-row > :where(div:first-child) > span,
 .gyro-provider-row span:where(:not(.gyro-provider-logo, .gyro-provider-logo *)) {
   color: var(--gyro-muted);
   display: block;
@@ -2448,7 +2448,7 @@ button.gyro-account-menu-row:hover {
   min-width: 0;
 }
 
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-strip .gyro-editor-tab {
   align-items: center;
   background: transparent;
   border: 0;
@@ -2458,7 +2458,7 @@ button.gyro-account-menu-row:hover {
   min-width: 120px;
 }
 
-.gyro-editor-tab-strip > button span {
+.gyro-editor-tab-strip .gyro-editor-tab span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3179,8 +3179,8 @@ button.gyro-account-menu-row:hover {
 }
 
 .gyro-url-bar:focus-within {
-  border-color: color-mix(in srgb, var(--gyro-accent) 45%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gyro-accent) 20%, transparent);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 
 .gyro-workbench-pane.is-compact .gyro-browser-external-button {
@@ -3205,6 +3205,11 @@ button.gyro-account-menu-row:hover {
   color: var(--gyro-text);
   min-width: 0;
   outline: 0;
+}
+
+.gyro-url-bar input:focus,
+.gyro-url-bar input:focus-visible {
+  outline: none;
 }
 
 .gyro-url-bar small {
@@ -5702,11 +5707,11 @@ textarea:focus-visible {
   border-bottom: 1px solid var(--gyro-border);
 }
 
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-strip .gyro-editor-tab {
   border-radius: 0;
 }
 
-.gyro-editor-tab-strip > button .gyro-editor-tab-close {
+.gyro-editor-tab-slot > .gyro-editor-tab-close {
   align-items: center;
   color: var(--gyro-muted);
   display: inline-flex;
@@ -6135,7 +6140,7 @@ textarea:focus-visible {
 }
 
 .gyro-command-palette.is-global-search > header:has(input:focus-visible) {
-  box-shadow: inset 0 -2px var(--gyro-focus-ring);
+  box-shadow: inset 0 -2px var(--gyro-border-strong);
 }
 
 .gyro-command-palette.is-global-search > header input::placeholder {
@@ -6736,8 +6741,8 @@ textarea:focus-visible {
 
 .gyro-app-shell:has(.gyro-workspace-route.is-code) {
   --gyro-ide-sidebar-bg: var(--gyro-sidebar);
-  --gyro-ide-region-border: rgba(255, 255, 255, 0.09);
-  --gyro-ide-region-border-soft: rgba(255, 255, 255, 0.055);
+  --gyro-ide-region-border: var(--gyro-border);
+  --gyro-ide-region-border-soft: var(--gyro-border-soft);
   --gyro-ide-foreground: var(--gyro-text);
   --gyro-ide-secondary-foreground: var(--gyro-muted);
 }
@@ -7223,7 +7228,7 @@ textarea:focus-visible {
   border-bottom-color: var(--gyro-ide-region-border);
 }
 
-.gyro-workspace-route.is-code .gyro-editor-tab-strip > button {
+.gyro-workspace-route.is-code .gyro-editor-tab-strip .gyro-editor-tab {
   border-right: 1px solid var(--gyro-ide-region-border-soft);
   color: var(--gyro-ide-secondary-foreground);
   font-size: var(--gyro-font-micro);
@@ -7231,7 +7236,7 @@ textarea:focus-visible {
   min-width: 92px;
 }
 
-.gyro-workspace-route.is-code .gyro-editor-tab-strip > button.is-active {
+.gyro-workspace-route.is-code .gyro-editor-tab-strip .gyro-editor-tab.is-active {
   color: var(--gyro-ide-foreground);
 }
 
@@ -7243,7 +7248,7 @@ textarea:focus-visible {
 
 .gyro-workspace-route.is-code
   .gyro-editor-tab-strip
-  > button.is-preview
+  .gyro-editor-tab.is-preview
   > span {
   font-style: italic;
 }
@@ -7260,14 +7265,14 @@ textarea:focus-visible {
   width: 8px;
 }
 
-.gyro-editor-tab-strip > button.is-dirty .gyro-editor-tab-close svg,
-.gyro-editor-tab-strip > button.is-dirty:hover .gyro-editor-tab-close i,
-.gyro-editor-tab-strip > button.is-dirty .gyro-editor-tab-close:focus i {
+.gyro-editor-tab.is-dirty + .gyro-editor-tab-close svg,
+.gyro-editor-tab-slot:hover > .gyro-editor-tab.is-dirty + .gyro-editor-tab-close i,
+.gyro-editor-tab.is-dirty + .gyro-editor-tab-close:focus i {
   opacity: 0;
 }
 
-.gyro-editor-tab-strip > button.is-dirty:hover .gyro-editor-tab-close svg,
-.gyro-editor-tab-strip > button.is-dirty .gyro-editor-tab-close:focus svg {
+.gyro-editor-tab-slot:hover > .gyro-editor-tab.is-dirty + .gyro-editor-tab-close svg,
+.gyro-editor-tab.is-dirty + .gyro-editor-tab-close:focus svg {
   opacity: 1;
 }
 
@@ -7923,14 +7928,14 @@ textarea:focus-visible {
   flex: none;
 }
 
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-strip .gyro-editor-tab {
   flex: 0 0 auto;
   gap: 6px;
   max-width: min(190px, 100%);
   padding: 0 8px;
 }
 
-.gyro-editor-tab-strip > button > span:not(.gyro-editor-tab-close) {
+.gyro-editor-tab-strip .gyro-editor-tab > span:not(.gyro-editor-tab-close) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -7948,8 +7953,8 @@ textarea:focus-visible {
   width: 20px;
 }
 
-.gyro-editor-tab-strip > button:hover .gyro-editor-tab-close,
-.gyro-editor-tab-strip > button.is-active .gyro-editor-tab-close,
+.gyro-editor-tab-slot:hover > .gyro-editor-tab-close,
+.gyro-editor-tab.is-active + .gyro-editor-tab-close,
 .gyro-editor-tab-close:focus-visible {
   opacity: 1;
 }
@@ -10204,7 +10209,7 @@ body {
   );
 }
 
-.gyro-settings-row span,
+.gyro-settings-row > :where(div:first-child) > span,
 .gyro-provider-row span:where(:not(.gyro-provider-logo, .gyro-provider-logo *)),
 .gyro-provider-health span,
 .gyro-provider-session-row span,
@@ -11044,6 +11049,14 @@ body {
   outline: 0;
 }
 
+.gyro-sidebar-search-form input:focus,
+.gyro-sidebar-search-form input:focus-visible,
+.gyro-sidebar-search-details input:focus,
+.gyro-sidebar-search-details input:focus-visible {
+  border-color: var(--gyro-border-strong);
+  outline: none;
+}
+
 .gyro-sidebar-search-form input::placeholder {
   color: var(--gyro-faint);
 }
@@ -11087,7 +11100,7 @@ body {
   border: 1px solid var(--gyro-border-strong);
   border-radius: var(--gyro-radius-md);
   background: var(--gyro-surface-raised);
-  box-shadow: 0 12px 30px rgb(0 0 0 / 28%);
+  box-shadow: 0 12px 30px -8px rgb(0 0 0 / 28%);
 }
 
 .gyro-explorer-context-menu button {
@@ -11885,7 +11898,7 @@ textarea,
   font-weight: 600;
 }
 
-.gyro-provider-card-body .gyro-settings-row span,
+.gyro-provider-card-body .gyro-settings-row > :where(div:first-child) > span,
 .gyro-provider-health small {
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
@@ -12212,7 +12225,7 @@ textarea,
   color: var(--gyro-text);
 }
 
-:root[data-theme="light"] .gyro-provider-card-body .gyro-settings-row span,
+:root[data-theme="light"] .gyro-provider-card-body .gyro-settings-row > :where(div:first-child) > span,
 :root[data-theme="light"] .gyro-provider-health small,
 :root[data-theme="light"] .gyro-provider-card-body .gyro-settings-row em {
   color: var(--gyro-muted);
@@ -12694,11 +12707,11 @@ textarea:focus-visible,
   overflow: hidden;
 }
 
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-strip .gyro-editor-tab {
   border-color: var(--gyro-border-light);
 }
 
-.gyro-editor-tab-strip > button.is-active {
+.gyro-editor-tab-strip .gyro-editor-tab.is-active {
   background: var(--gyro-pane);
   box-shadow: inset 0 -1px 0 var(--gyro-accent);
   color: var(--gyro-text-primary);
@@ -13789,10 +13802,8 @@ textarea:focus-visible,
 
 .gyro-settings-topbar-search:focus-within {
   background: var(--gyro-surface-raised);
-  border-color: color-mix(in srgb, var(--gyro-accent) 58%, var(--gyro-border));
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--gyro-accent) 13%, transparent),
-    0 8px 22px var(--gyro-shadow-soft);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
   color: var(--gyro-muted);
 }
 
@@ -14035,7 +14046,7 @@ textarea:focus-visible,
   font-weight: 600;
 }
 
-.gyro-settings-row span,
+.gyro-settings-row > :where(div:first-child) > span,
 .gyro-settings-section-body > .gyro-provider-list .gyro-provider-row span:where(:not(.gyro-provider-logo, .gyro-provider-logo *)) {
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
@@ -14769,11 +14780,11 @@ button.gyro-settings-row em::after {
     276px;
 }
 .gyro-provider-table-head {
-  color: var(--gyro-faint);
+  color: var(--gyro-text-secondary);
   font-size: var(--gyro-font-tiny);
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  padding: 10px 12px;
+  font-weight: var(--gyro-weight-semibold);
+  letter-spacing: var(--gyro-tracking-caps);
+  padding: var(--gyro-space-group) var(--gyro-space-card);
   text-transform: uppercase;
 }
 .gyro-provider-table-head > :last-child {
@@ -16555,7 +16566,7 @@ button.gyro-account-menu-row:hover,
   min-height: var(--gyro-ide-tab-height);
 }
 
-.gyro-editor-tab-strip > button {
+.gyro-editor-tab-strip .gyro-editor-tab {
   height: 100%;
   min-height: 0;
 }
@@ -16699,8 +16710,16 @@ button.gyro-account-menu-row:hover,
   opacity: 1;
 }
 
-.gyro-session-time.is-working svg {
-  animation: gyro-chat-activity-spin 900ms linear infinite;
+/* Background chats announce the start of work, then keep the dashed ring
+   until the run state changes. Only the selected chat needs ongoing motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) .gyro-session-time.is-working svg {
+    animation: gyro-chat-activity-spin 900ms linear 2;
+  }
+
+  :root:not([data-reduce-motion="true"]) .gyro-session-row.is-active .gyro-session-time.is-working svg {
+    animation-iteration-count: infinite;
+  }
 }
 
 .gyro-session-time.is-complete {
@@ -17729,17 +17748,17 @@ button.gyro-account-menu-row:hover,
   background: var(--gyro-ide-header-bg);
 }
 
-.gyro-workspace-route.is-code .gyro-editor-tab-strip > button {
+.gyro-workspace-route.is-code .gyro-editor-tab-strip .gyro-editor-tab {
   border-right-color: var(--gyro-ide-region-border-soft);
   padding-inline: 10px 8px;
 }
 
-.gyro-workspace-route.is-code .gyro-editor-tab-strip > button:hover {
+.gyro-workspace-route.is-code .gyro-editor-tab-strip .gyro-editor-tab:hover {
   background: color-mix(in srgb, var(--gyro-text) 4%, transparent);
   color: var(--gyro-ide-foreground);
 }
 
-.gyro-workspace-route.is-code .gyro-editor-tab-strip > button.is-active {
+.gyro-workspace-route.is-code .gyro-editor-tab-strip .gyro-editor-tab.is-active {
   background: var(--gyro-ide-editor-bg);
   border-radius: 0;
   box-shadow: inset 0 -1.5px 0 var(--gyro-accent);
@@ -18355,6 +18374,7 @@ button.gyro-account-menu-row:hover,
 }
 
 .gyro-workspace-activity-rail button {
+  --gyro-btn-glyph: var(--gyro-icon-navigation);
   align-items: center;
   background: transparent;
   border: 0;
@@ -20297,7 +20317,7 @@ button.gyro-account-menu-row:hover,
   border: 1px solid var(--gyro-border-heavy);
   border-radius: var(--gyro-radius-xl);
   box-shadow:
-    0 18px 44px var(--gyro-shadow-strong),
+    0 18px 44px -8px var(--gyro-shadow-strong),
     inset 0 1px 0 var(--gyro-inset-highlight);
 }
 
@@ -20439,7 +20459,7 @@ button.gyro-account-menu-row:hover,
   /* A short contact shadow plus a soft ambient one; the alpha border carries the edge. */
   box-shadow:
     0 1px 2px var(--gyro-shadow),
-    0 12px 32px var(--gyro-shadow-soft),
+    0 12px 32px -8px var(--gyro-shadow-soft),
     inset 0 1px 0 rgba(255, 255, 255, 0.035);
 }
 
@@ -20774,7 +20794,7 @@ button.gyro-account-menu-row:hover,
   max-width: 540px;
 }
 
-.gyro-settings-row span:where(:not(.gyro-btn__label, .gyro-switch__thumb, .gyro-select-trigger__value, .gyro-chip, .gyro-chip *)),
+.gyro-settings-row > :where(div:first-child) > span,
 .gyro-settings-group .gyro-provider-row span:where(:not(.gyro-provider-logo, .gyro-provider-logo *, .gyro-btn__label, .gyro-switch__thumb, .gyro-select-trigger__value, .gyro-chip, .gyro-chip *)) {
   line-height: 1.45;
   margin-top: 4px;
@@ -22018,7 +22038,7 @@ textarea:focus-visible,
 }
 
 .gyro-settings-sidebar-search .gyro-settings-topbar-search:focus-within {
-  border-color: var(--gyro-accent);
+  border-color: var(--gyro-border-strong);
 }
 
 .gyro-settings-sidebar-search .gyro-settings-search-results {
@@ -22182,7 +22202,7 @@ textarea:focus-visible,
   font-weight: 600;
 }
 
-.gyro-settings-row span:where(:not(.gyro-btn__label, .gyro-switch__thumb, .gyro-select-trigger__value, .gyro-chip, .gyro-chip *)),
+.gyro-settings-row > :where(div:first-child) > span,
 .gyro-settings-group .gyro-provider-row span:where(:not(.gyro-provider-logo, .gyro-provider-logo *, .gyro-btn__label, .gyro-switch__thumb, .gyro-select-trigger__value, .gyro-chip, .gyro-chip *)) {
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
@@ -22994,7 +23014,7 @@ textarea:focus-visible,
   padding-block: 3px;
 }
 
-.gyro-editor-tab-strip > button.is-diff {
+.gyro-editor-tab-strip .gyro-editor-tab.is-diff {
   max-width: 340px;
 }
 
@@ -23032,7 +23052,7 @@ textarea:focus-visible,
   background: var(--gyro-surface-raised);
   color: var(--gyro-text);
   font-size: var(--gyro-font-micro);
-  box-shadow: 0 16px 40px var(--gyro-shadow);
+  box-shadow: 0 16px 40px -8px var(--gyro-shadow);
 }
 .gyro-language-menu input {
   width: 100%;
@@ -23047,9 +23067,8 @@ textarea:focus-visible,
   font-size: inherit;
 }
 .gyro-language-menu input:focus-visible {
-  border-color: var(--gyro-accent);
-  outline: 2px solid var(--gyro-focus-ring);
-  outline-offset: -2px;
+  border-color: var(--gyro-border-strong);
+  outline: none;
 }
 .gyro-language-menu [role="listbox"] {
   max-height: 300px;
@@ -23311,6 +23330,50 @@ textarea:focus-visible,
 .gyro-inline-approval.is-applied .gyro-inline-approval-status svg {
   color: var(--gyro-success);
 }
+.gyro-approval-disclosure {
+  min-width: 0;
+  margin: var(--gyro-chat-space-2) 0;
+}
+.gyro-approval-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gyro-chat-space-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-pill);
+  background: var(--gyro-surface);
+  color: var(--gyro-text);
+  cursor: pointer;
+  font-size: var(--gyro-font-support);
+}
+.gyro-approval-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.gyro-approval-disclosure > summary > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gyro-approval-disclosure > summary > svg {
+  flex: none;
+  color: var(--gyro-muted);
+}
+.gyro-approval-disclosure > summary > svg:first-child {
+  color: var(--gyro-success);
+}
+.gyro-approval-disclosure[open] > summary > svg:last-child {
+  transform: rotate(90deg);
+}
+.gyro-approval-disclosure > summary:hover {
+  border-color: var(--gyro-border-heavy);
+}
+.gyro-approval-disclosure > summary:focus-visible {
+  outline: 2px solid var(--gyro-accent);
+  outline-offset: 2px;
+}
 .gyro-inline-approval-error {
   margin: 0;
   color: var(--gyro-danger);
@@ -23337,8 +23400,13 @@ textarea:focus-visible,
   color: var(--gyro-muted);
 }
 .gyro-help-search:focus-within {
-  outline: 2px solid var(--gyro-accent);
-  outline-offset: 2px;
+  border-color: var(--gyro-border-strong);
+  outline: none;
+}
+
+.gyro-help-search input:focus,
+.gyro-help-search input:focus-visible {
+  outline: none;
 }
 .gyro-help-search input {
   min-width: 0;
@@ -26386,9 +26454,13 @@ textarea:focus-visible,
   gap: var(--gyro-space-compact);
   min-width: 0;
   padding: 2px 0;
+  /* clip, not hidden: WebKit will not pan a row whose other axis is hidden. */
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: clip;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--gyro-space-standard);
   scrollbar-width: none;
+  touch-action: pan-x;
 }
 /* Either scroller fades only at an end that hides more, never a hard cut. */
 .gyro-model-rail-providers,
@@ -26581,7 +26653,12 @@ textarea:focus-visible,
   pointer-events: auto;
 }
 .gyro-model-rail-bar[data-search="open"] .gyro-model-rail-search-shell:focus-within {
-  box-shadow: 0 0 0 1.5px var(--gyro-model-rail-accent);
+  box-shadow: 0 0 0 1px var(--gyro-border-strong);
+}
+
+.gyro-model-rail-search-input:focus,
+.gyro-model-rail-search-input:focus-visible {
+  outline: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .gyro-model-rail-search-shell,
@@ -26600,7 +26677,7 @@ textarea:focus-visible,
 
 .gyro-model-rail-pane {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -26680,13 +26757,14 @@ textarea:focus-visible,
 .gyro-model-rail-list,
 .gyro-model-rail-dropdown {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   flex-direction: column;
   gap: 1px;
   min-height: 0;
   padding: var(--gyro-space-compact) var(--gyro-space-standard)
     var(--gyro-space-comfortable);
   overflow-y: auto;
+  overscroll-behavior: contain;
   animation: gyro-model-rail-swap calc(140ms * var(--gyro-motion-factor, 1))
     ease-out;
 }
@@ -26848,12 +26926,15 @@ textarea:focus-visible,
 
 .gyro-model-rail-empty {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 10px;
+  min-height: 0;
   padding: 16px 20px 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   text-align: center;
 }
 .gyro-model-rail-empty p {
@@ -27478,8 +27559,8 @@ textarea:focus-visible,
   .gyro-browser-preview.is-workbench
   .gyro-url-bar:focus-within {
   background: var(--gyro-pane);
-  border-color: var(--gyro-accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gyro-accent) 20%, transparent);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 :root[data-theme]
   .gyro-workspace-tool-panel.is-resizable

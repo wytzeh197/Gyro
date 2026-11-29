@@ -1,3 +1,4 @@
+import { routineRefresh } from "./mac-resources";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { SourceControlState, WorkbenchAction } from "@gyro-dev/ui";
@@ -116,12 +117,12 @@ export function useRemoteCheck({
       void checkRemoteChanges(true);
     };
     refresh();
-    const timer = window.setInterval(refresh, 60_000);
+    const stop = routineRefresh(refresh, 60_000);
     window.addEventListener("focus", refresh);
     window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", refresh);
       window.removeEventListener("online", refresh);
       document.removeEventListener("visibilitychange", refresh);

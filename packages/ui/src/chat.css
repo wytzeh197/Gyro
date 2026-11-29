@@ -80,15 +80,12 @@
   line-height: var(--gyro-chat-text-line);
   box-shadow: none;
 }
-.gyro-response {
-  font-size: var(--gyro-chat-text-size);
-  line-height: var(--gyro-chat-text-line);
-}
 .gyro-response-body {
   font-size: var(--gyro-chat-text-size);
   line-height: var(--gyro-chat-text-line);
   gap: var(--gyro-chat-block-gap);
 }
+.gyro-response,
 .gyro-response-streaming-text {
   font-size: var(--gyro-chat-text-size);
   line-height: var(--gyro-chat-text-line);
@@ -541,8 +538,18 @@
 :root[data-theme]
   .gyro-chat-surface
   .gyro-run.is-segments
+  .gyro-run-segment.is-failed
+  .gyro-run-segment-toggle {
+  inline-size: 100%;
+}
+:root[data-theme]
+  .gyro-chat-surface
+  .gyro-run.is-segments
   .gyro-run-segment-failed {
   color: var(--gyro-danger);
+  flex: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
 }
 :root[data-theme]
   .gyro-chat-surface
@@ -861,27 +868,29 @@
 }
 
 .gyro-run-call-line > :first-child {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
+  width: auto;
 }
 
 .gyro-run-path-undo {
   background: transparent;
-  border: 1px solid var(--gyro-border-soft);
-  border-radius: var(--gyro-radius-pill);
-  color: var(--gyro-text);
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  color: var(--gyro-muted);
   cursor: pointer;
   flex: none;
   font: inherit;
   font-size: var(--gyro-chat-meta-size);
-  line-height: 1.2;
-  margin: calc(var(--gyro-chat-space-1) * 0.5) 0;
-  padding: calc(var(--gyro-chat-space-1) * 0.5) var(--gyro-chat-space-2);
+  min-height: 24px;
+  padding: 0 var(--gyro-chat-space-1);
 }
 
-.gyro-run-path-undo:hover {
-  border-color: var(--gyro-border);
+.gyro-run-path-undo:is(:hover, :focus-visible) {
+  color: var(--gyro-text);
+  text-decoration: underline;
 }
+
 :root[data-theme]
   .gyro-chat-surface:is(.is-thread, .is-empty)
   :is(.gyro-chat-start, .gyro-chat-composer-dock)
@@ -1699,7 +1708,7 @@
   white-space: nowrap;
 }
 .gyro-change-file-directory {
-  color: var(--gyro-muted);
+  color: var(--gyro-text-tertiary);
   direction: rtl;
   flex: 0 1 auto;
   min-width: 0;
@@ -1710,6 +1719,8 @@
   direction: ltr;
 }
 .gyro-change-file-name {
+  color: var(--gyro-text-primary);
+  font-weight: var(--gyro-weight-medium);
   flex: 0 0 auto;
   max-width: 100%;
   overflow: hidden;
@@ -2033,6 +2044,14 @@
   pointer-events: none;
   z-index: 2;
 }
+/* The seam belongs to the moving dock. While width is still catching up,
+   this mark would sit on the final edge and read as a second panel. */
+:root[data-theme]
+  .gyro-chat-companion-host:not(.is-overlay, .is-expanded):has(
+    .gyro-chat-companion.is-companion-moving
+  )::before {
+  opacity: 0;
+}
 
 :root[data-theme] .gyro-chat-companion-host-pane {
   height: 100%;
@@ -2049,6 +2068,9 @@
   position: relative;
   inset: auto;
   margin: 0;
+  /* Width animates from zero inside an already-open column. Keep the dock on
+     the trailing edge so the right-hand panel arrives from the right. */
+  margin-inline-start: auto;
   height: 100%;
   max-height: none;
   max-width: 100%;
@@ -2481,7 +2503,8 @@
   .gyro-browser-preview.is-chat
   .gyro-url-bar:focus-within {
   background: var(--gyro-pane);
-  border-color: var(--gyro-focus-ring);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 
 :root[data-theme] .gyro-chat-companion-content .gyro-browser-agent-strip {
@@ -2844,11 +2867,9 @@
 :root[data-theme="light"]
   .gyro-chat-companion-content
   :is(
-    .gyro-review-file-filter,
     .gyro-recorded-diff-controls select,
     .gyro-canvas-toolbar select,
-    .gyro-canvas-request input,
-    .gyro-browser-preview.is-chat .gyro-url-bar
+    .gyro-canvas-request input
   ):focus-within {
   border-color: var(--gyro-focus-ring);
 }
@@ -2992,8 +3013,8 @@
 :root[data-theme]
   .gyro-chat-context-picker
   .gyro-composer-menu-search:focus-within {
-  border-color: var(--gyro-focus-ring);
-  box-shadow: 0 0 0 1px var(--gyro-focus-ring);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 
 :root[data-theme] .gyro-chat-context-picker .gyro-composer-menu-search input {
@@ -3048,8 +3069,8 @@
 }
 
 .gyro-scm-branch-menu .gyro-composer-menu-search:focus-within {
-  border-color: var(--gyro-focus-ring);
-  box-shadow: 0 0 0 1px var(--gyro-focus-ring);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 :root[data-theme] .gyro-chat-companion .gyro-browser-preview.is-chat {
   --gyro-browser-panel-inset: 12px;
@@ -3606,15 +3627,15 @@
   align-items: center;
   justify-content: center;
   display: inline-flex;
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid transparent;
   border-radius: var(--gyro-radius-pill);
-  background: var(--gyro-surface);
+  background: transparent;
   color: var(--gyro-muted);
   gap: var(--gyro-space-standard);
 }
 :root[data-theme] .gyro-chat-surface:is(.is-thread, .is-empty) .gyro-composer-bar .gyro-dictation-control .gyro-dictation-button:hover {
-  background: var(--gyro-surface-raised);
-  color: var(--gyro-text);
+  background: var(--gyro-hero-hover);
+  color: var(--gyro-hero-hover-text);
 }
 :root[data-theme] .gyro-chat-surface:is(.is-thread, .is-empty) .gyro-composer-bar .gyro-dictation-control .gyro-dictation-button.is-listening {
   width: auto;
@@ -6614,8 +6635,6 @@
   max-width: 100%;
   min-width: 0;
   overflow-x: auto;
-  border: 1px solid var(--gyro-chat-hairline);
-  border-radius: var(--gyro-chat-radius-card);
 }
 
 .gyro-response-table-card {
@@ -6635,6 +6654,7 @@
   border-collapse: collapse;
   color: var(--gyro-text);
   font-size: var(--gyro-font-support);
+  font-variant-numeric: tabular-nums;
   line-height: 1.5;
   max-width: 100%;
   width: 100%;
@@ -6649,11 +6669,18 @@
 }
 
 .gyro-response-table th {
-  background: var(--gyro-surface-soft);
-  border-bottom-color: var(--gyro-border-heavy);
+  border-bottom-color: var(--gyro-border);
   color: var(--gyro-text-secondary);
   font-weight: var(--gyro-weight-medium);
   white-space: nowrap;
+}
+
+.gyro-response-table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.gyro-response-table :is(th, td):last-child {
+  padding-inline-end: 0;
 }
 
 .gyro-response-table tbody tr:last-child td {
@@ -7980,9 +8007,36 @@
 
 .gyro-chat-run-change-summary.is-complete > header {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   background: transparent;
   min-height: 64px;
+}
+
+.gyro-change-summary-toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  color: var(--gyro-muted);
+  display: flex;
+  flex-wrap: wrap;
+  font: inherit;
+  gap: var(--gyro-chat-space-1);
+  min-height: var(--gyro-chat-card-row-height);
+  padding: 0;
+  text-align: start;
+}
+
+.gyro-change-summary-toggle:hover {
+  color: var(--gyro-text);
+}
+
+.gyro-change-summary-toggle:focus-visible {
+  outline: 2px solid var(--gyro-focus-ring);
+}
+
+.gyro-change-summary-toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
 }
 
 .gyro-chat-run-change-summary.is-complete:has(.gyro-change-summary-options :is([aria-expanded="true"], [data-surface-exit])) {
@@ -8759,7 +8813,7 @@ button.gyro-response-changed-files:hover {
   color: var(--gyro-text);
 }
 .gyro-chat-companion-menu {
-  --gyro-companion-menu-shadow: 0 10px 28px
+  --gyro-companion-menu-shadow: 0 10px 28px -8px
     color-mix(in srgb, var(--gyro-chat-media-shade) 24%, transparent);
   background: var(--gyro-surface-raised);
   border: 1px solid var(--gyro-border);
@@ -8936,7 +8990,7 @@ button.gyro-response-changed-files:hover {
 }
 
 :root[data-theme="light"] .gyro-chat-companion-menu {
-  --gyro-companion-menu-shadow: 0 12px 28px
+  --gyro-companion-menu-shadow: 0 12px 28px -8px
     color-mix(in srgb, var(--gyro-shadow) 14%, transparent);
 }
 
@@ -9649,7 +9703,7 @@ button.gyro-response-changed-files:hover {
   border-radius: var(--gyro-radius-xl);
   bottom: calc(100% + 8px);
   box-shadow:
-    0 18px 44px var(--gyro-premium-shadow),
+    0 18px 44px -8px var(--gyro-premium-shadow),
     inset 0 1px 0 var(--gyro-premium-inset-highlight);
   box-sizing: border-box;
   color: var(--gyro-text);
@@ -9952,6 +10006,7 @@ button.gyro-response-changed-files:hover {
   align-items: center;
   display: inline-flex;
   flex: 0 0 auto;
+  position: relative;
 }
 
 .gyro-composer-context-wheel {
@@ -9978,24 +10033,23 @@ button.gyro-response-changed-files:hover {
 
 .gyro-composer-context-tooltip {
   --gyro-context-tooltip-duration: calc(var(--gyro-premium-motion) * var(--gyro-exit-motion-factor));
-  background: var(--gyro-premium-panel);
-  border: 1px solid var(--gyro-premium-hairline-strong);
-  border-radius: var(--gyro-radius-sm);
+  background: var(--gyro-surface-raised);
+  border: 1px solid var(--gyro-border-heavy);
+  border-radius: var(--gyro-radius-lg);
   bottom: calc(100% + 12px);
   box-sizing: border-box;
-  box-shadow: 0 8px 24px
-    color-mix(in srgb, var(--gyro-chat-media-shade) 22%, transparent);
-  color: var(--gyro-premium-text);
+  box-shadow: var(--gyro-shadow-popover);
+  color: var(--gyro-text);
   font-size: var(--gyro-chat-meta-size);
   line-height: 1.4;
-  max-width: 100%;
+  max-width: min(332px, calc(100vw - 32px));
   opacity: 0;
-  overflow: hidden;
   padding: 0;
   pointer-events: none;
   position: absolute;
-  /* The toolbar bounds the tooltip even when the meter sits near the pane edge. */
-  inset-inline-end: 0;
+  /* Center above the context ring; JS clamps within the pane when narrow. */
+  left: 50%;
+  translate: calc(-50% + var(--gyro-context-tooltip-shift, 0px)) 0;
   transform: translateY(3px);
   transition:
     opacity var(--gyro-context-tooltip-duration) var(--gyro-premium-ease),
@@ -10003,130 +10057,25 @@ button.gyro-response-changed-files:hover {
     visibility var(--gyro-context-tooltip-duration) var(--gyro-premium-ease);
   visibility: hidden;
   white-space: normal;
-  width: 248px;
+  width: min(320px, calc(100vw - 32px));
   z-index: 124;
 }
 
-.gyro-composer-context-value {
-  display: flex;
-  margin-top: calc(var(--gyro-chat-space-1) * 2.25);
-}
-
-.gyro-composer-context-value strong {
-  color: var(--gyro-premium-text);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.gyro-composer-context-value span {
-  color: var(--gyro-premium-muted);
-}
-
-.gyro-composer-context-bar {
-  border-radius: calc(var(--gyro-radius-xs) / 2);
-  overflow: hidden;
-}
-
-.gyro-composer-context-bar > span {
-  border-radius: calc(var(--gyro-radius-xs) / 2);
-  display: block;
-  height: 100%;
-}
-
-.gyro-composer-limit-summary {
-  border-top: 1px solid var(--gyro-premium-hairline-soft);
-  display: flex;
-  flex-direction: column;
-  padding: calc(var(--gyro-chat-space-1) * 2.5) var(--gyro-chat-block-gap)
-    var(--gyro-chat-block-gap);
-}
-
-.gyro-composer-limit-title,
-.gyro-composer-limit-summary small {
-  color: var(--gyro-premium-muted);
-  font-size: var(--gyro-chat-meta-size);
-}
-
-.gyro-composer-limit-row {
-  display: flex;
-  flex-direction: column;
-}
-
-.gyro-composer-limit-heading {
-  align-items: baseline;
-  display: flex;
-  gap: calc(var(--gyro-chat-space-1) * 2.5);
-  justify-content: space-between;
-}
-
-.gyro-composer-limit-heading > span {
-  align-items: baseline;
-  display: inline-flex;
-  gap: var(--gyro-chat-space-2);
-}
-
-.gyro-composer-limit-heading em {
-  color: var(--gyro-premium-muted);
-  font-size: var(--gyro-chat-meta-size);
-  font-style: normal;
-  white-space: nowrap;
-}
-
-.gyro-composer-limit-heading strong,
-.gyro-composer-limit-heading b {
-  color: var(--gyro-premium-text);
-  font-size: var(--gyro-chat-meta-size);
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.gyro-composer-limit-bar {
-  background: var(--gyro-premium-hairline);
-  border-radius: calc(var(--gyro-radius-xs) / 2);
-  box-shadow: none;
-  height: 4px;
-  overflow: hidden;
-}
-
-.gyro-composer-limit-bar > span {
-  background: color-mix(
-    in srgb,
-    var(--gyro-accent) 45%,
-    var(--gyro-premium-muted)
-  );
-  border-radius: inherit;
-  display: block;
-  height: 100%;
-  transition: width var(--gyro-premium-motion) var(--gyro-premium-ease);
-}
-
-.gyro-composer-limit-row.is-warning .gyro-composer-limit-bar > span {
-  background: var(--gyro-warn);
-}
-
-.gyro-composer-limit-row.is-critical .gyro-composer-limit-bar > span {
-  background: var(--gyro-danger);
-}
-.gyro-composer-limit-bar.is-unmeasured {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    color-mix(in srgb, var(--gyro-muted) 14%, transparent) 0 3px,
-    transparent 3px 6px
-  );
+.gyro-composer-context-tooltip::after {
+  content: "";
+  height: 14px;
+  inset-inline: 0;
+  position: absolute;
+  top: 100%;
 }
 
 .gyro-composer-context-meter:hover .gyro-composer-context-tooltip,
 .gyro-composer-context-meter:focus-within .gyro-composer-context-tooltip {
   --gyro-context-tooltip-duration: var(--gyro-premium-motion);
   opacity: 1;
+  pointer-events: auto;
   transform: translateY(0);
   visibility: visible;
-}
-
-.gyro-composer-context-model {
-  color: var(--gyro-premium-muted);
 }
 
 .gyro-composer-context-wheel > svg {
@@ -10180,8 +10129,7 @@ button.gyro-response-changed-files:hover {
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   line-height: 1;
-  /* Anchors the hover X; the meter itself stays unpositioned so its tooltip
-     keeps measuring against the toolbar. */
+  /* Anchors the hover X. The meter anchors the usage tooltip. */
   position: relative;
   white-space: nowrap;
 }
@@ -10823,50 +10771,6 @@ button.gyro-response-changed-files:hover {
   min-width: min(184px, calc(100vw - 32px));
   width: min(312px, calc(100vw - 32px));
 }
-.gyro-composer-context-bar {
-  background: color-mix(in srgb, var(--gyro-muted) 20%, transparent);
-  border: 0;
-  box-shadow: inset 0 0 0 1px var(--gyro-premium-hairline-soft);
-}
-
-.gyro-composer-context-bar > span {
-  background: var(--gyro-accent);
-  min-width: 0;
-  transition: width var(--gyro-premium-motion) var(--gyro-premium-ease);
-}
-
-:root[data-theme="light"] .gyro-composer-context-tooltip {
-  background: var(--gyro-surface);
-  border-color: var(--gyro-border);
-  box-shadow: 0 16px 36px
-    color-mix(in srgb, var(--gyro-shadow) 18%, transparent);
-  color: var(--gyro-text);
-}
-
-:root[data-theme="light"] .gyro-composer-limit-summary {
-  border-top-color: var(--gyro-border-soft);
-}
-
-:root[data-theme="light"]
-  :is(.gyro-composer-limit-summary strong, .gyro-composer-limit-heading b),
-:root[data-theme="light"] .gyro-composer-context-section > header strong,
-:root[data-theme="light"] .gyro-composer-context-value strong {
-  color: var(--gyro-text);
-}
-
-:root[data-theme="light"] .gyro-composer-limit-heading em,
-:root[data-theme="light"] .gyro-composer-limit-title,
-:root[data-theme="light"] .gyro-composer-limit-summary small,
-:root[data-theme="light"] .gyro-composer-context-value span,
-:root[data-theme="light"] .gyro-composer-context-model {
-  color: var(--gyro-muted);
-}
-
-:root[data-theme="light"] .gyro-composer-context-bar {
-  background: var(--gyro-surface-soft);
-  box-shadow: inset 0 0 0 1px var(--gyro-border-soft);
-}
-
 :root[data-theme="light"] .gyro-chat-start .gyro-composer-chip,
 :root[data-theme="light"] .gyro-chat-start .gyro-composer-tool,
 :root[data-theme="light"] .gyro-chat-start .gyro-model-chip,
@@ -10883,6 +10787,15 @@ button.gyro-response-changed-files:hover {
 }
 .gyro-composer-shell.is-hero.has-provider {
   container-type: inline-size;
+}
+
+@container (max-width: 360px) {
+  .gyro-chat-surface .gyro-composer-shell.is-hero.has-provider .gyro-composer-context-tooltip {
+    left: auto;
+    right: 0;
+    translate: 0 0;
+    width: min(320px, 100cqi);
+  }
 }
 
 .gyro-composer-shell.is-hero.has-provider > .gyro-composer-bar {
@@ -12252,7 +12165,7 @@ button.gyro-response-changed-files:hover {
   border: 1px solid var(--gyro-premium-hairline-strong);
   border-radius: var(--gyro-radius-md);
   box-shadow:
-    0 18px 44px var(--gyro-premium-shadow),
+    0 18px 44px -8px var(--gyro-premium-shadow),
     inset 0 1px 0 var(--gyro-premium-inset-highlight);
 }
 
@@ -12292,7 +12205,7 @@ button.gyro-response-changed-files:hover {
   border-color: var(--gyro-border);
   box-shadow:
     0 1px 2px var(--gyro-shadow),
-    0 12px 32px var(--gyro-premium-shadow-lift),
+    0 12px 32px -8px var(--gyro-premium-shadow-lift),
     inset 0 1px 0 var(--gyro-shadow);
 }
 
@@ -12318,7 +12231,7 @@ button.gyro-response-changed-files:hover {
   /* A short contact shadow plus a soft ambient one; the alpha border carries the edge. */
   box-shadow:
     0 1px 2px var(--gyro-shadow),
-    0 12px 32px var(--gyro-premium-shadow-soft),
+    0 12px 32px -8px var(--gyro-premium-shadow-soft),
     inset 0 1px 0
       color-mix(in srgb, var(--gyro-chat-media-text) 3.5%, transparent);
 }
@@ -12723,7 +12636,7 @@ button.gyro-response-changed-files:hover {
   border-color: var(--gyro-border);
   border-radius: var(--gyro-radius-lg);
   box-shadow:
-    0 16px 40px color-mix(in srgb, var(--gyro-shadow) 16%, transparent),
+    0 16px 40px -8px color-mix(in srgb, var(--gyro-shadow) 16%, transparent),
     0 2px 8px color-mix(in srgb, var(--gyro-shadow) 8%, transparent);
   gap: 0;
   max-height: min(420px, calc(100vh - 58px));
@@ -13698,7 +13611,8 @@ button.gyro-response-changed-files:hover {
 }
 
 .gyro-chat-start-brand-word {
-  color: inherit;
+  color: var(--gyro-text-primary);
+  font-weight: var(--gyro-weight-semibold);
   text-decoration-color: color-mix(in srgb, var(--gyro-muted) 48%, transparent);
   text-underline-offset: 5px;
   text-decoration: none;
@@ -14016,6 +13930,18 @@ button.gyro-response-changed-files:hover {
     > .gyro-chat-companion {
     grid-column: 2;
     grid-row: 1 / -1;
+  }
+
+  /* Row 1 is the window header. The empty welcome stack is the conversation,
+     so it belongs in the flexible row. Leaving it in the header track crushes
+     the logo and composer, and the import card then covers the toolbar. */
+  .gyro-chat-surface.is-empty.has-environment.has-companion:not(.is-tiled):has(
+      > .gyro-chat-companion
+    )
+    > .gyro-chat-start:not(.is-mission) {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0;
   }
 
   .gyro-chat-surface.has-environment.has-companion:not(.is-tiled):has(
@@ -14705,6 +14631,11 @@ button.gyro-response-changed-files:hover {
   outline: 0;
 }
 
+.gyro-composer-menu-search input:focus,
+.gyro-composer-menu-search input:focus-visible {
+  outline: none;
+}
+
 .gyro-composer-menu-search input::placeholder {
   color: var(--gyro-faint);
 }
@@ -14836,7 +14767,7 @@ button.gyro-response-changed-files:hover {
   font-weight: 500;
 }
 .gyro-chat-surface:is(.is-thread, .is-tiled) .gyro-composer-context-tooltip {
-  width: 340px;
+  width: min(332px, calc(100vw - 32px));
 }
 .gyro-composer-chip.is-warning,
 .gyro-chat-start .gyro-composer-chip.is-warning,
@@ -14945,8 +14876,8 @@ button.gyro-response-changed-files:hover {
 
 .gyro-chat-companion .gyro-browser-preview.is-chat .gyro-url-bar:focus-within {
   background: var(--gyro-pane);
-  border-color: var(--gyro-accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gyro-accent) 20%, transparent);
+  border-color: var(--gyro-border-strong);
+  box-shadow: none;
 }
 
 .gyro-chat-companion
@@ -15161,9 +15092,14 @@ button.gyro-response-changed-files:hover {
   width: var(--gyro-model-rail-width);
   min-width: 0;
   max-width: none;
-  /* Hug the rows. A short search stays a short panel; a long catalog scrolls. */
-  height: auto;
-  max-height: min(calc(var(--gyro-space-panel) * 24), calc(100vh - 96px));
+  /* One height for every provider. A longer catalog scrolls inside the list.
+     Placement may set a tighter max-height when the pane has less room. */
+  --gyro-model-rail-height: min(
+    calc(var(--gyro-space-panel) * 24),
+    calc(100vh - 96px)
+  );
+  height: var(--gyro-model-rail-height);
+  max-height: var(--gyro-model-rail-height);
   padding: 0;
   gap: 0;
   border-radius: var(--gyro-radius-md);
@@ -15172,30 +15108,80 @@ button.gyro-response-changed-files:hover {
 }
 .gyro-composer-context-section,
 .gyro-composer-limit-summary {
+  --gyro-meter-tone: var(--gyro-blue);
   display: flex;
   flex-direction: column;
-  gap: calc(var(--gyro-chat-space-1) * 1.5);
-  padding: calc(var(--gyro-chat-space-1) * 2.75) var(--gyro-chat-block-gap)
-    var(--gyro-chat-block-gap);
+  gap: var(--gyro-chat-space-2);
+  padding: var(--gyro-chat-block-gap);
 }
 
-.gyro-composer-context-section {
-  gap: var(--gyro-chat-space-1);
-  padding: var(--gyro-chat-space-2) var(--gyro-chat-block-gap)
-    calc(var(--gyro-chat-space-1) * 2.25);
+.gyro-composer-context-section.is-warning,
+.gyro-composer-limit-row.is-warning,
+.gyro-composer-limit-toggle-summary > b.is-warning {
+  --gyro-meter-tone: var(--gyro-warn);
 }
 
-.gyro-composer-context-section > header,
+.gyro-composer-context-section.is-critical,
+.gyro-composer-limit-row.is-critical,
+.gyro-composer-limit-toggle-summary > b.is-critical {
+  --gyro-meter-tone: var(--gyro-danger);
+}
+
+.gyro-composer-context-hero {
+  align-items: center;
+  display: flex;
+  gap: var(--gyro-chat-block-gap);
+  min-width: 0;
+}
+
+.gyro-composer-context-ring {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 40px;
+  justify-content: center;
+  position: relative;
+  width: 40px;
+}
+
+.gyro-composer-context-ring > svg {
+  display: block;
+  fill: none;
+  stroke-width: 3.5;
+}
+
+.gyro-composer-context-ring-track {
+  stroke: color-mix(in srgb, var(--gyro-text) 12%, transparent);
+}
+
+.gyro-composer-context-ring-progress {
+  stroke: var(--gyro-meter-tone);
+  transition: stroke-dasharray var(--gyro-premium-motion) var(--gyro-premium-ease);
+}
+
+.gyro-composer-context-ring-value {
+  color: var(--gyro-text);
+  font-size: var(--gyro-font-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1;
+  position: absolute;
+}
+
+.gyro-composer-context-meta {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: calc(var(--gyro-chat-space-1) * 0.5);
+  min-width: 0;
+}
+
+.gyro-composer-context-meta > header,
 .gyro-composer-limit-title {
   align-items: center;
   display: flex;
   gap: var(--gyro-chat-space-2);
   justify-content: space-between;
-  min-height: 18px;
-}
-
-.gyro-composer-context-section > header {
-  min-height: 16px;
 }
 
 .gyro-composer-context-heading {
@@ -15205,126 +15191,290 @@ button.gyro-response-changed-files:hover {
   min-width: 0;
 }
 
-.gyro-composer-context-heading > strong {
+.gyro-composer-context-heading > strong,
+.gyro-composer-limit-pool-label > span {
+  color: var(--gyro-text);
   flex: 0 0 auto;
-}
-
-.gyro-composer-context-section > header strong,
-.gyro-composer-limit-title > span {
-  color: var(--gyro-premium-text);
   font-size: var(--gyro-chat-meta-size);
   font-weight: 600;
 }
 
-.gyro-composer-context-model {
+.gyro-composer-context-model,
+.gyro-composer-context-value span {
+  color: var(--gyro-muted);
   font-size: var(--gyro-chat-meta-size);
+  font-variant-numeric: tabular-nums;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.gyro-composer-context-compact {
+  appearance: none;
+  background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
+  border: 1px solid var(--gyro-border);
+  border-radius: var(--gyro-radius-sm);
+  color: var(--gyro-text);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font-size: var(--gyro-font-caption);
+  font-weight: 500;
+  line-height: 1;
+  padding: var(--gyro-chat-space-1) var(--gyro-chat-space-2);
+  transition:
+    background-color var(--gyro-motion-fast) var(--gyro-premium-ease),
+    border-color var(--gyro-motion-fast) var(--gyro-premium-ease),
+    color var(--gyro-motion-fast) var(--gyro-premium-ease);
+}
+
+.gyro-composer-context-compact:hover {
+  background: var(--gyro-control-hover);
+  border-color: var(--gyro-border-heavy);
+}
+
+.gyro-composer-context-compact:is(.is-warning, .is-critical) {
+  background: color-mix(in srgb, var(--gyro-meter-tone) 12%, transparent);
+  border-color: color-mix(in srgb, var(--gyro-meter-tone) 40%, transparent);
+  color: var(--gyro-meter-tone);
+}
+
+.gyro-composer-context-compact:focus-visible,
+.gyro-composer-limit-toggle:focus-visible {
+  outline: 2px solid var(--gyro-focus-ring);
+  outline-offset: -1px;
+}
+
 .gyro-composer-context-value {
   align-items: baseline;
-  gap: calc(var(--gyro-chat-space-1) * 1.25);
+  display: flex;
+  gap: var(--gyro-chat-space-1);
   margin: 0;
-  padding: 0;
 }
 
 .gyro-composer-context-value strong {
-  font-size: var(--gyro-font-lead);
-  line-height: calc(20px * var(--gyro-ui-scale, 1));
-}
-
-.gyro-composer-context-value > b {
-  color: var(--gyro-premium-text);
-  font-size: var(--gyro-chat-meta-size);
+  color: var(--gyro-text);
+  font-size: var(--gyro-font-support);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  margin-left: auto;
+  letter-spacing: -0.02em;
+}
+
+.gyro-composer-context-caption,
+.gyro-composer-limit-sublabel,
+.gyro-composer-limit-summary small {
+  color: var(--gyro-faint);
+  font-size: var(--gyro-font-caption);
+  line-height: 1.35;
+  margin: 0;
 }
 
 .gyro-composer-context-bar,
 .gyro-composer-limit-bar {
+  background: color-mix(in srgb, var(--gyro-text) 12%, transparent);
+  border: 0;
   border-radius: var(--gyro-radius-pill);
   box-shadow: none;
-  height: 4px;
-  margin: calc(var(--gyro-chat-space-1) * 0.5) 0 0;
+  margin: 0;
+  overflow: hidden;
 }
 
 .gyro-composer-context-bar {
   height: 3px;
-  margin: 0;
 }
 
-.gyro-composer-context-caption {
-  color: var(--gyro-premium-muted);
-  font-size: var(--gyro-chat-meta-size);
-  line-height: calc(15px * var(--gyro-ui-scale, 1));
-  margin: 0;
+.gyro-composer-limit-bar {
+  height: 4px;
 }
 
-.gyro-composer-context-section.is-warning .gyro-composer-context-value > b {
-  color: var(--gyro-warn);
-  stroke: var(--gyro-warn);
+.gyro-composer-limit-row.is-full .gyro-composer-limit-bar {
+  height: 6px;
 }
 
-.gyro-composer-context-section.is-warning .gyro-composer-context-bar > span {
-  background: var(--gyro-warn);
+.gyro-composer-context-bar > span,
+.gyro-composer-limit-bar > span {
+  background: var(--gyro-meter-tone);
+  border-radius: inherit;
+  display: block;
+  height: 100%;
+  min-width: 0;
+  transition: width var(--gyro-premium-motion) var(--gyro-premium-ease);
 }
 
-.gyro-composer-context-section.is-critical .gyro-composer-context-value > b {
-  color: var(--gyro-danger);
-  stroke: var(--gyro-danger);
+.gyro-composer-limit-summary,
+.gyro-composer-limit-secondary,
+.gyro-composer-limit-pool-group + .gyro-composer-limit-pool-group {
+  border-top: 1px solid var(--gyro-border-soft);
 }
 
-.gyro-composer-context-section.is-critical .gyro-composer-context-bar > span {
-  background: var(--gyro-danger);
+.gyro-composer-limit-pool-label,
+.gyro-composer-limit-toggle-summary {
+  align-items: center;
+  display: inline-flex;
+  gap: calc(var(--gyro-chat-space-1) * 1.5);
+  min-width: 0;
 }
 
-:root[data-theme="light"] .gyro-composer-context-caption {
-  color: var(--gyro-muted);
+.gyro-composer-limit-active-dot {
+  background: var(--gyro-blue);
+  border-radius: var(--gyro-radius-pill);
+  flex: 0 0 auto;
+  height: 6px;
+  width: 6px;
 }
 
-.gyro-composer-limit-reset {
-  color: var(--gyro-premium-muted);
-  font-size: var(--gyro-chat-meta-size);
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-  line-height: calc(15px * var(--gyro-ui-scale, 1));
-}
-
-.gyro-composer-limit-summary {
-  gap: calc(var(--gyro-chat-space-1) * 2.5);
+.gyro-composer-limit-grid {
+  display: grid;
+  gap: var(--gyro-chat-space-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .gyro-composer-limit-row {
-  gap: calc(var(--gyro-chat-space-1) * 1.25);
+  --gyro-meter-tone: color-mix(in srgb, var(--gyro-accent) 68%, var(--gyro-muted));
+  background: color-mix(in srgb, var(--gyro-text) 4.5%, transparent);
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--gyro-chat-space-1) * 1.5);
+  min-width: 0;
+  padding: var(--gyro-chat-space-2) calc(var(--gyro-chat-space-1) * 2.5);
+}
+
+.gyro-composer-limit-grid > .gyro-composer-limit-row:only-child,
+.gyro-composer-limit-grid > .gyro-composer-limit-row:last-child:nth-child(odd),
+.gyro-composer-limit-row.is-full {
+  grid-column: 1 / -1;
+}
+
+.gyro-composer-limit-heading,
+.gyro-composer-limit-foot {
+  align-items: baseline;
+  display: flex;
+  gap: var(--gyro-chat-space-1);
+  justify-content: space-between;
+  min-width: 0;
 }
 
 .gyro-composer-limit-heading strong {
+  color: var(--gyro-muted);
+  font-size: var(--gyro-font-caption);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-composer-limit-row.is-full .gyro-composer-limit-heading strong {
+  color: var(--gyro-text);
+  font-size: var(--gyro-chat-meta-size);
   font-weight: 600;
 }
 
+.gyro-composer-limit-heading b,
+.gyro-composer-limit-toggle-summary > b,
+.gyro-composer-limit-state {
+  color: var(--gyro-text);
+  flex: 0 0 auto;
+  font-size: var(--gyro-chat-meta-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .gyro-composer-limit-heading b.is-unmeasured {
-  color: var(--gyro-premium-muted);
+  color: var(--gyro-faint);
   font-weight: 500;
 }
 
-.gyro-composer-limit-row.is-warning .gyro-composer-limit-heading b {
-  color: var(--gyro-warn);
+.gyro-composer-context-section:is(.is-warning, .is-critical)
+  .gyro-composer-context-ring-value,
+.gyro-composer-limit-row:is(.is-warning, .is-critical)
+  :is(.gyro-composer-limit-heading b, .gyro-composer-limit-state),
+.gyro-composer-limit-toggle-summary > b:is(.is-warning, .is-critical) {
+  color: var(--gyro-meter-tone);
 }
 
-.gyro-composer-limit-row.is-critical .gyro-composer-limit-heading b {
-  color: var(--gyro-danger);
+.gyro-composer-limit-bar.is-unmeasured {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--gyro-muted) 16%, transparent) 0 3px,
+    transparent 3px 6px
+  );
 }
-:root[data-theme="light"] .gyro-composer-context-section > header strong,
-:root[data-theme="light"] .gyro-composer-limit-title > span {
+
+.gyro-composer-limit-reset {
+  color: var(--gyro-faint);
+  font-size: var(--gyro-font-caption);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-composer-limit-toggle {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0 0 var(--gyro-radius-lg) var(--gyro-radius-lg);
+  color: var(--gyro-muted);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: var(--gyro-chat-meta-size);
+  gap: var(--gyro-chat-space-2);
+  justify-content: space-between;
+  padding: calc(var(--gyro-chat-space-1) * 2.25) var(--gyro-chat-block-gap);
+  text-align: left;
+  transition: background-color var(--gyro-motion-fast) var(--gyro-premium-ease);
+  width: 100%;
+}
+
+.gyro-composer-limit-toggle:hover {
+  background: var(--gyro-row-hover);
   color: var(--gyro-text);
 }
 
-:root[data-theme="light"] .gyro-composer-limit-reset,
-:root[data-theme="light"] .gyro-composer-limit-heading b.is-unmeasured {
+.gyro-composer-limit-toggle-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-composer-limit-toggle-summary > svg {
+  color: var(--gyro-faint);
+  transition: transform var(--gyro-premium-motion) var(--gyro-premium-ease);
+}
+
+.gyro-composer-limit-pool-group.is-open .gyro-composer-limit-toggle-summary > svg {
+  transform: rotate(180deg);
+}
+
+.gyro-composer-limit-drawer {
+  padding: 0 var(--gyro-chat-block-gap) var(--gyro-chat-block-gap);
+}
+
+:root[data-theme="light"] .gyro-composer-context-tooltip {
+  background: var(--gyro-surface);
+  border-color: var(--gyro-border);
+  box-shadow: var(--gyro-shadow-popover);
+}
+
+:root[data-theme="light"] .gyro-composer-context-bar,
+:root[data-theme="light"] .gyro-composer-limit-bar {
+  background: color-mix(in srgb, var(--gyro-text) 10%, transparent);
+}
+
+:root[data-theme="light"] .gyro-composer-limit-row {
+  background: color-mix(in srgb, var(--gyro-surface-soft) 72%, var(--gyro-surface));
+  border-color: var(--gyro-border-soft);
+}
+
+:root[data-theme="light"] .gyro-composer-limit-heading em {
   color: var(--gyro-muted);
 }
 
@@ -15848,16 +15998,6 @@ button.gyro-response-changed-files:hover {
 .gyro-workflow.is-done .gyro-workflow-icon {
   color: var(--gyro-success);
 }
-.gyro-workflow.is-partial .gyro-workflow-icon,
-.gyro-workflow.is-partial .gyro-workflow-status {
-  color: var(--gyro-warn);
-}
-.gyro-workflow.is-failed .gyro-workflow-icon,
-.gyro-workflow.is-denied .gyro-workflow-icon,
-.gyro-workflow.is-failed .gyro-workflow-status,
-.gyro-workflow.is-denied .gyro-workflow-status {
-  color: var(--gyro-danger);
-}
 .gyro-workflow-heading {
   display: grid;
   gap: var(--gyro-chat-space-1);
@@ -15878,9 +16018,6 @@ button.gyro-response-changed-files:hover {
 .gyro-workflow-steps small {
   color: var(--gyro-muted);
   font-size: var(--gyro-chat-meta-size);
-}
-.gyro-workflow-steps small.is-alert {
-  color: var(--gyro-danger);
 }
 .gyro-workflow-status {
   text-align: right;
@@ -15974,9 +16111,16 @@ button.gyro-response-changed-files:hover {
   line-height: 1.5;
   color: var(--gyro-muted);
 }
+.gyro-workflow.is-partial .gyro-workflow-icon,
+.gyro-workflow.is-partial .gyro-workflow-status,
 .gyro-workflow-notice.is-warning {
   color: var(--gyro-warn);
 }
+.gyro-workflow.is-failed .gyro-workflow-icon,
+.gyro-workflow.is-denied .gyro-workflow-icon,
+.gyro-workflow.is-failed .gyro-workflow-status,
+.gyro-workflow.is-denied .gyro-workflow-status,
+.gyro-workflow-steps small.is-alert,
 .gyro-workflow-notice.is-error {
   color: var(--gyro-danger);
 }
@@ -16173,7 +16317,13 @@ button.gyro-response-changed-files:hover {
 .gyro-chat-file-overlay video {
   width: min(960px, 85vw);
 }
-.gyro-chat-surface.is-empty > .gyro-project-import-callout {
+.gyro-chat-surface.is-empty > .gyro-chat-start:has(> .gyro-project-import-callout) {
+  /* The card is taken out of the column so dismissing it cannot move the
+     logo or the composer. Positioning the column makes the card center on
+     the chat, not on the chat plus its panel. */
+  position: relative;
+}
+.gyro-chat-surface.is-empty .gyro-project-import-callout {
   left: 50%;
   margin: 0;
   /* An explicit width avoids shrink-to-fit measuring only the half of the
@@ -16186,29 +16336,29 @@ button.gyro-response-changed-files:hover {
 }
 
 @media (max-height: 650px) {
-  .gyro-chat-surface.is-empty > .gyro-project-import-callout {
+  .gyro-chat-surface.is-empty .gyro-project-import-callout {
     top: 38px;
   }
 
   .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout
+    .gyro-project-import-callout
     .gyro-import-callout-copy
     > span {
     display: none;
   }
 
   .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout
+    .gyro-project-import-callout
     .gyro-import-callout-open {
     padding: calc(var(--gyro-chat-space-1) * 1.5);
   }
 
   .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout
+    .gyro-project-import-callout
     .gyro-import-callout-providers
     > .gyro-import-provider-mark,
   .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout
+    .gyro-project-import-callout
     .gyro-import-callout-gyro {
     height: 28px;
     width: 28px;
@@ -16216,12 +16366,12 @@ button.gyro-response-changed-files:hover {
 }
 
 @media (max-height: 440px) {
-  .gyro-chat-surface.is-empty > .gyro-project-import-callout {
+  .gyro-chat-surface.is-empty .gyro-project-import-callout {
     top: 12px;
   }
 
   .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout
+    .gyro-project-import-callout
     .gyro-import-callout-marks {
     display: none;
   }
@@ -16229,7 +16379,7 @@ button.gyro-response-changed-files:hover {
 @container workspace-chat (max-width: 620px) {
   .gyro-sidebar-ai-chat
     .gyro-chat-surface.is-empty
-    > .gyro-project-import-callout {
+    .gyro-project-import-callout {
     width: calc(100% - 24px);
   }
 } /* Questions and the plan decision open upward out of the text box: they render
@@ -16383,10 +16533,7 @@ button.gyro-response-changed-files:hover {
   box-shadow: inset 0 0 0 1px var(--gyro-border-strong);
 }
 .gyro-question-option[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--gyro-text) 7%, transparent);
-}
-.gyro-question-option:disabled {
-  cursor: default;
+  background: var(--gyro-row-selected);
 }
 .gyro-question-option kbd {
   align-items: center;
@@ -16499,6 +16646,7 @@ button.gyro-response-changed-files:hover {
 .gyro-question-dock-note.is-error {
   color: var(--gyro-danger);
 }
+.gyro-question-option:disabled,
 .gyro-question-dock button:disabled {
   cursor: default;
 }
@@ -16879,10 +17027,6 @@ button.gyro-response-changed-files:hover {
   min-height: 38px;
   padding: 0 calc(var(--gyro-chat-space-1) * 1.5) 0 var(--gyro-chat-block-gap);
 }
-.gyro-plan-card-head > svg {
-  color: var(--gyro-faint);
-  flex: none;
-}
 .gyro-plan-card-kind {
   color: var(--gyro-text);
   font-weight: 600;
@@ -17004,10 +17148,6 @@ button.gyro-response-changed-files:hover {
   text-align: left;
   width: 100%;
 }
-.gyro-plan-card-fold > svg {
-  color: var(--gyro-faint);
-  flex: none;
-}
 .gyro-plan-card-fold > span {
   min-width: 0;
   overflow: hidden;
@@ -17064,8 +17204,10 @@ button.gyro-response-changed-files:hover {
   outline: 2px solid var(--gyro-focus-ring);
   outline-offset: 2px;
 }
+.gyro-plan-card-head > svg,
+.gyro-plan-card-fold > svg,
 .gyro-question-answers-toggle > svg:first-child {
-  color: var(--gyro-faint);
+  color: var(--gyro-icon-tertiary);
   flex: none;
 }
 .gyro-question-answers-toggle small {
@@ -17550,10 +17692,6 @@ button.gyro-response-changed-files:hover {
 .gyro-environment-plan-steps .gyro-plan-check:disabled {
   cursor: default;
 }
-.gyro-environment-plan-steps .gyro-plan-check:focus-visible {
-  outline: 2px solid var(--gyro-focus-ring);
-  outline-offset: 1px;
-}
 .gyro-environment-plan-steps .gyro-plan-step-status,
 .gyro-environment-plan-steps .gyro-plan-step-status.is-in-progress svg {
   height: 14px;
@@ -17625,6 +17763,7 @@ button.gyro-response-changed-files:hover {
   background: var(--gyro-control-hover);
   color: var(--gyro-text);
 }
+.gyro-environment-plan-steps .gyro-plan-check:focus-visible,
 .gyro-environment-plan-open:focus-visible {
   outline: 2px solid var(--gyro-focus-ring);
   outline-offset: 1px;
@@ -17768,8 +17907,6 @@ button.gyro-response-changed-files:hover {
   .gyro-run-call.is-running
   .gyro-run-call-text {
   animation: none;
-  flex-wrap: wrap;
-  row-gap: var(--gyro-chat-space-1);
 }
 :root[data-theme]
   .gyro-chat-surface
@@ -17781,16 +17918,8 @@ button.gyro-response-changed-files:hover {
   .gyro-chat-surface
   .gyro-run.is-segments.is-minimal
   :is(.gyro-run-call.is-command, .gyro-run-call.is-file, .gyro-run-call.is-read)
-  .gyro-run-call-target {
+  .gyro-run-call-target:not(.is-prose) {
   font-family: var(--gyro-font-mono);
-}
-:root[data-theme]
-  .gyro-chat-surface
-  .gyro-run.is-segments.is-minimal
-  .gyro-run-call.is-running
-  .gyro-run-call-target {
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 :root[data-theme]
   .gyro-chat-surface
@@ -17865,9 +17994,6 @@ button.gyro-response-changed-files:hover {
 .gyro-subagent-strip > summary::-webkit-details-marker {
   display: none;
 }
-.gyro-subagent-strip > summary:hover {
-  background: var(--gyro-control-hover);
-}
 .gyro-subagent-strip > summary > svg {
   flex: none;
 }
@@ -17890,10 +18016,6 @@ button.gyro-response-changed-files:hover {
   max-height: 180px;
   overflow: auto;
 }
-.gyro-subagent-strip summary:focus-visible {
-  outline: 2px solid var(--gyro-focus-ring);
-  outline-offset: -2px;
-}
 .gyro-subagents ul {
   list-style: none;
   margin: 0;
@@ -17915,10 +18037,10 @@ button.gyro-response-changed-files:hover {
   text-align: left;
   cursor: pointer;
 }
-.gyro-subagents li > button:hover,
 .gyro-subagents li > button.is-selected {
-  background: var(--gyro-control-hover);
+  background: var(--gyro-row-selected);
 }
+.gyro-subagent-strip summary:focus-visible,
 .gyro-subagents li > button:focus-visible,
 .gyro-subagent-environment button:focus-visible,
 .gyro-subagent-approval-source:focus-visible,
@@ -17956,9 +18078,6 @@ button.gyro-response-changed-files:hover {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.gyro-subagent-approval-source:hover {
-  background: var(--gyro-control-hover);
-}
 .gyro-subagent-marks {
   display: inline-flex;
   align-items: center;
@@ -17980,13 +18099,6 @@ button.gyro-response-changed-files:hover {
 }
 .gyro-subagent-status.is-running {
   color: var(--gyro-accent);
-}
-.gyro-subagent-status.is-waiting,
-.gyro-subagent-status.is-interrupted {
-  color: var(--gyro-warn);
-}
-.gyro-subagent-status.is-failed {
-  color: var(--gyro-danger);
 }
 .gyro-subagent-environment {
   border-top: 1px solid var(--gyro-border-soft);
@@ -18045,9 +18157,6 @@ button.gyro-response-changed-files:hover {
 .gyro-subagent-environment-summary > svg.is-expanded {
   transform: rotate(90deg);
 }
-.gyro-subagent-environment-summary:hover {
-  background: var(--gyro-control-hover);
-}
 .gyro-subagent-attention {
   display: flex;
   flex-wrap: wrap;
@@ -18058,10 +18167,13 @@ button.gyro-response-changed-files:hover {
   padding-inline: var(--gyro-space-standard);
   background: var(--gyro-control-hover);
 }
+.gyro-subagent-status.is-waiting,
+.gyro-subagent-status.is-interrupted,
 .gyro-subagent-attention > button.is-waiting,
 .gyro-subagent-attention > button.is-interrupted {
   color: var(--gyro-warn);
 }
+.gyro-subagent-status.is-failed,
 .gyro-subagent-attention > button.is-failed {
   color: var(--gyro-danger);
 }
@@ -18078,8 +18190,12 @@ button.gyro-response-changed-files:hover {
   color: var(--gyro-accent);
   padding-inline: var(--gyro-space-standard);
 }
+.gyro-subagents li > button:not(.is-selected):hover,
+.gyro-subagent-strip > summary:hover,
+.gyro-subagent-approval-source:hover,
+.gyro-subagent-environment-summary:hover,
 .gyro-subagent-notice button:hover {
-  background: var(--gyro-control-hover);
+  background: var(--gyro-row-hover);
 }
 .gyro-subagent-notice details {
   margin-top: var(--gyro-space-compact);
@@ -18336,6 +18452,35 @@ button.gyro-response-changed-files:hover {
   background: var(--gyro-chat-media-text);
   margin: 0 auto;
   border-radius: var(--gyro-radius-sm);
+}
+.gyro-canvas-preview[data-artifact-canvas] .gyro-canvas-preview-tools {
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+.gyro-canvas-preview[data-artifact-canvas] .gyro-canvas-preview-stage {
+  background: var(--gyro-surface-soft);
+  padding: clamp(var(--gyro-space-group), 2cqi, calc(2 * var(--gyro-space-card)));
+}
+.gyro-canvas-preview[data-artifact-canvas] iframe {
+  max-width: none;
+  box-shadow: 0 0 0 1px var(--gyro-border-light);
+}
+.gyro-artifact-inline .gyro-canvas-preview {
+  height: clamp(320px, 55vh, 620px);
+}
+.gyro-chat-diagram-save {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-standard);
+  margin: calc(var(--gyro-space-compact) * 1.75) 0;
+}
+.gyro-chat-diagram-save button {
+  border: 1px solid var(--gyro-border-light);
+  border-radius: var(--gyro-radius-sm);
+  background: var(--gyro-elevated);
+  color: var(--gyro-text-primary);
+  font: inherit;
+  padding: var(--gyro-space-compact) var(--gyro-space-standard);
 }
 .gyro-canvas :is(button, select, input, textarea):focus-visible {
   outline: 2px solid currentColor;

@@ -40,7 +40,7 @@
   font-size: var(--gyro-font-caption);
   color: var(--gyro-text);
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-md);
   padding: 5px 8px;
 }
@@ -87,7 +87,7 @@
   font-size: var(--gyro-font-caption);
   color: var(--gyro-text);
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-md);
   padding: 4px 8px;
 }

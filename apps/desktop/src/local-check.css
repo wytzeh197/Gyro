@@ -222,10 +222,10 @@
   border-left: 3px solid var(--gyro-border);
 }
 .gyro-check-result.is-passed {
-  border-left-color: #47966a;
+  border-left-color: var(--gyro-success);
 }
 .gyro-check-result.is-failed {
-  border-left-color: #ce655b;
+  border-left-color: var(--gyro-danger);
 }
 .gyro-check-error,
 .gyro-check-stale {

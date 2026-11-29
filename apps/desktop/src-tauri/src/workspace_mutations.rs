@@ -13,8 +13,8 @@ use crate::{
     },
 };
 use gyro_core::{
-    decide_mutation_proposal, mutation_approval_payload, MutationDecision, MutationProposal,
-    SessionEventKind, SessionStore,
+    decide_mutation_proposal, measure_proposal_line_counts, mutation_approval_payload,
+    MutationDecision, MutationProposal, SessionEventKind, SessionStore,
 };
 use uuid::Uuid;
 
@@ -164,7 +164,17 @@ fn create_file_mutation_proposal_with_base(
         let result = decide_mutation_proposal(store, proposal.id, MutationDecision::Approve)?;
         return Ok(result.proposal);
     }
-    let payload = mutation_approval_payload(&proposal, None);
+    let mut payload = mutation_approval_payload(&proposal, None);
+    // Measured now, while the base still matches, so every model can show
+    // per-file line counts before the edit is approved. The patch itself stays
+    // off this event; the review preview loads that on demand.
+    if let Some((additions, deletions)) = measure_proposal_line_counts(&proposal) {
+        payload["fileChanges"] = serde_json::json!([{
+            "path": proposal.path,
+            "additions": additions,
+            "deletions": deletions,
+        }]);
+    }
     store.append_event_with_turn_id(
         session_id,
         SessionEventKind::FileEditProposed,

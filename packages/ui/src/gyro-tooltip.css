@@ -11,7 +11,7 @@
   border: 1px solid var(--gyro-border);
   border-radius: var(--gyro-radius-sm);
   background: var(--gyro-surface-raised);
-  box-shadow: 0 6px 20px var(--gyro-shadow);
+  box-shadow: var(--gyro-shadow-popover);
   color: var(--gyro-text);
   font-family: var(--gyro-font-sans);
   font-size: var(--gyro-font-micro);

@@ -133,12 +133,16 @@ impl Options {
     pub fn arguments(&self) -> Result<Vec<String>> {
         let mut args = vec!["-T".into()];
         args.extend(self.base_arguments(false)?);
+        args.push("--".into());
         args.push(self.host.clone());
-        let target = match &self.socket_path {
-            Some(path) => shell_quote(path),
-            None => "\"$HOME/Library/Application Support/Gyro/remote-access/ssh.sock\"".into(),
+        let command = match &self.socket_path {
+            Some(path) => format!(
+                "/bin/sh -c 'if [ ! -S \"$1\" ]; then printf \"%s\\n\" \"Gyro SSH service is unavailable. Open an updated Gyro app and turn on Remote access on the host Mac.\" >&2; exit 69; fi; exec /usr/bin/nc -U \"$1\"' _ {}",
+                shell_quote(path)
+            ),
+            None => "/bin/sh -c 'p=\"$HOME/Library/Application Support/Gyro/remote-access/ssh.sock\"; if [ ! -S \"$p\" ]; then printf \"%s\\n\" \"Gyro SSH service is unavailable. Open an updated Gyro app and turn on Remote access on the host Mac.\" >&2; exit 69; fi; exec /usr/bin/nc -U \"$p\"'".into(),
         };
-        args.push(format!("p={target}; if [ ! -S \"$p\" ]; then printf '%s\\n' 'Gyro SSH service is unavailable. Open an updated Gyro app and turn on Remote access on the host Mac.' >&2; exit 69; fi; exec /usr/bin/nc -U \"$p\""));
+        args.push(command);
         Ok(args)
     }
     /// Runs one fixed remote command with no terminal. Callers build `command`

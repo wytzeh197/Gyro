@@ -24,6 +24,7 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 const ARM: u8 = 1;
 const RELEASE: u8 = 2;
+const HANDOFF: u8 = 3;
 const FRAME_BYTES: usize = 13;
 const MAX_GROUPS: usize = 64;
 static NEXT_REGISTRATION: AtomicU64 = AtomicU64::new(1);
@@ -137,22 +138,36 @@ impl Watchdog {
         match command.spawn() {
             Ok(child) => Ok((child, generation)),
             Err(error) => {
-                let _ = guardian.release(0, generation);
+                let _ = guardian.request(RELEASE, 0, generation);
                 Err(error)
             }
         }
     }
+    pub(super) fn handoff(&self, next: &Self, pid: i32, generation: u64) -> io::Result<()> {
+        // Keep the process guarded even if the host exits between acknowledgments.
+        next.request(ARM, pid, generation)?;
+        if let Err(error) = self.request(HANDOFF, pid, generation) {
+            let _ = next.release(pid, generation);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) fn release(&self, pid: i32, generation: u64) -> io::Result<()> {
+        self.request(RELEASE, pid, generation)
+    }
+
+    fn request(&self, operation: u8, pid: i32, generation: u64) -> io::Result<()> {
         self.inner
             .lock()
             .map_err(|_| io::Error::other("process watchdog state unavailable"))?
-            .release(pid, generation)
+            .request(operation, pid, generation)
     }
 }
 impl Guardian {
-    fn release(&mut self, pid: i32, generation: u64) -> io::Result<()> {
+    fn request(&mut self, operation: u8, pid: i32, generation: u64) -> io::Result<()> {
         let channel = self.channel.as_mut().unwrap();
-        channel.write_all(&frame(RELEASE, pid, generation))?;
+        channel.write_all(&frame(operation, pid, generation))?;
         let mut reply = [0];
         channel.read_exact(&mut reply)?;
         if reply != [ARMED] {
@@ -525,22 +540,33 @@ fn run_body(has_lease: bool) -> io::Result<()> {
                     channel.write_all(&[REJECTED])?;
                     continue;
                 }
-                let info =
-                    process_info(pid).ok_or_else(|| io::Error::from_raw_os_error(libc::ESRCH))?;
+                let Some(info) = process_info(pid) else {
+                    channel.write_all(&[REJECTED])?;
+                    continue;
+                };
                 let group = WatchedGroup {
                     pid,
                     generation,
                     started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
                 };
                 groups.0.insert(pid, group);
-                register(
+                if let Err(error) = register(
                     &queue,
                     &[event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT)],
-                )?;
+                ) {
+                    if error.raw_os_error() == Some(libc::ESRCH) {
+                        groups.0.remove(&pid);
+                        channel.write_all(&[REJECTED])?;
+                        continue;
+                    }
+                    return Err(error);
+                }
             }
-            RELEASE => {
+            RELEASE | HANDOFF => {
                 let matched = groups.0.iter().find_map(|(key, group)| {
-                    (group.generation == generation && (pid == 0 || pid == *key)).then_some(*key)
+                    (group.generation == generation
+                        && (pid == *key || (bytes[0] == RELEASE && pid == 0)))
+                        .then_some(*key)
                 });
                 if let Some(key) = matched {
                     let group = groups.0.remove(&key).unwrap();
@@ -549,7 +575,12 @@ fn run_body(has_lease: bool) -> io::Result<()> {
                         ..event(key as usize, libc::EVFILT_PROC, 0)
                     };
                     let _ = register(&queue, &[removal]);
-                    clean_groups(std::iter::once(group));
+                    if bytes[0] == RELEASE {
+                        clean_groups(std::iter::once(group));
+                    }
+                } else if bytes[0] == HANDOFF {
+                    channel.write_all(&[REJECTED])?;
+                    continue;
                 }
             }
             _ => return Err(io::Error::from_raw_os_error(libc::EINVAL)),
@@ -911,6 +942,49 @@ mod tests {
             unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
             0
         );
+    }
+
+    #[test]
+    fn parked_provider_releases_lease_and_rebinds_to_the_next_turn() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("lease");
+        let open = || {
+            File::options()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        let try_lock =
+            |file: &File| unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        let first = open();
+        assert_eq!(try_lock(&first), 0);
+        let scope = super::super::ProcessLeaseScope::bind(&first).unwrap();
+        drop(first);
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let mut child = super::super::spawn_with_owner(&mut command, &scope.owner()).unwrap();
+        let second = open();
+        child.park_between_turns().unwrap();
+        assert_eq!(try_lock(&second), -1, "the first turn is still active");
+        drop(scope);
+        assert_eq!(try_lock(&second), 0, "the idle child held the first lease");
+
+        let scope = super::super::ProcessLeaseScope::bind(&second).unwrap();
+        drop(second);
+        child.bind_to_current_turn().unwrap();
+        drop(scope);
+        let probe = open();
+        assert_eq!(
+            try_lock(&probe),
+            -1,
+            "active child must guard the new lease"
+        );
+        assert!(child.try_wait().unwrap().is_none());
+        drop(child);
+        assert_eq!(try_lock(&probe), 0);
     }
 
     #[test]

@@ -117,8 +117,25 @@ export function useRemoteAttachments(
       }
     } catch (reason) { onError(String(reason)); }
   }
+  function attachWorkspaceFile(path: string) {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    try {
+      add(key, {
+        id: crypto.randomUUID(),
+        kind: "workspace-file",
+        name: trimmed.split("/").pop() ?? trimmed,
+        path: trimmed,
+        relativePath: trimmed,
+        size: 0,
+        available: true,
+      });
+    } catch (reason) {
+      onError(String(reason));
+    }
+  }
   return {
-    attachments, preparing, pick,
+    attachments, preparing, pick, attachWorkspaceFile,
     files: (files: File[]) => prepare([], files),
     paths: (paths: string[]) => prepare(paths),
     remove: (id: string) => change(key, (drafts.get(key) ?? []).filter((item) => item.id !== id)),

@@ -16,6 +16,7 @@ pub(crate) fn isolated_internal_purpose(
             InternalRequestPurpose::CodeReview
                 | InternalRequestPurpose::BrowserTrace
                 | InternalRequestPurpose::WorkflowExtraction
+                | InternalRequestPurpose::Advisor
         ) || !efficiency::config().full_context_internal_requests
     })
 }

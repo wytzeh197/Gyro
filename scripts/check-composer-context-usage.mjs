@@ -38,6 +38,14 @@ import {
   holdContextOccupancyPeak,
   providerResetSummary,
 } from "../packages/ui/src/context-usage.ts";
+import {
+  computeContextTooltipHorizontalClamp,
+  formatCompactLimitReset,
+  formatLimitWindowHeading,
+  groupComposerLimitWindows,
+  isFullWidthLimitTile,
+  summarizeSecondaryLimitPool,
+} from "../packages/ui/src/composer-usage-layout.ts";
 
 function event(id, kind, message, payload = {}) {
   return {
@@ -1177,3 +1185,118 @@ for (const changed of [{ stale: true }, { error: "Offline" }, { fetchedAt: "2026
   assert.notEqual(providerUsageFromSnapshot({ ...identicalReading, ...changed }, identityState), identityState);
 }
 console.log("Provider usage identity passed: duplicate poll/broadcast suppression without hiding fresh age, errors, resets or levels.");
+
+// Adaptive Active-First popover layout: active model pool stays expanded,
+// secondary pools collapse, and single/odd windows span full width.
+const multiPoolLimits = composerLimitWindows(
+  [],
+  { providerId: "antigravity", modelId: "gemini-4-neon-high" },
+  [
+    {
+      id: "gemini-5h",
+      label: "5-hour · Gemini",
+      usedPercent: 28,
+      status: "ok",
+      resetsAt: "2026-11-28T17:55:36Z",
+    },
+    {
+      id: "gemini-weekly",
+      label: "Weekly · Gemini",
+      usedPercent: 8,
+      status: "ok",
+      resetsAt: "2026-12-05T12:55:36Z",
+    },
+    {
+      id: "3p-5h",
+      label: "5-hour · Claude & GPT",
+      usedPercent: 0,
+      status: "ok",
+    },
+    {
+      id: "3p-weekly",
+      label: "Weekly · Claude & GPT",
+      usedPercent: 0,
+      status: "ok",
+    },
+  ],
+  Date.parse("2026-11-28T14:00:00Z"),
+);
+const geminiGrouped = groupComposerLimitWindows(
+  multiPoolLimits,
+  "Gemini 4 Neon",
+  "gemini-4-neon-high",
+);
+assert.equal(geminiGrouped.hasMultiplePools, true);
+assert.equal(geminiGrouped.activePool?.name, "Gemini");
+assert.equal(geminiGrouped.activePool?.windows.length, 2);
+assert.equal(geminiGrouped.secondaryPools.length, 1);
+assert.equal(geminiGrouped.secondaryPools[0]?.name, "Claude & GPT");
+assert.equal(
+  summarizeSecondaryLimitPool(geminiGrouped.secondaryPools[0]),
+  "100% · 100%",
+);
+
+const claudeGrouped = groupComposerLimitWindows(
+  multiPoolLimits,
+  "Claude Sonnet 4.6",
+  "claude-sonnet-4-6",
+);
+assert.equal(claudeGrouped.activePool?.name, "Claude & GPT");
+assert.equal(claudeGrouped.secondaryPools[0]?.name, "Gemini");
+
+const singleWindowPlan = groupComposerLimitWindows(
+  [multiPoolLimits[0]],
+  "Gemini 4 Neon",
+  "gemini-4-neon-high",
+);
+assert.equal(singleWindowPlan.hasMultiplePools, false);
+assert.equal(singleWindowPlan.activePool?.windows.length, 1);
+assert.equal(singleWindowPlan.secondaryPools.length, 0);
+
+assert.equal(isFullWidthLimitTile(0, 1), true);
+assert.equal(isFullWidthLimitTile(0, 2), false);
+assert.equal(isFullWidthLimitTile(1, 2), false);
+assert.equal(isFullWidthLimitTile(0, 3), false);
+assert.equal(isFullWidthLimitTile(2, 3), true);
+assert.equal(formatLimitWindowHeading("5-hour limit", false), "5-hour");
+assert.equal(formatLimitWindowHeading("5-hour", true), "5-hour window");
+assert.equal(formatLimitWindowHeading("Weekly", true), "Weekly limit");
+assert.equal(
+  formatCompactLimitReset("Resets in 2 hr 41 min", false),
+  "Resets 2h 41m",
+);
+assert.equal(
+  formatCompactLimitReset("Resets in 2 hr 41 min", true),
+  "Resets in 2 hr 41 min",
+);
+
+// Context usage tooltip centers above the context ring on normal panes and
+// shifts only when a narrow pane would clip the left or right edge.
+assert.deepEqual(
+  computeContextTooltipHorizontalClamp({
+    anchorCenter: 540,
+    tooltipWidth: 320,
+    boundsLeft: 0,
+    boundsRight: 1000,
+  }),
+  { shift: 0, maxWidth: 976 },
+);
+assert.deepEqual(
+  computeContextTooltipHorizontalClamp({
+    anchorCenter: 510,
+    tooltipWidth: 320,
+    boundsLeft: 400,
+    boundsRight: 820,
+  }),
+  { shift: 62, maxWidth: 396 },
+);
+assert.deepEqual(
+  computeContextTooltipHorizontalClamp({
+    anchorCenter: 620,
+    tooltipWidth: 320,
+    boundsLeft: 400,
+    boundsRight: 700,
+  }),
+  { shift: -70, maxWidth: 276 },
+);
+console.log("Adaptive composer usage popover layout checks passed.");

@@ -98,7 +98,8 @@ pub fn claude_permission_mode(posture: ApprovalPosture) -> &'static str {
 ///
 /// These CLIs auto-approve the safe set themselves. A request that still
 /// reaches Gyro is outside that set, so the person decides it:
-/// - Grok `auto`, Kimi `--yolo` and Claude `auto` only ask past their safe set.
+/// - Grok `auto`, Kimi `auto`, Claude `auto`, and Antigravity `auto` only ask
+///   past their safe set.
 /// - Cursor with `--sandbox enabled` asks only to run outside its sandbox.
 /// - OpenCode's Gyro agent allows edits and reads natively in Approve for Me
 ///   and asks for shell, web and paths outside the project.
@@ -108,15 +109,16 @@ pub fn claude_permission_mode(posture: ApprovalPosture) -> &'static str {
 pub fn approve_for_me_keeps_escalations(provider_id: &str) -> bool {
     matches!(
         provider_id,
-        "xai" | "kimi" | "anthropic" | "cursor" | "opencode"
+        "xai" | "kimi" | "anthropic" | "cursor" | "opencode" | "antigravity"
     )
 }
 
-/// Grok's per-session mode, sent as `_meta` on `session/new`.
+/// Grok's per-session mode, sent as `_meta` on `session/new` and reopen calls.
 ///
 /// Grok's agent docs set the session's mode here (`autoMode`, `yoloMode`).
 /// The global `--permission-mode` flag says the same thing; this keeps a new
-/// session from starting in Grok's default when the flag is not applied.
+/// or reopened session from starting in Grok's default when the flag is not
+/// applied.
 pub fn grok_session_meta(posture: ApprovalPosture) -> Option<Value> {
     match posture {
         ApprovalPosture::Ask => None,
@@ -127,10 +129,7 @@ pub fn grok_session_meta(posture: ApprovalPosture) -> Option<Value> {
 
 /// Argv for an ACP CLI, including its subcommand, for the saved choice.
 ///
-/// `None` means this id is not an ACP CLI Gyro knows how to switch, or that
-/// the official argv must stay unmodified.
-/// Antigravity is `agy acp` with no print-mode or posture flags. The runner
-/// uses the identity's default args when this returns `None`.
+/// `None` means this id is not an ACP CLI Gyro knows how to switch.
 /// OpenCode uses a per-process Gyro agent whose rules follow the posture; it
 /// has no native bypass flag.
 pub fn acp_permission_args(
@@ -141,6 +140,8 @@ pub fn acp_permission_args(
         "kimi" => match posture {
             // `--yolo` approves ordinary tool calls and can still ask.
             // `--auto` does not ask. Both are global flags and must precede `acp`.
+            // Kimi ACP also exposes `default` / `auto` / `yolo` session modes
+            // applied via `session/set_mode`.
             ApprovalPosture::Ask => &["acp"],
             ApprovalPosture::ApproveForMe => &["--yolo", "acp"],
             ApprovalPosture::FullAccess => &["--auto", "acp"],
@@ -161,6 +162,15 @@ pub fn acp_permission_args(
             ApprovalPosture::Ask => &["acp"],
             ApprovalPosture::ApproveForMe => &["--sandbox", "enabled", "acp"],
             ApprovalPosture::FullAccess => &["--force", "--sandbox", "disabled", "acp"],
+        },
+        "antigravity" => match posture {
+            // `agy acp` takes `--sandbox` for terminal restrictions in Ask and
+            // Approve for Me, and `--dangerously-skip-permissions` for Full
+            // Access. The session mode (`default` / `auto` / `plan`) is set
+            // over ACP `session/set_mode`.
+            ApprovalPosture::Ask => &["acp", "--sandbox"],
+            ApprovalPosture::ApproveForMe => &["acp", "--sandbox"],
+            ApprovalPosture::FullAccess => &["acp", "--dangerously-skip-permissions"],
         },
         // OpenCode has no posture flag. The posture is in the managed agent's
         // rules (`opencode_policy`), and --auto would bypass plan/edit limits.
@@ -232,7 +242,18 @@ mod tests {
             acp_permission_args("opencode", ApprovalPosture::ApproveForMe),
             acp_permission_args("opencode", ApprovalPosture::FullAccess)
         );
-        assert!(acp_permission_args("antigravity", ApprovalPosture::FullAccess).is_none());
+        assert_eq!(
+            acp_permission_args("antigravity", ApprovalPosture::Ask),
+            Some(&["acp", "--sandbox"][..])
+        );
+        assert_eq!(
+            acp_permission_args("antigravity", ApprovalPosture::ApproveForMe),
+            Some(&["acp", "--sandbox"][..])
+        );
+        assert_eq!(
+            acp_permission_args("antigravity", ApprovalPosture::FullAccess),
+            Some(&["acp", "--dangerously-skip-permissions"][..])
+        );
         assert!(grok_session_meta(ApprovalPosture::Ask).is_none());
         assert_eq!(
             grok_session_meta(ApprovalPosture::ApproveForMe),
@@ -242,7 +263,14 @@ mod tests {
             grok_session_meta(ApprovalPosture::FullAccess),
             Some(serde_json::json!({ "yoloMode": true }))
         );
-        for provider in ["xai", "kimi", "anthropic", "cursor", "opencode"] {
+        for provider in [
+            "xai",
+            "kimi",
+            "anthropic",
+            "cursor",
+            "opencode",
+            "antigravity",
+        ] {
             assert!(approve_for_me_keeps_escalations(provider), "{provider}");
         }
         assert!(!approve_for_me_keeps_escalations("gemini"));

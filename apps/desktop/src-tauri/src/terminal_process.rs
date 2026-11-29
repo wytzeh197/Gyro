@@ -19,17 +19,52 @@ use crate::{
 use gyro_core::augmented_gui_path;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::{BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
-// Metadata-only wakeups. Remote subscribers batch output reads off the UI thread.
+// Metadata-only wakeups. Renderers keep using their own output cursors.
+const OUTPUT_CHANGE_CAPACITY: usize = 256;
 static OUTPUT_CHANGES: std::sync::OnceLock<tokio::sync::broadcast::Sender<String>> =
     std::sync::OnceLock::new();
 pub(crate) fn output_changes() -> &'static tokio::sync::broadcast::Sender<String> {
-    OUTPUT_CHANGES.get_or_init(|| tokio::sync::broadcast::channel(256).0)
+    OUTPUT_CHANGES.get_or_init(|| tokio::sync::broadcast::channel(OUTPUT_CHANGE_CAPACITY).0)
+}
+
+pub(crate) struct TerminalOutputChanges {
+    pub(crate) panes: HashSet<String>,
+    pub(crate) missed: bool,
+}
+
+pub(crate) fn collect_output_changes(
+    receiver: &mut tokio::sync::broadcast::Receiver<String>,
+    first: Result<String, tokio::sync::broadcast::error::RecvError>,
+) -> Option<TerminalOutputChanges> {
+    use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+    let mut changes = TerminalOutputChanges {
+        panes: HashSet::new(),
+        missed: false,
+    };
+    match first {
+        Ok(pane) => {
+            changes.panes.insert(pane);
+        }
+        Err(RecvError::Lagged(_)) => changes.missed = true,
+        Err(RecvError::Closed) => return None,
+    }
+    // A producer writing continuously must still let the batch reach clients.
+    for _ in 0..OUTPUT_CHANGE_CAPACITY {
+        match receiver.try_recv() {
+            Ok(pane) => {
+                changes.panes.insert(pane);
+            }
+            Err(TryRecvError::Lagged(_)) => changes.missed = true,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+        }
+    }
+    Some(changes)
 }
 pub(crate) struct TerminalProcess {
     request: TerminalPaneRequest,
@@ -225,6 +260,118 @@ impl TerminalProcessManager {
             terminate_terminal_pane(&replaced);
         }
         Ok(snapshot)
+    }
+
+    /// A host workspace shell is attachable only within its originating session and root.
+    fn matches_shared_session(
+        process: &TerminalProcess,
+        session: &str,
+        root: &std::path::Path,
+    ) -> bool {
+        let request = &process.request;
+        request.shared_session_id.as_deref() == Some(session)
+            && request.provider_auth_session_id.is_none()
+            && !request.governed
+            && request.governance.is_none()
+            && request
+                .workspace_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).canonicalize().ok())
+                .is_some_and(|path| path == root)
+    }
+
+    pub(crate) fn shared_session(&self, id: &str) -> Option<String> {
+        self.with_pane(id, |p| Ok(p.request.shared_session_id.clone()))
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) fn shared_panes(
+        &self,
+        session: &str,
+        root: &std::path::Path,
+    ) -> anyhow::Result<Vec<TerminalPaneSnapshot>> {
+        let panes = self.lock_panes()?.values().cloned().collect::<Vec<_>>();
+        let mut snapshots = Vec::new();
+        for pane in panes {
+            let mut process = lock_pane(&pane);
+            if Self::matches_shared_session(&process, session, root) {
+                snapshots.push(snapshot_terminal_process(
+                    &mut process,
+                    OutputRead::Metadata,
+                ));
+            }
+        }
+        Ok(snapshots)
+    }
+
+    pub(crate) fn shared_action(
+        &self,
+        id: &str,
+        session: &str,
+        root: &std::path::Path,
+        action: &gyro_remote::protocol::TerminalAction,
+        input: &str,
+        size: (u16, u16),
+        revision: Option<u64>,
+    ) -> anyhow::Result<serde_json::Value> {
+        use gyro_remote::protocol::TerminalAction;
+        let pane = self.pane(id)?;
+        let mut process = lock_pane(&pane);
+        anyhow::ensure!(
+            Self::matches_shared_session(&process, session, root),
+            "This pane is outside the shared session"
+        );
+        let snapshot = match action {
+            TerminalAction::Read => snapshot_terminal_process(
+                &mut process,
+                OutputRead::Since {
+                    revision,
+                    cursor: None,
+                },
+            ),
+            TerminalAction::Input => {
+                anyhow::ensure!(input.len() <= 64 * 1024, "Terminal input exceeds limit");
+                anyhow::ensure!(process.status == "running", "Terminal input is closed");
+                let writer = process.writer.clone();
+                drop(process);
+                {
+                    let mut writer = writer
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("terminal writer unavailable"))?;
+                    writer.write_all(input.as_bytes())?;
+                    writer.flush()?;
+                }
+                snapshot_terminal_process(&mut lock_pane(&pane), OutputRead::Metadata)
+            }
+            TerminalAction::Resize => {
+                process.master.resize(PtySize {
+                    rows: size.1,
+                    cols: size.0,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })?;
+                process.cols = size.0;
+                process.rows = size.1;
+                snapshot_terminal_process(&mut process, OutputRead::Metadata)
+            }
+            TerminalAction::Close => {
+                drop(process);
+                let mut panes = self.lock_panes()?;
+                anyhow::ensure!(
+                    panes
+                        .get(id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &pane)),
+                    "The terminal was replaced"
+                );
+                panes.remove(id);
+                drop(panes);
+                terminate_terminal_pane(&pane);
+                return Ok(serde_json::Value::Null);
+            }
+            _ => anyhow::bail!("Unsupported shared terminal action"),
+        };
+        Ok(serde_json::to_value(snapshot)?)
     }
 
     pub(crate) fn write(&self, pane_id: &str, input: &str) -> anyhow::Result<TerminalPaneSnapshot> {
@@ -922,6 +1069,30 @@ mod tests {
     use std::{fs, sync::mpsc, time::Instant};
 
     #[test]
+    fn output_notifications_batch_panes_and_signal_a_missed_event() {
+        tauri::async_runtime::block_on(async {
+            let (sender, mut receiver) = tokio::sync::broadcast::channel(4);
+            for pane in ["a", "a", "b"] {
+                sender.send(pane.to_owned()).unwrap();
+            }
+            let first = receiver.recv().await;
+            let batch = collect_output_changes(&mut receiver, first).unwrap();
+            assert_eq!(batch.panes, HashSet::from(["a".into(), "b".into()]));
+            assert!(!batch.missed);
+            for _ in 0..5 {
+                sender.send("c".into()).unwrap();
+            }
+            let first = receiver.recv().await;
+            let batch = collect_output_changes(&mut receiver, first).unwrap();
+            assert!(batch.missed);
+            assert_eq!(batch.panes, HashSet::from(["c".into()]));
+            drop(sender);
+            let first = receiver.recv().await;
+            assert!(collect_output_changes(&mut receiver, first).is_none());
+        });
+    }
+
+    #[test]
     fn split_utf8_and_rollover_preserve_stream_positions() {
         let output = Arc::new(Mutex::new(TerminalOutputBuffer::default()));
         append_terminal_output(&output, &[0xf0, 0x9f]);
@@ -1017,6 +1188,77 @@ mod tests {
         assert!(read_terminal_output(&buffer, OutputRead::Metadata)
             .0
             .is_none());
+    }
+
+    #[test]
+    fn shared_pane_follows_the_host_pty_and_enforces_session_and_workspace() {
+        use gyro_remote::protocol::TerminalAction;
+        let manager = TerminalProcessManager::default();
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let canonical = root.path().canonicalize().unwrap();
+        let path = canonical.to_string_lossy().into_owned();
+        manager
+            .create(TerminalPaneRequest {
+                pane_id: "shared".into(),
+                title: "Shell".into(),
+                command: "sh".into(),
+                args: vec!["-c".into(), "printf ready; exec cat".into()],
+                workspace_path: Some(path.clone()),
+                working_directory: Some(path.clone()),
+                shared_session_id: Some("chat".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        start(&manager, "private", "printf private; exec sleep 30");
+        wait_for_output(&manager, "shared", "ready");
+        let panes = manager.shared_panes("chat", &canonical).unwrap();
+        assert_eq!(panes.len(), 1);
+        assert_eq!(panes[0].pane_id, "shared");
+        assert!(manager
+            .shared_panes("other-chat", &canonical)
+            .unwrap()
+            .is_empty());
+        assert!(manager
+            .shared_panes("chat", other.path())
+            .unwrap()
+            .is_empty());
+        assert!(manager
+            .shared_action(
+                "private",
+                "chat",
+                &canonical,
+                &TerminalAction::Read,
+                "",
+                (80, 24),
+                None
+            )
+            .is_err());
+        manager
+            .shared_action(
+                "shared",
+                "chat",
+                &canonical,
+                &TerminalAction::Input,
+                "from-second-mac\n",
+                (80, 24),
+                None,
+            )
+            .unwrap();
+        wait_for_output(&manager, "shared", "from-second-mac");
+        manager
+            .shared_action(
+                "shared",
+                "chat",
+                &canonical,
+                &TerminalAction::Close,
+                "",
+                (80, 24),
+                None,
+            )
+            .unwrap();
+        assert!(manager.read("shared", None).is_err());
+        manager.close("private").unwrap();
     }
 
     #[test]

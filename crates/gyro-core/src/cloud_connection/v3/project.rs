@@ -366,12 +366,17 @@ pub fn preview(root: &Path) -> Result<Selection, Error> {
     })
 }
 pub fn private_dir(path: &Path) -> Result<(), Error> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(Error::Path);
+        }
+    }
     fs::create_dir_all(path)?;
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(Error::Path);
     }
+    #[cfg(unix)]
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
 pub fn prepare(selection: &Selection, spool: &Path) -> Result<Prepared, Error> {

@@ -431,8 +431,14 @@ function normalizeChatArtifact(value: unknown): ChatArtifact | undefined {
   if (kind === "canvas") {
     const content = typeof item?.content === "string" ? item.content : "";
     const format = item?.format;
-    return content.trim() && [...content].length <= 12000 && (format === "text" || format === "code" || format === "html")
-      ? { id, kind, title, status, content, format }
+    const language = stringValue(item?.language);
+    return content.trim() &&
+      [...content].length <= 12000 &&
+      (format === "text" ||
+        format === "markdown" ||
+        format === "code" ||
+        format === "html")
+      ? { id, kind, title, status, content, format, ...(language ? { language } : {}) }
       : undefined;
   }
   if (kind === "decision") {

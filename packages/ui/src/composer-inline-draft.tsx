@@ -5,6 +5,16 @@ export type ComposerReviewer = {
   providerId: ProviderId;
   modelId: string;
   label: string;
+  reasoningEffort?: string;
+  fastMode?: boolean;
+  /** Additional parallel reviewers when selecting a multi-model Review panel. */
+  additionalReviewers?: Array<{
+    providerId: ProviderId;
+    modelId: string;
+    label: string;
+    reasoningEffort?: string;
+    fastMode?: boolean;
+  }>;
 };
 export const secondOpinionCommand = "/second-opinion";
 

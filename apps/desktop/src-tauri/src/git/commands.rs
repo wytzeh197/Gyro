@@ -28,8 +28,12 @@ use std::{
 };
 
 #[tauri::command]
-pub(crate) async fn git_status(workspace_path: String) -> Result<SourceControlStatus, String> {
+pub(crate) async fn git_status(
+    app: tauri::AppHandle,
+    workspace_path: String,
+) -> Result<SourceControlStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &workspace_path)?;
         git_status_impl(&workspace_path).map_err(to_string)
     })
     .await
@@ -37,8 +41,12 @@ pub(crate) async fn git_status(workspace_path: String) -> Result<SourceControlSt
 }
 
 #[tauri::command]
-pub(crate) async fn git_branches(workspace_path: String) -> Result<GitBranchCatalog, String> {
+pub(crate) async fn git_branches(
+    app: tauri::AppHandle,
+    workspace_path: String,
+) -> Result<GitBranchCatalog, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &workspace_path)?;
         git_branch_catalog_impl(&workspace_path).map_err(to_string)
     })
     .await
@@ -47,9 +55,11 @@ pub(crate) async fn git_branches(workspace_path: String) -> Result<GitBranchCata
 
 #[tauri::command]
 pub(crate) async fn git_checkout_branch(
+    app: tauri::AppHandle,
     request: GitCheckoutBranchRequest,
 ) -> Result<GitBranchCatalog, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
         git_checkout_branch_impl(&request).map_err(to_string)
     })
     .await
@@ -58,9 +68,11 @@ pub(crate) async fn git_checkout_branch(
 
 #[tauri::command]
 pub(crate) async fn git_rename_branch(
+    app: tauri::AppHandle,
     request: GitCheckoutBranchRequest,
 ) -> Result<GitBranchCatalog, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
         git_rename_branch_impl(&request).map_err(to_string)
     })
     .await
@@ -97,9 +109,11 @@ pub(crate) fn git_rename_branch_impl(
 
 #[tauri::command]
 pub(crate) async fn git_remove_worktree(
+    app: tauri::AppHandle,
     request: GitRemoveWorktreeRequest,
 ) -> Result<GitBranchCatalog, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
         git_remove_worktree_impl(&request).map_err(to_string)
     })
     .await
@@ -216,10 +230,16 @@ pub(crate) async fn set_session_branch(
 }
 
 #[tauri::command]
-pub(crate) async fn git_diff(request: GitPathRequest) -> Result<IdeCommandOutput, String> {
-    tauri::async_runtime::spawn_blocking(move || git_diff_blocking(request))
-        .await
-        .map_err(|error| format!("git diff worker failed: {error}"))?
+pub(crate) async fn git_diff(
+    app: tauri::AppHandle,
+    request: GitPathRequest,
+) -> Result<IdeCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_diff_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git diff worker failed: {error}"))?
 }
 
 pub(crate) fn git_diff_blocking(request: GitPathRequest) -> Result<IdeCommandOutput, String> {
@@ -250,10 +270,16 @@ pub(crate) fn git_diff_blocking(request: GitPathRequest) -> Result<IdeCommandOut
 }
 
 #[tauri::command]
-pub(crate) async fn git_stage(request: GitStageRequest) -> Result<SourceControlStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || git_stage_blocking(request))
-        .await
-        .map_err(|error| format!("git stage worker failed: {error}"))?
+pub(crate) async fn git_stage(
+    app: tauri::AppHandle,
+    request: GitStageRequest,
+) -> Result<SourceControlStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_stage_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git stage worker failed: {error}"))?
 }
 
 pub(crate) fn git_stage_blocking(request: GitStageRequest) -> Result<SourceControlStatus, String> {
@@ -272,10 +298,16 @@ pub(crate) fn git_stage_blocking(request: GitStageRequest) -> Result<SourceContr
 }
 
 #[tauri::command]
-pub(crate) async fn git_unstage(request: GitStageRequest) -> Result<SourceControlStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || git_unstage_blocking(request))
-        .await
-        .map_err(|error| format!("git unstage worker failed: {error}"))?
+pub(crate) async fn git_unstage(
+    app: tauri::AppHandle,
+    request: GitStageRequest,
+) -> Result<SourceControlStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_unstage_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git unstage worker failed: {error}"))?
 }
 
 pub(crate) fn git_unstage_blocking(
@@ -297,10 +329,16 @@ pub(crate) fn git_unstage_blocking(
 }
 
 #[tauri::command]
-pub(crate) async fn git_discard(request: GitStageRequest) -> Result<SourceControlStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || git_discard_blocking(request))
-        .await
-        .map_err(|error| format!("git discard worker failed: {error}"))?
+pub(crate) async fn git_discard(
+    app: tauri::AppHandle,
+    request: GitStageRequest,
+) -> Result<SourceControlStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_discard_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git discard worker failed: {error}"))?
 }
 
 pub(crate) fn git_discard_blocking(
@@ -352,10 +390,16 @@ pub(crate) fn git_discard_blocking(
 }
 
 #[tauri::command]
-pub(crate) async fn git_commit(request: GitCommitRequest) -> Result<IdeCommandOutput, String> {
-    tauri::async_runtime::spawn_blocking(move || git_commit_blocking(request))
-        .await
-        .map_err(|error| format!("git commit worker failed: {error}"))?
+pub(crate) async fn git_commit(
+    app: tauri::AppHandle,
+    request: GitCommitRequest,
+) -> Result<IdeCommandOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_commit_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git commit worker failed: {error}"))?
 }
 
 pub(crate) fn git_commit_blocking(request: GitCommitRequest) -> Result<IdeCommandOutput, String> {
@@ -377,9 +421,11 @@ pub(crate) fn git_commit_blocking(request: GitCommitRequest) -> Result<IdeComman
 
 #[tauri::command]
 pub(crate) async fn git_create_branch(
+    app: tauri::AppHandle,
     request: GitCreateBranchRequest,
 ) -> Result<GitBranchCatalog, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
         git_create_branch_impl(&request).map_err(to_string)
     })
     .await
@@ -437,10 +483,16 @@ pub(crate) fn git_create_branch_impl(
 }
 
 #[tauri::command]
-pub(crate) async fn git_push(request: GitSyncRequest) -> Result<GitSyncResult, String> {
-    tauri::async_runtime::spawn_blocking(move || git_push_blocking(request))
-        .await
-        .map_err(|error| format!("git push worker failed: {error}"))?
+pub(crate) async fn git_push(
+    app: tauri::AppHandle,
+    request: GitSyncRequest,
+) -> Result<GitSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_push_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git push worker failed: {error}"))?
 }
 
 pub(crate) fn git_push_blocking(request: GitSyncRequest) -> Result<GitSyncResult, String> {
@@ -470,10 +522,16 @@ pub(crate) fn git_push_blocking(request: GitSyncRequest) -> Result<GitSyncResult
 }
 
 #[tauri::command]
-pub(crate) async fn git_pull(request: GitSyncRequest) -> Result<GitSyncResult, String> {
-    tauri::async_runtime::spawn_blocking(move || git_pull_blocking(request))
-        .await
-        .map_err(|error| format!("git pull worker failed: {error}"))?
+pub(crate) async fn git_pull(
+    app: tauri::AppHandle,
+    request: GitSyncRequest,
+) -> Result<GitSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_pull_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git pull worker failed: {error}"))?
 }
 
 pub(crate) fn git_pull_blocking(request: GitSyncRequest) -> Result<GitSyncResult, String> {
@@ -492,10 +550,16 @@ pub(crate) fn git_pull_blocking(request: GitSyncRequest) -> Result<GitSyncResult
 }
 
 #[tauri::command]
-pub(crate) async fn git_fetch(request: GitSyncRequest) -> Result<GitSyncResult, String> {
-    tauri::async_runtime::spawn_blocking(move || git_fetch_blocking(request))
-        .await
-        .map_err(|error| format!("git fetch worker failed: {error}"))?
+pub(crate) async fn git_fetch(
+    app: tauri::AppHandle,
+    request: GitSyncRequest,
+) -> Result<GitSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::workspace::access::require_root(&app, &request.workspace_path)?;
+        git_fetch_blocking(request)
+    })
+    .await
+    .map_err(|error| format!("git fetch worker failed: {error}"))?
 }
 
 pub(crate) fn git_fetch_blocking(request: GitSyncRequest) -> Result<GitSyncResult, String> {
@@ -536,6 +600,80 @@ pub(crate) fn git_current_branch(root: &Path) -> Option<String> {
     let branch = output.stdout.trim().to_string();
     // Detached HEAD reports "HEAD", which is not a pushable branch name.
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
+/// The branch checked out in this directory, including a branch with no commit yet.
+///
+/// Detached HEAD has no current branch. `rev-parse HEAD` fails in that same
+/// unborn state, so this uses `branch --show-current`.
+pub(crate) fn git_checked_out_branch(root: &Path) -> Option<String> {
+    let branch = git_one_line(root, &["branch", "--show-current"])?;
+    git_name_token(&branch).then_some(branch)
+}
+
+/// One remote or ref name. A leading dash, a refspec, or `..` is not a name.
+pub(crate) fn git_name_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && !value.starts_with('-')
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.ends_with('.')
+        && !value.contains("..")
+        && !value.contains('@')
+        && !value.contains(':')
+        && !value.contains('\\')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/'))
+}
+
+fn git_one_line(root: &Path, args: &[&str]) -> Option<String> {
+    let mut command = git_command();
+    command.arg("-C").arg(root).args(args);
+    let output = run_bounded_command(
+        &command,
+        Duration::from_secs(10),
+        None,
+        64 * 1024,
+        64 * 1024,
+    )
+    .ok()?;
+    if !output.succeeded() {
+        return None;
+    }
+    let text = output.stdout.trim();
+    if text.is_empty() || text.contains(['\0', '\n', '\r']) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// `remote.<name>.url` for a configured remote. An option-shaped name is refused
+/// before git sees it.
+pub(crate) fn git_remote_url(root: &Path, remote: &str) -> Option<String> {
+    if !git_name_token(remote) {
+        return None;
+    }
+    git_one_line(root, &["remote", "get-url", remote])
+}
+
+/// The remote the current branch tracks, when that name is a plain token.
+pub(crate) fn git_upstream_remote(root: &Path) -> Option<String> {
+    let branch = git_current_branch(root)?;
+    if !git_name_token(&branch) {
+        return None;
+    }
+    let spec = format!("refs/heads/{branch}");
+    let remote = git_one_line(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:remotename)",
+            spec.as_str(),
+        ],
+    )?;
+    git_name_token(&remote).then_some(remote)
 }
 
 /// The remote branch the current one tracks, where it tracks one.
@@ -610,4 +748,49 @@ pub(crate) fn first_error_line(stderr: &str) -> String {
         .find(|line| !line.is_empty())
         .unwrap_or("the git command failed")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_url_reads_the_configured_remote_and_refuses_an_option() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&["init", "-b", "v0.2.0"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/wytzeh197/Gyro.git",
+        ]);
+        assert_eq!(
+            git_remote_url(root, "origin").as_deref(),
+            Some("https://github.com/wytzeh197/Gyro.git")
+        );
+        assert!(git_remote_url(root, "--upload-pack=touch").is_none());
+        assert!(git_remote_url(root, "missing").is_none());
+
+        git(&["config", "user.email", "gyro@example.com"]);
+        git(&["config", "user.name", "Gyro"]);
+        std::fs::write(root.join("readme"), "gyro").unwrap();
+        git(&["add", "readme"]);
+        git(&["commit", "-m", "init"]);
+        git(&["config", "branch.v0.2.0.remote", "origin"]);
+        git(&["config", "branch.v0.2.0.merge", "refs/heads/v0.2.0"]);
+        assert_eq!(git_upstream_remote(root).as_deref(), Some("origin"));
+    }
 }

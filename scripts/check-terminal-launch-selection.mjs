@@ -71,6 +71,8 @@ const profile = {
   readiness: "ready",
 };
 const loginId = "provider-anthropic-login-fixture";
+const workspace = "/fixture/project";
+const sessionId = "terminal-selection-session";
 function harness() {
   let state = {
     ...createInitialWorkbenchState(),
@@ -94,7 +96,8 @@ function harness() {
       args: [],
       displayCommand: "zsh",
     }),
-    workspaceActionRoot: "/fixture/project",
+    workspaceActionRoot: workspace,
+    sessionId,
     isWorkspaceTrusted: () => true,
     createTerminalPane,
     workspaceRunMetadata: () => ({ workspaceMode: "local" }),
@@ -140,7 +143,11 @@ for (const name of ["addTerminalPane", "runCommandProfile"]) {
     await Promise.resolve();
   }
   const state = test.state();
-  assert.equal(test.created.length, 1);
+  assert.equal(test.created.length, 1, name + " must create one pane");
+  const inWorkspace = name === "runCommandProfile";
+  assert.equal(test.created[0].workspacePath, inWorkspace ? workspace : undefined);
+  assert.equal(test.created[0].sharedSessionId, inWorkspace ? sessionId : undefined);
+  assert.equal(test.created[0].workingDirectory, inWorkspace ? "Workspace" : "Home");
   assert.notEqual(
     state.selectedTerminalPaneId,
     loginId,
@@ -167,7 +174,11 @@ await background.launchTerminalPane({
   profile,
   paneId: "background-task",
   reveal: false,
+  workspacePathOverride: "/fixture/other",
 });
+assert.equal(background.created.length, 1);
+assert.equal(background.created[0].workspacePath, "/fixture/other");
+assert.equal(background.created[0].sharedSessionId, undefined);
 assert.equal(
   background.state().selectedTerminalPaneId,
   loginId,

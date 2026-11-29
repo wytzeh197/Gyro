@@ -2,23 +2,115 @@
 //! Dropping a pending request/body releases it; no detached blocking readers
 //! survive Stop. Short health probes continue to use the existing ureq client.
 use crate::CancellationToken;
+use bytes::{Buf, Bytes};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     future::Future,
-    io::{self, Read},
+    io::{self, BufRead, Read},
     sync::OnceLock,
     time::Duration,
 };
 use url::Url;
 
 const MAX_RETAINED_RETRY_BODY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PREPARED_TOOL_BYTES: usize = 128 * 1024;
+
+/// An owned runner builds a new catalog whenever its available tools change.
+/// The definitions and their cached measurements have the same lifetime.
+#[derive(Default)]
+pub(crate) struct PreparedToolCatalog {
+    definitions: Vec<Value>,
+    wire: OnceCell<(Option<Box<RawValue>>, u64)>,
+    content_size: OnceCell<(usize, bool)>,
+}
+
+impl PreparedToolCatalog {
+    pub(crate) fn new(definitions: Vec<Value>) -> Self {
+        Self {
+            definitions,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.definitions
+    }
+
+    fn wire(&self) -> &(Option<Box<RawValue>>, u64) {
+        self.wire.get_or_init(|| {
+            let encoded = serde_json::value::to_raw_value(&self.definitions)
+                .expect("serialize tool definitions");
+            let text = encoded.get();
+            let chars = if text.is_ascii() {
+                text.len()
+            } else {
+                text.chars().count()
+            } as u64;
+            (
+                (text.len() <= MAX_PREPARED_TOOL_BYTES).then_some(encoded),
+                chars,
+            )
+        })
+    }
+
+    pub(crate) fn schema_chars(&self) -> u64 {
+        if self.definitions.is_empty() {
+            2
+        } else {
+            self.wire().1
+        }
+    }
+
+    pub(crate) fn content_size(&self) -> (usize, bool) {
+        *self
+            .content_size
+            .get_or_init(|| crate::provider_observation::array_elements_size(&self.definitions))
+    }
+}
+
+impl Serialize for PreparedToolCatalog {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !self.definitions.is_empty() {
+            if let Some(encoded) = self.wire().0.as_ref() {
+                return encoded.serialize(serializer);
+            }
+        }
+        self.definitions.serialize(serializer)
+    }
+}
+
+pub(crate) trait ChatTools: Serialize {
+    fn values(&self) -> &[Value];
+
+    fn prepared(&self) -> Option<&PreparedToolCatalog> {
+        None
+    }
+}
+
+impl ChatTools for Vec<Value> {
+    fn values(&self) -> &[Value] {
+        self
+    }
+}
+
+impl ChatTools for &PreparedToolCatalog {
+    fn values(&self) -> &[Value] {
+        PreparedToolCatalog::values(self)
+    }
+
+    fn prepared(&self) -> Option<&PreparedToolCatalog> {
+        Some(self)
+    }
+}
 
 #[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum ChatField<'a> {
     Array(&'a [Value]),
+    PreparedTools(&'a PreparedToolCatalog),
     Value(Value),
 }
 
@@ -31,12 +123,22 @@ pub(crate) struct ChatPayload<'a> {
 }
 
 impl<'a> ChatPayload<'a> {
-    pub(crate) fn new(messages: &'a [Value], tools: Option<&'a [Value]>) -> Self {
+    pub(crate) fn new(messages: &'a [Value], tools: Option<ChatField<'a>>) -> Self {
         let mut fields = BTreeMap::from([("messages", ChatField::Array(messages))]);
         if let Some(tools) = tools {
-            fields.insert("tools", ChatField::Array(tools));
+            fields.insert("tools", tools);
         }
         Self { fields }
+    }
+
+    pub(crate) fn with_tools(messages: &'a [Value], tools: Option<&'a impl ChatTools>) -> Self {
+        Self::new(
+            messages,
+            tools.map(|tools| match tools.prepared() {
+                Some(prepared) => ChatField::PreparedTools(prepared),
+                None => ChatField::Array(tools.values()),
+            }),
+        )
     }
 
     pub(crate) fn insert(&mut self, key: &'static str, value: Value) {
@@ -46,8 +148,36 @@ impl<'a> ChatPayload<'a> {
     pub(crate) fn array(&self, key: &str) -> Option<&'a [Value]> {
         match self.fields.get(key) {
             Some(ChatField::Array(values)) => Some(*values),
+            Some(ChatField::PreparedTools(prepared)) => Some(PreparedToolCatalog::values(prepared)),
             _ => None,
         }
+    }
+
+    pub(crate) fn prepared_tools(&self) -> Option<&'a PreparedToolCatalog> {
+        match self.fields.get("tools") {
+            Some(ChatField::PreparedTools(prepared)) => Some(*prepared),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replacement_or_oversized_catalog_serializes_its_own_definitions() {
+    for description in [
+        "Descriptions with 🦀 and \"quotes\"".repeat(3),
+        "x".repeat(MAX_PREPARED_TOOL_BYTES),
+    ] {
+        let definitions = vec![serde_json::json!({"name":"fixture","description":description})];
+        let expected = serde_json::to_string(&definitions).unwrap();
+        let catalog = PreparedToolCatalog::new(definitions);
+        assert_eq!(serde_json::to_string(&catalog).unwrap(), expected);
+        assert_eq!(catalog.schema_chars(), expected.chars().count() as u64);
+        assert_eq!(
+            catalog.wire().0.is_some(),
+            expected.len() <= MAX_PREPARED_TOOL_BYTES
+        );
+        assert_eq!(serde_json::to_string(&catalog).unwrap(), expected);
     }
 }
 
@@ -200,21 +330,18 @@ impl Response {
     pub(crate) fn into_reader(self) -> Reader {
         Reader {
             response: self,
-            pending: Vec::new(),
-            offset: 0,
+            pending: Bytes::new(),
+            eof: false,
         }
     }
 }
 pub(crate) struct Reader {
     response: Response,
-    pending: Vec<u8>,
-    offset: usize,
+    pending: Bytes,
+    eof: bool,
 }
-impl Read for Reader {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        if output.is_empty() {
-            return Ok(0);
-        }
+impl BufRead for Reader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
         // Read::read_to_string retries Interrupted automatically. Cancellation
         // must use a terminal error here so buffered error bodies also stop.
         if self.response.cancellation.is_cancelled() {
@@ -223,7 +350,7 @@ impl Read for Reader {
                 "Provider chat cancelled",
             ));
         }
-        while self.offset == self.pending.len() {
+        while self.pending.is_empty() && !self.eof {
             let chunk = wait(
                 &self.response.cancellation,
                 self.response.idle,
@@ -236,15 +363,35 @@ impl Read for Reader {
                     error
                 }
             })?;
-            let Some(chunk) = chunk else { return Ok(0) };
-            // Reuse the buffer's capacity instead of allocating per chunk.
-            self.pending.clear();
-            self.pending.extend_from_slice(&chunk);
-            self.offset = 0;
+            if let Some(chunk) = chunk {
+                self.pending = chunk;
+            } else {
+                self.eof = true;
+            }
         }
-        let count = output.len().min(self.pending.len() - self.offset);
-        output[..count].copy_from_slice(&self.pending[self.offset..self.offset + count]);
-        self.offset += count;
+        // reqwest already owns these bytes. Let line readers borrow its
+        // chunk rather than copying it into a separate transport buffer.
+        Ok(&self.pending)
+    }
+
+    fn consume(&mut self, amount: usize) {
+        if amount >= self.pending.len() {
+            self.pending = Bytes::new();
+        } else {
+            self.pending.advance(amount);
+        }
+    }
+}
+
+impl Read for Reader {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let available = self.fill_buf()?;
+        let count = output.len().min(available.len());
+        output[..count].copy_from_slice(&available[..count]);
+        self.consume(count);
         Ok(count)
     }
 }
@@ -379,6 +526,117 @@ mod tests {
         sync::mpsc,
         time::Instant,
     };
+
+    #[test]
+    fn reader_preserves_bytes_with_and_without_buffering_a_chunk_tail() {
+        for capacity in [31, 128 * 1024] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url =
+                Url::parse(&format!("http://{}/chat", listener.local_addr().unwrap())).unwrap();
+            let body = "SSE data: 水🦀\n\n".repeat(4_000).into_bytes();
+            let expected = body.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                for line in (&mut reader).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            });
+            let mut reader = get(&url, &CancellationToken::default(), Duration::from_secs(3))
+                .unwrap()
+                .into_reader();
+            let mut actual = Vec::new();
+            let mut buffer = vec![0; capacity];
+            assert_eq!(reader.read(&mut []).unwrap(), 0);
+            loop {
+                let count = reader.read(&mut buffer).unwrap();
+                if count == 0 {
+                    break;
+                }
+                if capacity >= expected.len() {
+                    assert!(
+                        reader.pending.is_empty(),
+                        "the caller consumed the full chunk"
+                    );
+                }
+                actual.extend_from_slice(&buffer[..count]);
+            }
+            assert_eq!(actual, expected);
+            assert!(reader.pending.is_empty());
+            assert!(reader.eof);
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn direct_reader_preserves_split_utf8_and_stops_with_pending_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/chat", listener.local_addr().unwrap())).unwrap();
+        let first = "data: {\"text\":\"水🦀\"}\r\n";
+        let split = first.find('水').unwrap() + 1;
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            for line in BufReader::new(&mut stream).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            for chunk in [
+                &first.as_bytes()[..split],
+                &first.as_bytes()[split..],
+                b"data: another event\n",
+            ] {
+                write!(stream, "{:x}\r\n", chunk.len()).unwrap();
+                stream.write_all(chunk).unwrap();
+                stream.write_all(b"\r\n").unwrap();
+            }
+            stream.write_all(b"0\r\n\r\n").unwrap();
+        });
+        let cancellation = CancellationToken::default();
+        let mut reader = get(&url, &cancellation, Duration::from_secs(3))
+            .unwrap()
+            .into_reader();
+        let mut line = String::new();
+        let mut remaining = first.len();
+        let count =
+            crate::provider_retry::read_chat_line(&mut reader, &mut line, &mut remaining).unwrap();
+        assert_eq!(count, first.len());
+        assert_eq!(line, first);
+        assert_eq!(remaining, 0);
+        assert!(
+            crate::provider_retry::read_chat_line(&mut reader, &mut line, &mut remaining)
+                .unwrap_err()
+                .to_string()
+                .contains("size limit")
+        );
+        assert!(!reader.fill_buf().unwrap().is_empty());
+        cancellation.cancel();
+        assert_eq!(
+            reader.fill_buf().unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+        server.join().unwrap();
+    }
 
     #[test]
     fn retry_body_is_shared_until_the_envelope_changes_and_bounded_by_size() {

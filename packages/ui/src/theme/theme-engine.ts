@@ -111,7 +111,7 @@ export function themeSeed(
     surface: overrides.surface ?? preset.surface,
     contrast:
       overrides.contrast ??
-      (id === "gyro-high-contrast" ? 95 : variant === "dark" ? 60 : 45),
+      (id === "gyro-high-contrast" ? 95 : variant === "dark" ? 65 : 45),
     fonts: { ui: settings.uiFont ?? "", code: settings.codeFont ?? "" },
     opaqueWindows: settings.windowMaterial === "opaque",
     semantic: {
@@ -162,36 +162,50 @@ export function deriveThemeTokens(
   const contrast = Math.pow(seed.contrast / 100, 1.3);
   const app = seed.surface;
   const ink = readable(seed.ink, app, 7);
-  const panel = mix(app, ink, dark ? 0.055 : 0.022);
-  const raised = mix(app, ink, dark ? 0.077 : 0.034);
+  const panel = mix(app, ink, dark ? 0.032 : 0.022);
+  const raised = mix(app, ink, dark ? 0.066 : 0.034);
   const accent = readable(seed.accent, raised);
   const primaryText = readable(ink, raised, 7);
   const secondaryText = readable(
-    mix(raised, ink, 0.58 + contrast * 0.2),
+    mix(raised, ink, (dark ? 0.68 : 0.58) + contrast * 0.18),
     raised,
+    dark ? 7 : 4.5,
   );
-  const tertiaryText = mix(raised, ink, 0.43 + contrast * 0.18);
+  const tertiaryText = readable(
+    mix(raised, ink, (dark ? 0.52 : 0.43) + contrast * 0.16),
+    raised,
+    dark ? 5.2 : 4.5,
+  );
   const border = (amount: number) => colorWithAlpha(ink, amount);
   const primaryBg = mix(seed.accent, accent, 0.22);
   const primaryFg = readable("#ffffff", primaryBg);
-  const codeBg = mix(app, dark ? "#000000" : ink, 0.055);
+  const codeBg = mix(app, dark ? "#000000" : ink, dark ? 0.48 : 0.055);
   return {
     "--gyro-app": app,
     "--gyro-pane": app,
     "--gyro-scope-content": app,
-    "--gyro-sidebar": mix(app, ink, dark ? 0.05 : 0.03),
+    "--gyro-sidebar": dark ? mix(app, "#000000", 0.32) : mix(app, ink, 0.03),
+    "--gyro-sidebar-soft": mix(app, ink, dark ? 0.075 : 0.055),
     "--gyro-surface": panel,
     "--gyro-surface-raised": raised,
-    "--gyro-surface-soft": mix(app, ink, dark ? 0.065 : 0.045),
-    "--gyro-control-hover": mix(raised, ink, 0.055 + contrast * 0.08),
-    "--gyro-control-active": mix(raised, ink, 0.09 + contrast * 0.12),
+    "--gyro-surface-soft": mix(app, ink, dark ? 0.052 : 0.045),
+    "--gyro-control-hover": mix(
+      raised,
+      ink,
+      dark ? 0.035 + contrast * 0.045 : 0.055 + contrast * 0.08,
+    ),
+    "--gyro-control-active": mix(
+      raised,
+      ink,
+      dark ? 0.07 + contrast * 0.075 : 0.09 + contrast * 0.12,
+    ),
     "--gyro-user-bubble": mix(panel, seed.accent, dark ? 0.1 : 0.08),
     "--gyro-diff-added": readable(seed.semantic.diffAdded, panel),
     "--gyro-diff-removed": readable(seed.semantic.diffRemoved, panel),
     "--gyro-border-soft": border(0.062 + contrast * 0.06),
     "--gyro-border": border(0.105 + contrast * 0.11),
     "--gyro-border-strong": border(0.19 + contrast * 0.2),
-    "--gyro-border-heavy": border(0.19 + contrast * 0.2),
+    "--gyro-border-heavy": border(0.15 + contrast * 0.16),
     "--gyro-focus-ring": accent,
     "--gyro-control-edge": mix(raised, ink, 0.35 + contrast * 0.15),
     "--gyro-text": primaryText,

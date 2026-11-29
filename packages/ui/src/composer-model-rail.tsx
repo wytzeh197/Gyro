@@ -93,9 +93,16 @@ type ModelSearchHit =
 
 const SEARCH_RESULT_LIMIT = 12;
 
+/** The query matches the name on the row, or the id a person would type. */
+function identityMatches(value: string, needle: string) {
+  return value.toLowerCase().includes(needle);
+}
+
 /**
  * Models the person can use that match the query, then providers that match
  * but still need a connection. The provider in use stays at the top.
+ * Descriptions stay out of the match. They all say "model", so a short query
+ * would list names that do not contain it.
  */
 function matchingModels(
   providers: ModelRailProvider[],
@@ -108,16 +115,16 @@ function matchingModels(
   const connect: Extract<ModelSearchHit, { kind: "connect" }>[] = [];
   for (const provider of providers) {
     const providerMatches =
-      provider.label.toLowerCase().includes(needle) ||
-      provider.id.toLowerCase().includes(needle);
+      identityMatches(provider.label, needle) ||
+      identityMatches(provider.id, needle);
     if (!provider.connected) {
       if (providerMatches) connect.push({ kind: "connect", provider });
       continue;
     }
     for (const model of provider.models) {
       const modelMatches =
-        model.displayName.toLowerCase().includes(needle) ||
-        Boolean(model.description?.toLowerCase().includes(needle));
+        identityMatches(model.displayName, needle) ||
+        identityMatches(model.id, needle);
       if (providerMatches || modelMatches) {
         models.push({ kind: "model", provider, model });
       }
@@ -402,6 +409,88 @@ export const ComposerModelRail = forwardRef(function ComposerModelRail({
   );
   useScrollEdges(listRef, searching ? trimmedQuery : previewId);
 
+  // A trackpad swipe is horizontal. A mouse wheel over the logos is vertical.
+  // WebKit drops both on this row, so the row applies the gesture itself.
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const onWheel = (event: WheelEvent) => {
+      const max = rail.scrollWidth - rail.clientWidth;
+      if (max <= 1) return;
+      const line = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      const page = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? rail.clientWidth : 1;
+      const scale = line * page;
+      const deltaX = event.deltaX * scale;
+      const deltaY = event.deltaY * scale;
+      const dominant = Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+      if (dominant === 0) return;
+      const next = Math.min(max, Math.max(0, rail.scrollLeft + dominant));
+      if (next === rail.scrollLeft) return;
+      rail.scrollLeft = next;
+      event.preventDefault();
+    };
+    let originX = 0;
+    let originScroll = 0;
+    let pointerId = -1;
+    let dragging = false;
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      originX = event.clientX;
+      originScroll = rail.scrollLeft;
+      pointerId = event.pointerId;
+      dragging = false;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      const distance = event.clientX - originX;
+      if (!dragging) {
+        if (Math.abs(distance) < 6) return;
+        dragging = true;
+        rail.setPointerCapture(pointerId);
+      }
+      rail.scrollLeft = originScroll - distance;
+    };
+    const onPointerEnd = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      if (dragging) {
+        const swallowClick = (click: MouseEvent) => {
+          click.preventDefault();
+          click.stopPropagation();
+          rail.removeEventListener("click", swallowClick, true);
+        };
+        rail.addEventListener("click", swallowClick, true);
+      }
+      pointerId = -1;
+      dragging = false;
+    };
+    rail.addEventListener("wheel", onWheel, { passive: false });
+    rail.addEventListener("pointerdown", onPointerDown);
+    rail.addEventListener("pointermove", onPointerMove);
+    rail.addEventListener("pointerup", onPointerEnd);
+    rail.addEventListener("pointercancel", onPointerEnd);
+    return () => {
+      rail.removeEventListener("wheel", onWheel);
+      rail.removeEventListener("pointerdown", onPointerDown);
+      rail.removeEventListener("pointermove", onPointerMove);
+      rail.removeEventListener("pointerup", onPointerEnd);
+      rail.removeEventListener("pointercancel", onPointerEnd);
+    };
+  }, []);
+
+  // Keep the provider in view. scrollIntoView would also move the chat behind the popover.
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const tab = rail?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!rail || !tab) return;
+    const railBox = rail.getBoundingClientRect();
+    const tabBox = tab.getBoundingClientRect();
+    if (tabBox.left < railBox.left) {
+      rail.scrollLeft -= railBox.left - tabBox.left;
+    } else if (tabBox.right > railBox.right) {
+      rail.scrollLeft += tabBox.right - railBox.right;
+    }
+  }, [previewId]);
+
   // Land on the model in use so Enter re-confirms and arrows start from it.
   useEffect(() => {
     const target =
@@ -435,6 +524,7 @@ export const ComposerModelRail = forwardRef(function ComposerModelRail({
         Math.max(0, bounds.right - bounds.left - pad * 2) / scaleX;
       panel.style.maxWidth = `${availableWidth}px`;
       panel.style.maxHeight = "";
+      const cssMaxHeight = parseFloat(window.getComputedStyle(panel).maxHeight);
       const above = Math.max(0, anchor.top - bounds.top - pad - gap);
       const below = Math.max(0, bounds.bottom - anchor.bottom - pad - gap);
       const preferred = placement === "up" ? above : below;
@@ -453,7 +543,11 @@ export const ComposerModelRail = forwardRef(function ComposerModelRail({
         direction === "up"
           ? `${(anchor.bottom - anchor.top + gap) / scaleY}px`
           : "auto";
-      panel.style.maxHeight = `${(direction === "up" ? above : below) / scaleY}px`;
+      const availableHeight = (direction === "up" ? above : below) / scaleY;
+      panel.style.maxHeight =
+        Number.isFinite(cssMaxHeight) && cssMaxHeight > 0
+          ? `${Math.min(cssMaxHeight, availableHeight)}px`
+          : `${availableHeight}px`;
       // Use layout dimensions so the opening animation cannot skew the anchor.
       const width = panel.offsetWidth * scaleX;
       const naturalLeft =

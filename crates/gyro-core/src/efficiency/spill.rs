@@ -1,10 +1,13 @@
 //! Spill: retire oversized tool evidence into a stable address plus a head/tail preview.
 //! Pure local computation — no model call, no extra round trip, no per-model price table.
-use serde::{Deserialize, Serialize};
+use serde::{
+    de::{DeserializeSeed, IgnoredAny, MapAccess, Visitor},
+    Deserialize, Serialize,
+};
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -118,8 +121,24 @@ pub fn preview(capability: &str, tool: &str, text: &str) -> Preview {
     )
 }
 
+/// Preview one text field from a complete JSON snapshot. The fragment gives
+/// access to the original field without a second copy on disk.
+pub(super) fn result_field_preview(text: &str, address: &str, field: &str) -> (String, usize) {
+    let head = floor_bound(text, SPILL_HEAD_BYTES);
+    let tail = ceil_bound(text, text.len() - SPILL_TAIL_BYTES);
+    let elided = tail - head;
+    (
+        format!(
+            "{}\n\n[{elided} bytes elided. Call gyro_workspace_read with path `{address}#{field}`.]\n\n{}",
+            &text[..head], &text[tail..]
+        ),
+        elided,
+    )
+}
+
 /// Smallest and largest inline window a fresh read may be given.
 pub const FRESH_READ_MIN_BYTES: usize = 4 * 1024;
+pub const FRESH_READ_DEFAULT_BYTES: usize = 8 * 1024;
 pub const FRESH_READ_MAX_BYTES: usize = 16 * 1024;
 
 /// Like [`preview`], but text up to `inline_bytes` stays whole and a longer
@@ -217,10 +236,35 @@ impl SpillStore {
     /// Write the full copy atomically, so a crash never leaves a half-written spill behind.
     pub fn save(&self, address: &str, text: &str) -> io::Result<PathBuf> {
         fs::create_dir_all(&self.root)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::symlink_metadata(&self.root)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "spill root must be a regular directory",
+                ));
+            }
+            if meta.permissions().mode() & 0o7777 != 0o700 {
+                fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))?;
+            }
+        }
         let path = self.path_for(address);
         // Independent readers can spill identical evidence concurrently.
         let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        fs::write(&temp, text)?;
+        {
+            use std::io::Write;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut file = options.open(&temp)?;
+            file.write_all(text.as_bytes())?;
+        }
         restrict(&temp)?;
         fs::rename(&temp, &path)?;
         Ok(path)
@@ -237,14 +281,25 @@ impl SpillStore {
         let Ok(directory) = fs::read_dir(&self.root) else {
             return Ok(0);
         };
-        let entries = directory
-            .flatten()
-            .filter(|entry| {
-                Path::new(&entry.file_name())
-                    .extension()
-                    .is_some_and(|ext| ext == "txt")
-            })
-            .collect::<Vec<_>>();
+        let stale_tmp_cutoff = SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(3600))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let mut entries = Vec::new();
+        for entry in directory.flatten() {
+            let name = entry.file_name();
+            let ext = Path::new(&name).extension();
+            if ext.is_some_and(|ext| ext == "txt") {
+                entries.push(entry);
+            } else if ext.is_some_and(|ext| ext == "tmp") {
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                if modified <= stale_tmp_cutoff {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
         if entries.len() <= keep {
             return Ok(0);
         }
@@ -394,7 +449,7 @@ pub fn read_scoped_window(
     offset: usize,
     limit: usize,
 ) -> io::Result<Option<SpillRead>> {
-    check_address(address)?;
+    let address = ReadAddress::parse(address)?;
     let store = SCOPED_STORE
         .with(|current| current.borrow().clone())
         .ok_or_else(|| {
@@ -404,6 +459,49 @@ pub fn read_scoped_window(
             )
         })?;
     read_window_from(&store, address, offset, limit)
+}
+
+/// Verify a previously returned page before substituting a reference to it.
+/// Plain copies read only the given span. Field references use the same
+/// decoding and offsets as a recovery read.
+pub(super) fn scoped_window_matches(
+    address: &str,
+    offset: usize,
+    total_bytes: usize,
+    text: &str,
+) -> bool {
+    fn matches(
+        store: &SpillStore,
+        address: &str,
+        offset: usize,
+        total_bytes: usize,
+        text: &str,
+    ) -> io::Result<bool> {
+        let address = ReadAddress::parse(address)?;
+        if address.field.is_some() {
+            return Ok(
+                read_window_from(store, address, offset, text.len())?.is_some_and(|page| {
+                    page.offset == offset && page.total_bytes == total_bytes && page.text == text
+                }),
+            );
+        }
+        let mut file = fs::File::open(store.path_for(address.copy))?;
+        if file.metadata()?.len() != total_bytes as u64 {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start(offset as u64))?;
+        let mut buffer = [0; 8192];
+        for expected in text.as_bytes().chunks(buffer.len()) {
+            let read = &mut buffer[..expected.len()];
+            file.read_exact(read)?;
+            if read != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let store = SCOPED_STORE.with(|current| current.borrow().clone());
+    store.is_some_and(|store| matches(&store, address, offset, total_bytes, text).unwrap_or(false))
 }
 
 /// A process-wide store, resolved once. Retirement runs on every provider call and must never fail
@@ -494,11 +592,11 @@ pub fn read(address: &str) -> io::Result<Option<SpillRead>> {
 
 /// Read one window of a spilled copy, starting `offset` bytes in.
 ///
-/// The copy can be much larger than one window. This reads the requested span plus at most three
-/// bytes on either side, which is enough to land on UTF-8 boundaries, and leaves the rest of the
-/// file on disk. `total_bytes` still reports the whole copy.
+/// Plain copies read the requested span plus up to three bytes on either side
+/// for UTF-8 alignment. A field reference reads the selected JSON text field
+/// and uses offsets into its decoded text.
 pub fn read_window(address: &str, offset: usize, limit: usize) -> io::Result<Option<SpillRead>> {
-    check_address(address)?;
+    let address = ReadAddress::parse(address)?;
     let Some(store) = session_store() else {
         return Ok(None);
     };
@@ -507,15 +605,27 @@ pub fn read_window(address: &str, offset: usize, limit: usize) -> io::Result<Opt
 
 fn read_window_from(
     store: &SpillStore,
-    address: &str,
+    address: ReadAddress<'_>,
     offset: usize,
     limit: usize,
 ) -> io::Result<Option<SpillRead>> {
-    let mut file = match fs::File::open(store.path_for(address)) {
+    let mut file = match fs::File::open(store.path_for(address.copy)) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    if let Some(field) = address.field {
+        return read_result_field(
+            file,
+            field,
+            TextWindow {
+                address: address.requested,
+                offset,
+                limit,
+            },
+        )
+        .map(Some);
+    }
     let total_bytes = usize::try_from(file.metadata()?.len()).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -524,11 +634,108 @@ fn read_window_from(
     })?;
     let (start, text) = read_aligned_window(&mut file, total_bytes, offset, limit)?;
     Ok(Some(SpillRead {
-        address: address.to_owned(),
+        address: address.requested.to_owned(),
         text,
         offset: start,
         total_bytes,
     }))
+}
+
+#[derive(Clone, Copy)]
+struct TextWindow<'a> {
+    address: &'a str,
+    offset: usize,
+    limit: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for TextWindow<'_> {
+    type Value = SpillRead;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<SpillRead, D::Error> {
+        input.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for TextWindow<'_> {
+    type Value = SpillRead;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a spill text field")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<SpillRead, E> {
+        let start = floor_bound(text, self.offset);
+        let end = ceil_bound(text, start.saturating_add(self.limit));
+        Ok(SpillRead {
+            address: self.address.to_owned(),
+            text: text[start..end].to_owned(),
+            offset: start,
+            total_bytes: text.len(),
+        })
+    }
+}
+
+fn read_result_field(
+    mut file: fs::File,
+    name: &str,
+    window: TextWindow<'_>,
+) -> io::Result<SpillRead> {
+    struct ResultField<'a> {
+        name: &'a str,
+        window: TextWindow<'a>,
+    }
+    impl<'de> DeserializeSeed<'de> for ResultField<'_> {
+        type Value = SpillRead;
+        fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<SpillRead, D::Error> {
+            input.deserialize_map(self)
+        }
+    }
+    impl<'de> Visitor<'de> for ResultField<'_> {
+        type Value = SpillRead;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a tool result object")
+        }
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<SpillRead, M::Error> {
+            let mut page = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.name {
+                    page = Some(map.next_value_seed(self.window)?);
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            page.ok_or_else(|| {
+                serde::de::Error::custom("spill snapshot has no requested text field")
+            })
+        }
+    }
+
+    fn decode<'de, R: serde_json::de::Read<'de>>(
+        field: ResultField<'_>,
+        mut input: serde_json::Deserializer<R>,
+    ) -> io::Result<SpillRead> {
+        let page = field.deserialize(&mut input)?;
+        input.end()?;
+        Ok(page)
+    }
+
+    // Normal capability results already fit this limit. Decode from a
+    // contiguous buffer for those snapshots; larger copies stay streamed.
+    let limit = crate::capabilities::MAX_CAPABILITY_RESULT_BYTES as u64;
+    let size = file.metadata()?.len();
+    let field = ResultField { name, window };
+    if size <= limit {
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes)?;
+        if file.read(&mut [0])? == 0 {
+            return decode(field, serde_json::Deserializer::from_slice(&bytes));
+        }
+        file.rewind()?;
+    }
+    decode(
+        field,
+        serde_json::Deserializer::from_reader(BufReader::new(file)),
+    )
 }
 
 /// Bytes to keep around a requested cut so a 4-byte UTF-8 character is never split.
@@ -586,21 +793,43 @@ fn ceil_byte(bytes: &[u8], mut index: usize) -> usize {
     index
 }
 
-/// The address is the only thing a reader supplies, so it is the only thing worth validating. The
-/// copy itself is named by digest, so no address can be shaped to escape the store directory.
-fn check_address(address: &str) -> io::Result<()> {
-    let shaped = address
-        .strip_prefix(SPILL_PREFIX)
-        .map(|rest| rest.split('/').collect::<Vec<_>>())
-        .is_some_and(|segments| {
-            segments.len() == 3 && segments.iter().all(|part| !part.is_empty())
+struct ReadAddress<'a> {
+    requested: &'a str,
+    copy: &'a str,
+    field: Option<&'a str>,
+}
+
+impl<'a> ReadAddress<'a> {
+    fn parse(address: &'a str) -> io::Result<Self> {
+        let (copy, field) = address
+            .split_once('#')
+            .map_or((address, None), |(copy, field)| (copy, Some(field)));
+        let shaped = copy.strip_prefix(SPILL_PREFIX).is_some_and(|body| {
+            let mut segments = body.split('/');
+            let present = |segment: Option<&str>| segment.is_some_and(|part| !part.is_empty());
+            let capability = segments.next();
+            let tool = segments.next();
+            let digest = segments.next();
+            present(capability)
+                && present(tool)
+                && present(digest)
+                && segments.next().is_none()
+                && field.is_none_or(|field| {
+                    tool == Some("result-data")
+                        && crate::provider_runtime::tool_batch::SPILL_TEXT_FIELDS.contains(&field)
+                })
         });
-    match shaped {
-        true => Ok(()),
-        false => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("not a spill address: {address}"),
-        )),
+        if !shaped {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not a spill address: {address}"),
+            ));
+        }
+        Ok(Self {
+            requested: address,
+            copy,
+            field,
+        })
     }
 }
 
@@ -729,9 +958,14 @@ mod tests {
         let spill_address = address("workspace-read", "read", &text);
         store.save(&spill_address, &text).expect("save spill");
 
-        let first = read_window_from(&store, &spill_address, 0, 1_024)
-            .expect("read")
-            .expect("copy exists");
+        let first = read_window_from(
+            &store,
+            ReadAddress::parse(&spill_address).unwrap(),
+            0,
+            1_024,
+        )
+        .expect("read")
+        .expect("copy exists");
         assert_eq!(first.offset, 0);
         assert_eq!(first.total_bytes, text.len());
         assert!(first.truncated());
@@ -739,8 +973,13 @@ mod tests {
 
         let mut assembled = first.text.clone();
         let mut offset = first.next_offset().expect("more to read");
-        while let Some(window) =
-            read_window_from(&store, &spill_address, offset, 1_024).expect("read")
+        while let Some(window) = read_window_from(
+            &store,
+            ReadAddress::parse(&spill_address).unwrap(),
+            offset,
+            1_024,
+        )
+        .expect("read")
         {
             assert!(!window.text.is_empty(), "a window must make progress");
             assembled.push_str(&window.text);
@@ -763,7 +1002,7 @@ mod tests {
 
         // Three bytes in is the middle of the second `é`: the window must move to a boundary
         // rather than slice a character in half.
-        let window = read_window_from(&store, &spill_address, 3, 4)
+        let window = read_window_from(&store, ReadAddress::parse(&spill_address).unwrap(), 3, 4)
             .expect("read")
             .expect("copy exists");
         assert_eq!(window.offset, 2);
@@ -781,9 +1020,14 @@ mod tests {
         let limits = [0, 1, 2, 3, 4, 7, 64, text.len()];
         for offset in 0..text.len() + 4 {
             for limit in limits {
-                let window = read_window_from(&store, &spill_address, offset, limit)
-                    .expect("read")
-                    .expect("copy exists");
+                let window = read_window_from(
+                    &store,
+                    ReadAddress::parse(&spill_address).unwrap(),
+                    offset,
+                    limit,
+                )
+                .expect("read")
+                .expect("copy exists");
                 let start = floor_bound(&text, offset);
                 let end = ceil_bound(&text, start.saturating_add(limit)).max(start);
                 assert_eq!(window.offset, start, "offset {offset} limit {limit}");
@@ -798,7 +1042,7 @@ mod tests {
         }
         let empty = address("workspace-read", "read", "");
         store.save(&empty, "").expect("save empty");
-        let window = read_window_from(&store, &empty, 0, 8)
+        let window = read_window_from(&store, ReadAddress::parse(&empty).unwrap(), 0, 8)
             .expect("read")
             .expect("empty copy exists");
         assert_eq!(window.text, "");
@@ -812,9 +1056,11 @@ mod tests {
         let root = scratch();
         let store = SpillStore::new(&root);
         let spill_address = address("workspace-read", "read", &long_text());
-        assert!(read_window_from(&store, &spill_address, 0, 64)
-            .expect("read")
-            .is_none());
+        assert!(
+            read_window_from(&store, ReadAddress::parse(&spill_address).unwrap(), 0, 64)
+                .expect("read")
+                .is_none()
+        );
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -871,6 +1117,80 @@ mod tests {
             store.load(&address).unwrap().as_deref(),
             Some("same evidence")
         );
+    }
+
+    #[test]
+    fn snapshot_fields_page_exact_decoded_text_within_the_current_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("data"));
+        let owner = uuid::Uuid::new_v4();
+        let text = "é🦀[\t\"x\"\u{0}\n]";
+        let json = json!({
+            "status":"failed",
+            "stdout":text,
+            "stderr":"Exact diagnostic",
+            "other":{"nested":text.repeat(4)},
+        })
+        .to_string();
+        let address = address("workspace-read-output", "result-data", &json);
+        let field = format!("{address}#stdout");
+        let _scope = SessionScope::start(&paths, owner);
+        assert!(persist(&address, &json));
+        for offset in 0..=text.len() + 1 {
+            for limit in [0, 1, 4, 7, text.len()] {
+                let page = read_scoped_window(&field, offset, limit).unwrap().unwrap();
+                let start = floor_bound(text, offset);
+                let end = ceil_bound(text, start.saturating_add(limit));
+                assert_eq!(page.address, field);
+                assert_eq!(page.offset, start);
+                assert_eq!(page.total_bytes, text.len());
+                assert_eq!(page.text, text[start..end]);
+                assert_eq!(page.next_offset(), (end < text.len()).then_some(end));
+                assert!(scoped_window_matches(&field, start, text.len(), &page.text));
+            }
+        }
+        assert!(!scoped_window_matches(
+            &field,
+            0,
+            text.len(),
+            "altered text"
+        ));
+        assert_eq!(
+            read_scoped_window(&format!("{address}#stderr"), 0, 100)
+                .unwrap()
+                .unwrap()
+                .text,
+            "Exact diagnostic"
+        );
+        assert_eq!(
+            read_scoped_window(&format!("{address}#content"), 0, 100)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        for invalid in [
+            format!("{address}#other"),
+            "spill://cap/tool/id#stdout".into(),
+        ] {
+            assert_eq!(
+                read_scoped_window(&invalid, 0, 100).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let large = serde_json::json!({
+            "stdout":text,
+            "other":"x".repeat(crate::capabilities::MAX_CAPABILITY_RESULT_BYTES),
+        })
+        .to_string();
+        let large_address = super::address("workspace-read-output", "result-data", &large);
+        assert!(persist(&large_address, &large));
+        let recovered = read_scoped_window(&format!("{large_address}#stdout"), 0, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.text, text);
+
+        let _other = SessionScope::start(&paths, uuid::Uuid::new_v4());
+        assert!(read_scoped_window(&field, 0, 100).unwrap().is_none());
     }
 
     #[test]

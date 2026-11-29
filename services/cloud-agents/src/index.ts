@@ -115,9 +115,13 @@ class ContainerRuntime {
   }
 }
 
+const CONTROL_CACHE_TTL_MS = 5_000;
+
 export class CloudRun extends DurableObject<Env> {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly controller: Controller;
+  private controlCache: { enabled: boolean; expiresAt: number } | null = null;
+  private controlInflight: Promise<boolean> | null = null;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.controller = new Controller(
@@ -157,36 +161,57 @@ export class CloudRun extends DurableObject<Env> {
     return this.exclusive(() => this.controller.tick());
   }
 
+  private async controlEnabled(userId: string, runId: string): Promise<boolean> {
+    const now = Date.now();
+    if (this.controlCache && this.controlCache.expiresAt > now) {
+      return this.controlCache.enabled;
+    }
+    if (!this.controlInflight) {
+      this.controlInflight = new Database(this.env)
+        .call("control", userId, runId)
+        .then((control) => {
+          const enabled = Boolean(control?.enabled);
+          this.controlCache = {
+            enabled,
+            expiresAt: Date.now() + CONTROL_CACHE_TTL_MS,
+          };
+          return enabled;
+        })
+        .finally(() => {
+          this.controlInflight = null;
+        });
+    }
+    return this.controlInflight;
+  }
+
   // This method must not join the lifecycle queue: a running Git/agent command
   // can call it while start/probe/publish is waiting on the container.
   async outbound(request: Request): Promise<Response> {
     try {
       if (!featureEnabled(this.env)) return new Response(null, { status: 403 });
       const state = await this.ctx.storage.get<State>("run");
+      const deadline = state ? Date.parse(state.run.deadline_at) : NaN;
       if (
         !state ||
         !state.encrypted ||
         !["starting", "running", "publishing"].includes(state.phase) ||
-        Date.now() >= Date.parse(state.run.deadline_at)
+        !Number.isFinite(deadline) ||
+        Date.now() >= deadline
       )
         return new Response(null, { status: 403 });
-      const control = await new Database(this.env).call(
-        "control",
-        state.run.user_id,
-        state.run.id,
-      );
-      if (!control.enabled) return new Response(null, { status: 403 });
+      if (!(await this.controlEnabled(state.run.user_id, state.run.id)))
+        return new Response(null, { status: 403 });
       const url = new URL(request.url);
       if (url.protocol !== "https:" || url.port || url.username || url.password)
         return new Response(null, { status: 403 });
       const headers = new Headers(request.headers);
       headers.delete("authorization");
+      headers.delete("proxy-authorization");
       headers.delete("x-api-key");
       headers.delete("cookie");
       // Anonymous dependency downloads: no stored credential is unsealed or
       // attached, and the request cannot carry a body.
       if (packageRegistryRead(url, request.method, state.phase)) {
-        headers.delete("proxy-authorization");
         return await fetch(
           new Request(url, {
             method: request.method,
@@ -252,7 +277,13 @@ export class CloudRun extends DurableObject<Env> {
       return await fetch(
         new Request(request, { headers, body, redirect: "manual" }),
       );
-    } catch {
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: "cloud_run_outbound_denied",
+          error: error instanceof Error ? error.name : "Error",
+        }),
+      );
       return new Response(null, { status: 403 });
     }
   }
@@ -268,6 +299,18 @@ export default {
     // Also runs with the UI flag disabled so stale reservations are released.
     // No sandbox is started by reconciliation when the flags are off.
     const stale: Run[] = await new Database(env).call("stale", null);
-    for (const run of stale) await env.RUNS.getByName(run.id).reconcile(run);
+    for (const run of stale) {
+      try {
+        await env.RUNS.getByName(run.id).reconcile(run);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: "cloud_run_reconcile_failed",
+            runId: run.id,
+            error: error instanceof Error ? error.name : "Error",
+          }),
+        );
+      }
+    }
   },
 };

@@ -194,7 +194,15 @@ fn internal_advisory_ceiling_enforces_adapter_purpose_resume_and_permissions() {
     request.internal_purpose = Some(InternalRequestPurpose::CodeReview);
     request.mode = ChatMode::Council;
     assert!(validate_advisory_request(ProviderAdapterKind::Ollama, &request, None).is_ok());
-    assert!(validate_advisory_request(ProviderAdapterKind::OpenAiCodex, &request, None).is_err());
+    assert!(validate_advisory_request(ProviderAdapterKind::OpenAiCodex, &request, None).is_ok());
+    assert!(
+        validate_advisory_request(ProviderAdapterKind::AntigravityCli, &request, None).is_err()
+    );
+    request.provider_id = "kimi".into();
+    assert!(validate_advisory_request(ProviderAdapterKind::KimiAcp, &request, None).is_err());
+    request.provider_id = "xai".into();
+    assert!(validate_advisory_request(ProviderAdapterKind::KimiAcp, &request, None).is_ok());
+    request.provider_id = "ollama".into();
     assert!(validate_advisory_request(
         ProviderAdapterKind::Ollama,
         &request,
@@ -211,6 +219,10 @@ fn internal_advisory_ceiling_enforces_adapter_purpose_resume_and_permissions() {
     assert!(
         validate_advisory_request(ProviderAdapterKind::AnthropicClaude, &request, None).is_err()
     );
+    assert!(validate_advisory_request(ProviderAdapterKind::OpenAiCodex, &request, None).is_err());
+    request.provider_id = "xai".into();
+    assert!(validate_advisory_request(ProviderAdapterKind::KimiAcp, &request, None).is_err());
+    request.provider_id = "ollama".into();
     request.full_access = true;
     assert!(validate_advisory_request(ProviderAdapterKind::Ollama, &request, None).is_err());
 }

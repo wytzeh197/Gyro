@@ -52,6 +52,12 @@ impl ProviderHeartbeat {
     }
 }
 
+pub struct OwnedContextSections {
+    pub stable: String,
+    pub dynamic: String,
+    pub focused_read_only: Option<String>,
+}
+
 impl Drop for ProviderHeartbeat {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -90,6 +96,10 @@ pub trait RunnerHost: Send + Sync {
     ) {
     }
     fn note_provider_call(&self, _request: &ProviderChatRequest) {}
+    /// Check local run limits immediately before sending an owned chat request.
+    fn before_owned_model_request(&self, _request: &ProviderChatRequest) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn supports_generated_images(&self) -> bool {
         true
     }
@@ -100,6 +110,20 @@ pub trait RunnerHost: Send + Sync {
         tools: bool,
         images: bool,
     ) -> (String, String);
+    fn owned_context_sections(
+        &self,
+        request: &ProviderChatRequest,
+        tools: bool,
+        images: bool,
+        _focused_read_only: bool,
+    ) -> OwnedContextSections {
+        let (stable, dynamic) = self.context_sections(request, tools, images);
+        OwnedContextSections {
+            stable,
+            dynamic,
+            focused_read_only: None,
+        }
+    }
     fn model_context_window(&self, provider: &str, model: Option<&str>) -> Option<u64>;
     fn allow_delegation(&self, request: &ProviderChatRequest) -> bool;
     fn expand_browser_images(
@@ -192,6 +216,18 @@ pub trait RunnerHost: Send + Sync {
     }
     fn acp_mcp_servers(&self, session_id: &str) -> anyhow::Result<Vec<serde_json::Value>>;
     fn acp_conversation_history(&self, session_id: &str) -> Option<String>;
+    /// Desktop chats keep one ACP process for the focused follow-up. The CLI does not.
+    fn retain_warm_acp(&self, _request: &ProviderChatRequest) -> bool {
+        false
+    }
+    /// Desktop Codex chats keep one app-server for the focused follow-up. The CLI does not.
+    fn retain_warm_codex(&self, _request: &ProviderChatRequest) -> bool {
+        false
+    }
+    /// Nonce already bound to the live capability helper, when this turn is reusing it.
+    fn capability_run_nonce(&self, _session_id: &str) -> Option<String> {
+        None
+    }
     fn request_approval(
         &self,
         request: &ProviderChatRequest,
@@ -308,12 +344,16 @@ pub fn execute_capabilities(
 pub(super) fn execute_native_tool_batch(
     host: &dyn RunnerHost,
     request: &ProviderChatRequest,
+    assistant_text: &str,
     calls: &[(CapabilityId, serde_json::Value)],
     slots: impl Iterator<Item = usize>,
 ) -> anyhow::Result<Vec<CapabilityResponse>> {
-    super::tool_batch::execute_with_reused_tests(calls, slots, &request.message, |unique| {
-        execute_capabilities(host, &request.session_id, unique)
-    })
+    super::tool_batch::execute_with_reused_tests(
+        calls,
+        slots,
+        &[&request.message, assistant_text],
+        |unique| execute_capabilities(host, &request.session_id, unique),
+    )
 }
 
 pub trait ProviderRunner: Send + Sync {

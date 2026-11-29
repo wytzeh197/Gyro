@@ -39,6 +39,7 @@ type TerminalLaunchOptions = {
   terminalOutputRevisionRef: MutableRefObject<Record<string, number>>;
   workbench: WorkbenchState;
   workspaceActionRoot?: string;
+  sessionId?: string;
 };
 
 export function useTerminalLaunch({
@@ -50,6 +51,7 @@ export function useTerminalLaunch({
   terminalOutputRevisionRef,
   workbench,
   workspaceActionRoot,
+  sessionId,
 }: TerminalLaunchOptions) {
   const launchTerminalPane = useCallback(
     async ({
@@ -179,6 +181,7 @@ export function useTerminalLaunch({
           command: process.command,
           paneId,
           profileId: profile.id,
+          sharedSessionId: launchWorkspacePath === workspaceActionRoot ? sessionId : undefined,
           rows: size?.rows,
           title: profile.displayName,
           workspacePath: launchWorkspacePath,
@@ -268,6 +271,7 @@ export function useTerminalLaunch({
       workbench.preferences.workspaceTrust,
       workbench.workspaceMode,
       workspaceActionRoot,
+      sessionId,
     ],
   );
 

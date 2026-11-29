@@ -379,8 +379,6 @@ export const WORKBENCH_PERSIST_DEBOUNCE_MS = 500;
 
 export const WORKBENCH_PERSIST_IDLE_TIMEOUT_MS = 1_500;
 
-export const TERMINAL_POLL_INTERVAL_MS = 100;
-
 export type BrowserPreviewCheck = {
   reachable: boolean;
   statusCode?: number;
@@ -400,8 +398,6 @@ export type OllamaDiscovery = {
     supportsTools: boolean;
   }>;
 };
-
-export const TERMINAL_CHAT_BUSY_POLL_INTERVAL_MS = 100;
 
 export const MAX_PERSISTED_TERMINAL_OUTPUT_CHARS = 8_000;
 
@@ -696,6 +692,7 @@ export function normalizeStoredDestination(
     destination === "tools" ||
     destination === "settings" ||
     destination === "automations" ||
+    destination === "artifacts" ||
     destination === "providers" ||
     destination === "onboarding"
   ) {
@@ -2268,10 +2265,7 @@ export function approvalNotificationCopy(
   if (mode === "gated") {
     return {
       title: "Ask for Approval",
-      detail:
-        providerId === "antigravity"
-          ? `${providerName} will plan without editing. It cannot ask per tool.`
-          : `${providerName} will ask before commands and file edits.`,
+      detail: `${providerName} will ask before commands and file edits.`,
     };
   }
 

@@ -1,4 +1,4 @@
-import { ReviewSetupForm } from "./setup";
+import { ReviewSetupForm, type ExtraReviewSelection } from "./setup";
 import {
   useCallback,
   useEffect,
@@ -51,6 +51,12 @@ export function CodeReviewPanel({
   const [rootId, setRootId] = useState<string>();
   const [providerId, setProvider] = useState("");
   const [modelId, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState<string | undefined>();
+  const [fastMode, setFastMode] = useState<boolean | undefined>();
+  const [extraReviewers, setExtraReviewers] = useState<ExtraReviewSelection[]>(
+    [],
+  );
+  const seededFromRoles = useRef(false);
   const [scopeKind, setScope] = useState<CodeReviewScope["kind"]>(
     scope.kind === "turn"
       ? "turn"
@@ -132,6 +138,35 @@ export function CodeReviewPanel({
       if (sequence !== generation.current || !alive.current) return;
       setSetup(next);
       setRuns(list);
+      if (!seededFromRoles.current && !providerId && config?.modelRoles?.reviewers?.length) {
+        const usable = config.modelRoles.reviewers
+          .map((target) => {
+            const match = next.reviewers.find(
+              (item) => item.id === target.providerId && item.available,
+            );
+            if (!match) return null;
+            const resolvedModel = target.modelId || match.defaultModelId || "";
+            if (!resolvedModel) return null;
+            return {
+              providerId: match.id,
+              modelId: resolvedModel,
+              reasoningEffort: target.reasoningEffort ?? undefined,
+              fastMode:
+                typeof target.fastMode === "boolean"
+                  ? target.fastMode
+                  : undefined,
+            };
+          })
+          .filter((item): item is NonNullable<typeof item> => Boolean(item));
+        if (usable.length > 0) {
+          seededFromRoles.current = true;
+          setProvider(usable[0]!.providerId);
+          setModel(usable[0]!.modelId);
+          setReasoningEffort(usable[0]!.reasoningEffort);
+          setFastMode(usable[0]!.fastMode);
+          setExtraReviewers(usable.slice(1));
+        }
+      }
     } catch (error) {
       if (sequence === generation.current && alive.current)
         setError(String(error));
@@ -243,19 +278,50 @@ export function CodeReviewPanel({
     setBusy(true);
     setError("");
     try {
-      const run = await runtime.request<CodeReviewRun>(
-        "start",
+      const allReviewers = [
         {
-          snapshotId: snapshot.id,
-          operationId: operationId.current,
           providerId,
           modelId,
-          previousReviewId: previous,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(typeof fastMode === "boolean" ? { fastMode } : {}),
         },
-        effectiveRoot,
-      );
+        ...extraReviewers,
+      ];
+      let firstRun: CodeReviewRun | undefined;
+      if (
+        allReviewers.length > 1 ||
+        reasoningEffort ||
+        typeof fastMode === "boolean"
+      ) {
+        const result = await runtime.request<{
+          batchId?: string;
+          runs: CodeReviewRun[];
+        }>(
+          "start-batch",
+          {
+            snapshotId: snapshot.id,
+            operationId: operationId.current,
+            reviewers: allReviewers,
+            previousReviewId: previous,
+          },
+          effectiveRoot,
+        );
+        firstRun = result.runs[0];
+      } else {
+        firstRun = await runtime.request<CodeReviewRun>(
+          "start",
+          {
+            snapshotId: snapshot.id,
+            operationId: operationId.current,
+            providerId,
+            modelId,
+            previousReviewId: previous,
+          },
+          effectiveRoot,
+        );
+      }
       if (sequence === operationGeneration.current && alive.current) {
-        setSelected(run.id);
+        if (firstRun) setSelected(firstRun.id);
         setSnapshot(undefined);
         await load();
       }
@@ -345,19 +411,47 @@ export function CodeReviewPanel({
               {notice ? <p role="status">{notice}</p> : null}
               {selectedId ? (
                 detail ? (
-                  <CodeReviewResult
-                    detail={detail}
-                    runtime={runtime}
-                    onComposeFix={onComposeFix}
-                    onDeleted={() => {
-                      setSelected(undefined);
-                      setDetail(undefined);
-                      void load();
-                    }}
-                    onChanged={() => {
-                      void load();
-                      void loadDetail();
-                    }}
+                  <>
+                    {detail.run.batchId ? (
+                      <div
+                        className="gyro-review-batch-tabs"
+                        role="tablist"
+                        aria-label="Parallel reviewers"
+                      >
+                        {runs
+                          .filter((run) => run.batchId === detail.run.batchId)
+                          .map((sibling) => (
+                            <button
+                              aria-selected={sibling.id === detail.run.id}
+                              className={`gyro-review-batch-tab${sibling.id === detail.run.id ? " is-active" : ""}`}
+                              key={sibling.id}
+                              onClick={() => setSelected(sibling.id)}
+                              role="tab"
+                              type="button"
+                            >
+                              <strong>{sibling.modelId}</strong>
+                              <span>
+                                {sibling.status === "completed"
+                                  ? `${sibling.findings.length} ${sibling.findings.length === 1 ? "finding" : "findings"}`
+                                  : sibling.status}
+                              </span>
+                            </button>
+                          ))}
+                      </div>
+                    ) : null}
+                    <CodeReviewResult
+                      detail={detail}
+                      runtime={runtime}
+                      onComposeFix={onComposeFix}
+                      onDeleted={() => {
+                        setSelected(undefined);
+                        setDetail(undefined);
+                        void load();
+                      }}
+                      onChanged={() => {
+                        void load();
+                        void loadDetail();
+                      }}
                     onReviewAgain={() => {
                       setPrevious(detail.run.id);
                       setSelected(undefined);
@@ -387,6 +481,7 @@ export function CodeReviewPanel({
                       resetCapture();
                     }}
                   />
+                  </>
                 ) : (
                   <p role="status">Loading review…</p>
                 )
@@ -419,6 +514,9 @@ export function CodeReviewPanel({
                           base,
                           providerId,
                           modelId,
+                          reasoningEffort,
+                          fastMode,
+                          extraReviewers,
                           brief,
                           paths,
                         }}
@@ -429,6 +527,9 @@ export function CodeReviewPanel({
                           setBase(next.base);
                           setProvider(next.providerId);
                           setModel(next.modelId);
+                          setReasoningEffort(next.reasoningEffort);
+                          setFastMode(next.fastMode);
+                          setExtraReviewers(next.extraReviewers ?? []);
                           setBrief(next.brief);
                           setPaths(next.paths);
                           resetCapture();
@@ -508,7 +609,10 @@ export function CodeReviewPanel({
                         disabled={busy || !snapshot.files.length}
                         onClick={() => void start()}
                       >
-                        Start review · {modelId}
+                        Start review ·{" "}
+                        {[modelId, ...extraReviewers.map((r) => r.modelId)].join(
+                          " + ",
+                        )}
                       </button>
                       <button disabled={busy} onClick={resetCapture}>
                         Change setup

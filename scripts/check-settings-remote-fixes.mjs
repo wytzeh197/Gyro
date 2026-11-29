@@ -278,6 +278,8 @@ const exports = {};
 let catalogTick;
 let catalogClock = 1000;
 const context = {
+  document: {visibilityState: "visible"},
+  window: {addEventListener() {}, removeEventListener() {}},
   exports,
   require: (id) => (id === "react" ? hooks : { RemoteHostClient }),
   setTimeout,
@@ -956,7 +958,7 @@ const hydrationHandlers = vm.runInNewContext(
     hydrationSeenBuffers: seenBuffers,
     viewRef: {get current() {return hydrationHookView;}},
     storageReady: {current: undefined},
-    hostId: "hook-hydration",
+    observeOnly: false, hostId: "hook-hydration",
     hydrateView: () => hookHydration.promise,
     mergeHydratedBuffers: viewExports.mergeHydratedBuffers,
     setBuffersLoaded() {},
@@ -989,7 +991,7 @@ const stopPersistence = vm.runInNewContext(
   ts.transpileModule("(" + persistenceEffect.getText(workspaceTree) + ")();",
     {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
   {
-    rememberView() {}, hostId: "hook-hydration", view: hydrationHookView,
+    rememberView() {}, observeOnly: false, hostId: "hook-hydration", view: hydrationHookView,
     buffersLoaded: true, hydrationSeenBuffers: seenBuffers,
     window: {setTimeout: () => 1}, clearTimeout() {},
     persistViewAsync: async () => true, setStorageWarning() {},
@@ -1056,3 +1058,73 @@ assert.equal(
 console.log(
   "Remote file reload, save, overlapping opens and navigation preserve current edits and selection.",
 );
+
+// Exercise the production hook functions against delayed transport responses.
+function workspaceHandler(name, bindings) {
+  const statement = workspaceHook.body.statements.find(node =>
+    ts.isFunctionDeclaration(node) ? node.name?.text === name :
+    ts.isVariableStatement(node) && node.declarationList.declarations.some(d => d.name.getText(workspaceTree) === name));
+  return vm.runInNewContext(ts.transpileModule(statement.getText(workspaceTree) + "\n" + name,
+    {compilerOptions: {target: ts.ScriptTarget.ES2022}}).outputText,
+    {useCallback: fn => fn, ...bindings});
+}
+{
+  const ref = current => ({current});
+  const session = "shared-chat";
+  const selected = {sessionId:session, projectId:"project", panel:"terminal", pendingSubmissions:{
+    [session]: {turnId:"pending-turn", requestId:"pending-request"},
+  }};
+  const persisted = ref([]);
+  const revisions = ref(new Map());
+  const calls = [];
+  const snapshot = {session: {id:session}, running:false};
+  const row = {id:"host-message", kind:"assistant-message", message:"Already persisted"};
+  const shared = {
+    hostId:"host", mounted:ref(true), generation:ref(1), viewRef:ref(selected),
+    access:{status:{}, getCatalog() {}}, fail: error => { throw error; },
+    client:{
+      request: async request => {
+        calls.push(request.op);
+        if (request.op === "snapshot") return snapshot;
+        if (request.op === "history") return {revision:"v1", events:request.revision ? [] : [row]};
+        if (request.op === "requestStatus") throw Error("receipt lookup disconnected");
+        if (request.op === "readFile") return remoteFile("host");
+        throw Error("unexpected "+request.op);
+      }, forgetControl() {},
+    }, setBusy() {}, setError() {}, setData() {}, setLoading() {}, setOnline() {},
+    online:true, observeOnly:false, setView() {}, loadToolsRef:{current:() => { throw Error("file read refetched tools"); }},
+  };
+  const load = workspaceHandler("load", {...shared,
+    refreshInFlight:ref(false), refreshRequested:ref(false), metadataCache:ref({at:Date.now(), projectId:"project", projects:[], sessions:[], info:{}}),
+    streamRevision:ref(0), historyRevisions:revisions, persistedHistory:persisted, earlierLoaded:ref(false),
+    mergeSessionHistoryPages:(prior, incoming) => prior.concat(incoming), optimistic:ref(new Map()), setEvents() {},
+  });
+  await load(); await load();
+  assert.equal(persisted.current[0].id, row.id);
+  assert.equal(revisions.current.get(session), "v1");
+  assert.equal(calls.filter(op => op === "requestStatus").length, 2);
+  calls.length = 0;
+  const run = workspaceHandler("run", {...shared, load:() => {throw Error("file read refreshed workspace");}});
+  await run({op:"readFile", sessionId:session, path:"file.txt"});
+  assert.deepEqual(calls, ["readFile"]);
+
+  const read = deferred(), started = deferred(), cache = new Map();
+  const pane = {paneId:"pty", outputRevision:1, outputCursor:{generation:"one", end:1}, output:"a"};
+  const pushed = {...pane, output:"abc", outputRevision:3, outputCursor:{generation:"one", end:3}};
+  cache.set("pty", pane);
+  let data = {};
+  const tools = workspaceHandler("loadTools", {...shared, sessionId:session, view:selected,
+    toolsInFlight:ref(false), terminalCache:ref(cache), setToolsLoadedFor() {},
+    setData:update => {data = update(data);},
+    client:{request:async req => {
+      if (req.action === "list") return [{...pane, outputRevision:2}];
+      started.resolve(); return read.promise;
+    }},
+  });
+  const loading = tools();
+  await started.promise; cache.set("pty", pushed);
+  read.resolve({...pane, output:"ab", outputRevision:2, outputCursor:{generation:"one", end:2}});
+  await loading;
+  assert.equal(data.terminals[0].output, "abc");
+}
+console.log("Remote handoff preserves history across receipt failures, newer PTY output across delayed reads, and one request per file open.");

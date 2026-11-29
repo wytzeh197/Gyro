@@ -64,6 +64,24 @@ assert.equal(raced.ide.buffers[path].content, "unsaved");
 assert.equal(raced.ide.buffers[path].contentHash, "original-hash");
 assert.equal(raced.ide.buffers[path].status, "conflict");
 
+const foregroundPath = "/project/active.ts";
+const foregroundState = workbenchReducer(clean, {
+  type: "ide-upsert-buffer",
+  buffer: { ...buffer("foreground", "foreground"), path: foregroundPath, status: "ready" },
+});
+const backgroundReplace = workbenchReducer(foregroundState, action);
+assert.equal(backgroundReplace.ide.activePath, foregroundPath);
+assert.deepEqual(backgroundReplace.ide.layout, foregroundState.ide.layout);
+assert.equal(backgroundReplace.ide.buffers[path].content, "replacement");
+
+for (const error of ["changed on disk", "Permission denied"]) {
+  const failed = workbenchReducer(state, { type: "ide-mark-buffer-error", path, error });
+  const typed = workbenchReducer(failed, { type: "ide-update-buffer", path, content: "more edits" });
+  assert.equal(typed.ide.buffers[path].status, failed.ide.buffers[path].status,
+    "Typing after a failed save must leave auto-save paused until an explicit retry");
+  assert.equal(typed.ide.buffers[path].content, "more edits");
+}
+
 for (const status of ["dirty", "error", "conflict", "saving"]) {
   const large = {
     ...buffer("x".repeat(2 * 1024 * 1024), "y".repeat(2 * 1024 * 1024)),
@@ -283,6 +301,19 @@ const read = (path) =>
     new URL(`../apps/desktop/src-tauri/${path}`, import.meta.url),
     "utf8",
   );
+// Every renderer-facing task route must check the folder grant before it
+// dispatches. The native and authenticated remote runners bind their own roots.
+const taskRoutes = read("src/ide/tasks.rs").split("#[tauri::command]").slice(1);
+assert.ok(taskRoutes.length > 0);
+for (const route of taskRoutes) {
+  const worker = route.split("spawn_blocking(move || {")[1];
+  assert.match(
+    worker?.trimStart().split(";")[0] ?? "",
+    /(?:approved_task_workspace|access::require_root)\(&app, &(?:request\.)?workspace_path\)\?$/,
+    `Missing workspace grant at the start of ${route.match(/async fn (\w+)/)?.[1]}`,
+  );
+}
+assert.match(read("src/ide/tasks.rs"), /crate::workspace::access::require_root\(app, path\)\?/);
 const registered = read("src/app/setup.rs")
   .split(".invoke_handler(tauri::generate_handler![")[1]
   .split("])")[0]

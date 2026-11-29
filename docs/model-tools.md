@@ -11,6 +11,35 @@ This applies to direct provider calls, API/Ollama validation, and Code Mode
 (which further caps each observation at 16 KiB). Malformed types still return
 correction guidance. Result truncation and continuation cursors still apply.
 
+## Choice lines and rejections
+
+Deferred tools advertise only the first sentence of their description. That
+sentence names the job and, where two tools overlap, names the other tool.
+The rest of the description stays on the `gyro_tool_catalog` page. Inline
+tools still send the full description.
+
+A rejection says what was wrong, whether any state changed, and how to retry.
+A partial result keeps its existing cursor (`nextOffset`, `nextLine`,
+`retryAfterMs`, or `nextStep`). A summary does not claim a write, a finished
+command, a click, or a push unless the result data says so.
+
+`gyro_workspace_search` stays a ripgrep regular expression. Pass `literal: true`
+to search exact source text, including punctuation. An invalid regex fails and
+does not switch to a literal search by itself.
+
+When `gyro_workspace_edit` cannot find `oldString`, nothing is written. The
+error quotes the line with the longest overlap, and only when that overlap is
+long and unique. A short shared fragment is not quoted, and a tie between two
+lines says there is no close line.
+
+`gyro_web_search` still opens Brave under the project's browser policy. When
+the results page is already interactive, the result adds up to eight untrusted
+`title` and `url` rows taken from Brave's result list. Other links on the page
+are left out. Open a normal url with `gyro_web_fetch`. Open a
+`search.brave.com/go` link with `gyro_browser_open`, because its destination
+is encrypted in the link. A page that is still loading, or a result list that
+cannot be read, keeps the instruction to read the page.
+
 ## Generated images
 
 OpenAI chats enable Codex's native image-generation tool in Normal mode.
@@ -46,10 +75,10 @@ example `{"query":"begin.*Drag","path":"src","globs":["*.tsx"]}`.
 A missing path returns correction guidance and never expands to a root search.
 Workspace boundaries and sensitive-path protections also apply to file targets.
 
-The query is always a ripgrep regular expression. Invalid expressions and globs
-return correction guidance alongside the underlying error; escape regex
-metacharacters when searching literal code. Search never silently retries as
-literal text or drops requested globs.
+The query is a ripgrep regular expression unless `literal` is true. Invalid
+expressions and globs return correction guidance alongside the underlying error.
+Escape regex metacharacters when searching literal code, or pass `literal: true`.
+Search never silently retries as literal text or drops requested globs.
 Large match sets are shortened to fit the result budget, and the summary says
 when to narrow the query or globs for the remaining matches.
 

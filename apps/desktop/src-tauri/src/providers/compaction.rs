@@ -1,7 +1,7 @@
 use crate::{
     capabilities::bridge::active_provider_capability_context,
     context_compaction, conversation_history,
-    conversation_history::local_compaction_summary,
+    conversation_history::{has_reply_since_checkpoint, local_compaction_summary},
     efficiency,
     provider_context::ProviderContextUsage,
     providers::{
@@ -64,6 +64,7 @@ pub(crate) fn run_compaction_summary_call(
         model_id: request.model_id.clone(),
         model_label: request.model_label.clone(),
         reasoning_effort: request.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,
@@ -128,14 +129,13 @@ pub(crate) fn compact_local_provider_chat(
     session_id: Uuid,
     run_id: Uuid,
 ) -> Result<ProviderContextCompactionResponse, String> {
-    let fallback = {
-        let events = store.read_events(session_id).map_err(to_string)?;
-        let _ = efficiency::save_checkpoint(app, store, request);
-        // Refuse a summary call when the chat has no completed reply.
-        local_compaction_summary(&events).ok_or_else(|| {
-            "this chat needs a completed reply before context can be compacted".to_string()
-        })?
-    };
+    let (events, _) = store
+        .read_prompt_history_events(session_id)
+        .map_err(to_string)?;
+    if !has_reply_since_checkpoint(&events) {
+        return Err("this chat needs a completed reply before context can be compacted".into());
+    }
+    let _ = efficiency::save_checkpoint(app, store, request);
     let params = serde_json::json!({ "turnId": format!("{run_id}:{}", Uuid::new_v4()) });
     let label = request
         .model_label
@@ -162,9 +162,9 @@ pub(crate) fn compact_local_provider_chat(
     let started = Instant::now();
     let (compaction, usage, failure) = match run_compaction_summary_call(store, app, request) {
         Ok((reply, usage)) => match conversation_history::summarized_compaction(&reply) {
-            Some(compaction) => (compaction, usage, None),
+            Some(compaction) => (Some(compaction), usage, None),
             None => (
-                fallback,
+                None,
                 None,
                 Some("the provider returned an empty summary".to_string()),
             ),
@@ -172,7 +172,7 @@ pub(crate) fn compact_local_provider_chat(
         // A provider that cannot answer -- offline, out of quota, a CLI that
         // refused the prompt -- still leaves a usable checkpoint: the local
         // rewrite, worded as the rewrite it is.
-        Err(error) => (fallback, None, Some(error)),
+        Err(error) => (None, None, Some(error)),
     };
     let cancelled = super::streaming::provider_chat_cancelled(app, &request.session_id)
         || failure
@@ -205,6 +205,11 @@ pub(crate) fn compact_local_provider_chat(
         );
         return Err(error.to_string());
     }
+    // Build the local rewrite only when it will be published. Reuse the
+    // pre-call history so the summary request's own receipts can't change it.
+    let compaction = compaction
+        .or_else(|| local_compaction_summary(&events))
+        .ok_or("this chat has no transcript to compact")?;
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let report = context_compaction::CompactionSummary {
         label,

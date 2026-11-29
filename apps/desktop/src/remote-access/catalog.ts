@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Session } from "@gyro-dev/ui";
 import { RemoteHostClient, type NativePorts } from "./client";
-import type { HostEvent, Peer, Project } from "./types";
+import type { HostEvent, HostInfo, Peer, Project } from "./types";
 
 export type RemoteSelection = {
   hostId: string;
   projectId?: string;
   sessionId?: string;
   draft?: string;
+  splitSessionId?: string;
+  toolIntent?: {panel: "artifacts" | "automations" | "terminal" | "git" | "output" | "problems" | "test-results" | "browser"; id: string};
 };
 const HOST_PROBE_INTERVAL_MS = 10_000;
 const MAX_SESSION_CATALOG_AGE_MS = 15_000;
@@ -15,10 +17,13 @@ const MAX_SESSION_CATALOG_AGE_MS = 15_000;
 type RemoteSession = Session & { running?: boolean };
 export type RemoteCatalog = {
   host: Peer;
+  info?: HostInfo;
+  fetchedAt?: number;
   projects: Array<{
     project: Project;
     sessions: RemoteSession[];
   }>;
+  active?: { projectId: string; sessionId: string };
   online: boolean;
   loading: boolean;
   error?: string;
@@ -65,9 +70,14 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
       let reachable = onlineHostIds.has(host.id);
       let connectionEpoch = 0;
       let checking = false;
+      let failures = 0;
+      let retryAt = 0;
       let queuedCheck: "probe" | "refresh" | undefined;
       let loadingSessions = false;
       let sessionRefreshAt = 0;
+      let supportsCatalog = false;
+      let info: HostInfo | undefined;
+      let infoAt = 0;
       let projectCatalogKey: string | undefined;
 
       const refreshSessions = async () => {
@@ -110,7 +120,7 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
       };
 
       const check = async (mode: "probe" | "refresh") => {
-        if (disposed) return;
+        if (disposed || (mode === "probe" && (Date.now() < retryAt || document.visibilityState === "hidden"))) return;
         if (checking) {
           if (mode === "refresh" || !queuedCheck) queuedCheck = mode;
           return;
@@ -118,9 +128,31 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
         checking = true;
         try {
           // The handshake can dial or redial the host while its rows are hidden.
-          if (!reachable) await client.capabilities();
+          if (!reachable || projectCatalogKey === undefined || Date.now() - infoAt >= 60_000) {
+            info = await client.capabilities();
+            infoAt = Date.now();
+            supportsCatalog = info.capabilities?.includes("workspaceCatalog") ?? false;
+          }
+          if (supportsCatalog && (mode === "refresh" || !reachable || Date.now() - sessionRefreshAt >= MAX_SESSION_CATALOG_AGE_MS)) {
+            try {
+            const catalog = await client.request<Pick<RemoteCatalog, "active" | "projects">>({ op: "workspaceCatalog" });
+            if (disposed) return;
+            failures = 0; retryAt = 0;
+            reachable = true;
+            sessionRefreshAt = Date.now();
+            projectCatalogKey = JSON.stringify(catalog.projects.map((row) => row.project));
+            update(() => ({host, info, fetchedAt: sessionRefreshAt, projects: catalog.projects, active: catalog.active, online: true, loading: false}));
+            return;
+            } catch (reason) {
+              if (!/exceeds.*size limit|frame.*too large/i.test(String(reason))) throw reason;
+              // An older or very large host can still supply its projects individually.
+              supportsCatalog = false;
+              projectCatalogKey = undefined;
+            }
+          }
           const shared = await client.request<Project[]>({ op: "projects" });
           if (disposed) return;
+          failures = 0; retryAt = 0;
           const nextCatalogKey = JSON.stringify(shared);
           // Unopened chats have no live watcher. Allow an idle probe to skip
           // listing sessions, then refresh before sidebar status grows stale.
@@ -132,11 +164,15 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
           reachable = true;
           projectCatalogKey = nextCatalogKey;
           if (refreshListings) {
-            pendingProjects = shared;
-            void refreshSessions();
+            if (supportsCatalog) queuedCheck = "refresh";
+            else {
+              pendingProjects = shared;
+              void refreshSessions();
+            }
           }
         } catch {
           if (disposed) return;
+          retryAt = Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(failures++, 5));
           reachable = false;
           connectionEpoch++;
           pendingProjects = undefined;
@@ -168,6 +204,9 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
       );
     };
     refreshRef.current = (hostId) => refresh(hostId ? new Set([hostId]) : undefined);
+    const resume = () => { if (document.visibilityState !== "hidden") void refresh(); };
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", resume);
     void refresh();
     const timer = setInterval(
       () => void refresh(undefined, "probe"),
@@ -208,6 +247,8 @@ export function useRemoteCatalog(ports: NativePorts, peers: Peer[]) {
     return () => {
       disposed = true;
       clearInterval(timer);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", resume);
       clearTimeout(eventTimer);
       unlisten?.();
       for (const { client } of refreshers) client.dispose();

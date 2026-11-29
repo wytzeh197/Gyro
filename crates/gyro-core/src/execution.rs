@@ -221,6 +221,10 @@ impl CancellationToken {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    pub fn same_token(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+
     pub(crate) async fn wait_cancelled(&self) {
         let notified = self.wake.notified();
         tokio::pin!(notified);
@@ -324,6 +328,20 @@ impl ExecutionOutcome {
 pub fn run_command<F>(
     request: ExecutionRequest,
     cancellation: CancellationToken,
+    on_chunk: F,
+) -> Result<ExecutionOutcome>
+where
+    F: FnMut(&ExecutionChunk),
+{
+    run_command_with_stdin(request, cancellation, None, on_chunk)
+}
+
+/// Pass ownership of an already-open input (e.g. an anonymous tempfile).
+/// Existing callers may supply a path through the request instead.
+pub fn run_command_with_stdin<F>(
+    request: ExecutionRequest,
+    cancellation: CancellationToken,
+    stdin: Option<std::fs::File>,
     mut on_chunk: F,
 ) -> Result<ExecutionOutcome>
 where
@@ -342,9 +360,12 @@ where
     let mut command = Command::new(&request.program);
     command
         .args(&request.args)
-        .stdin(match request.stdin_file.as_ref() {
-            Some(path) => Stdio::from(std::fs::File::open(path).context("open execution input")?),
-            None => Stdio::null(),
+        .stdin(match (stdin, &request.stdin_file) {
+            (Some(file), _) => Stdio::from(file),
+            (_, Some(path)) => {
+                Stdio::from(std::fs::File::open(path).context("open execution input")?)
+            }
+            _ => Stdio::null(),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -544,6 +565,14 @@ where
         }
     }
 
+    // The last buffered chunk can cross the budget after try_wait has
+    // already reported exit. A partial result must retain its limit status.
+    let termination = match termination {
+        ExecutionTermination::Exited { .. } if output_budget.exceeded => {
+            ExecutionTermination::OutputLimit
+        }
+        other => other,
+    };
     Ok(ExecutionOutcome {
         termination,
         stdout: stdout_text,
@@ -1009,6 +1038,27 @@ mod tests {
         );
         assert_eq!(outcome.termination, ExecutionTermination::OutputLimit);
         assert!(streamed_bytes <= 20 * EXECUTION_READ_CHUNK_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_limit_applies_to_output_written_during_exit_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut request = ExecutionRequest::new("/bin/sh");
+        request.current_dir = Some(temp.path().to_path_buf());
+        request.timeout = Duration::from_secs(3);
+        // The helper writes only when the executor has reaped the successful
+        // parent and signalled the remaining process group to finish.
+        request.args = vec![
+            "-c".into(),
+            "(trap 'printf final-output; exit 0' TERM; : > ready; sleep 2) & \
+             while [ ! -f ready ]; do sleep 0.01; done"
+                .into(),
+        ];
+        request.max_total_output_bytes = 1;
+        let outcome = run_command(request, CancellationToken::default(), |_| {}).unwrap();
+        assert_eq!(outcome.termination, ExecutionTermination::OutputLimit);
+        assert!(outcome.stdout.len() + outcome.stderr.len() <= 1);
     }
 
     #[test]

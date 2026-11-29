@@ -12,12 +12,15 @@
 //! header, never in the URL, and redirects are refused so a Bearer token cannot
 //! be walked to a host the user did not configure.
 
-use crate::usage::{UsageReason, UsageTokens};
 use crate::CancellationToken;
+use crate::{
+    chat_http::ChatTools,
+    usage::{UsageReason, UsageTokens},
+};
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::time::Duration;
 use url::{Host, Url};
 
@@ -103,14 +106,14 @@ impl Drop for UsageReceipt {
 }
 
 #[derive(Clone, Debug)]
-pub struct OpenAiCompatChatRequest<'a> {
+pub struct OpenAiCompatChatRequest<'a, Tools = Vec<serde_json::Value>> {
     pub base_url: &'a str,
     /// Bearer token. Empty is allowed so a keyless loopback server (LM Studio)
     /// works; the header is simply omitted.
     pub api_key: &'a str,
     pub model: &'a str,
     pub messages: Vec<serde_json::Value>,
-    pub tools: Vec<serde_json::Value>,
+    pub tools: Tools,
     /// False requests prose only. Verified endpoints can retain the definitions
     /// for prefix reuse with `tool_choice: none`; unknown endpoints omit them.
     /// Callers must still reject unexpected tool calls before executing them.
@@ -312,15 +315,16 @@ where
     F: FnMut(&str),
     U: FnMut(UsageTokens),
 {
-    openai_compat_tool_chat_ref(&request, cancellation, false, on_delta, on_usage)
+    openai_compat_tool_chat_ref(&request, cancellation, false, on_delta, on_usage, || Ok(()))
 }
 
 pub(crate) fn openai_compat_tool_chat_ref<F, U>(
-    request: &OpenAiCompatChatRequest<'_>,
+    request: &OpenAiCompatChatRequest<'_, impl ChatTools>,
     cancellation: &CancellationToken,
     preserve_whitespace: bool,
     on_delta: F,
     mut on_usage: U,
+    mut before_attempt: impl FnMut() -> Result<()>,
 ) -> Result<OpenAiCompatChatResponse>
 where
     F: FnMut(&str),
@@ -336,6 +340,7 @@ where
                 emit,
                 &mut on_usage,
                 recover_openrouter_usage,
+                &mut before_attempt,
             )
         },
         on_delta,
@@ -377,16 +382,18 @@ where
         on_delta,
         |_| {},
         recover_usage,
+        || Ok(()),
     )
 }
 
 fn openai_compat_tool_chat_once_with_updates<F, U, R>(
-    request: &OpenAiCompatChatRequest<'_>,
+    request: &OpenAiCompatChatRequest<'_, impl ChatTools>,
     cancellation: &CancellationToken,
     preserve_whitespace: bool,
     mut on_delta: F,
     mut on_usage: U,
     recover_usage: R,
+    mut before_attempt: impl FnMut() -> Result<()>,
 ) -> Result<OpenAiCompatChatResponse>
 where
     F: FnMut(&str),
@@ -428,7 +435,10 @@ where
         openai_compat_host_is_loopback(&url),
     );
     let prompt_observation = crate::provider_observation::ChatObservation::new(post.payload());
-    let response = crate::provider_retry::http_response(cancellation, || {
+    let send = || {
+        // Settle the previous attempt before checking the live spend.
+        drop(observation.take());
+        crate::provider_observation::before_owned_request(&mut before_attempt)?;
         observation = Some(prompt_observation.start(post.payload()));
         let result = match post.send(&receipt.transport) {
             Err(ureq::Error::Status(400, response)) => {
@@ -446,6 +456,8 @@ where
                 {
                     include_usage = false;
                     post.remove_field("stream_options");
+                    drop(observation.take());
+                    crate::provider_observation::before_owned_request(&mut before_attempt)?;
                     observation = Some(prompt_observation.start(post.payload()));
                     post.send(&receipt.transport)
                 } else {
@@ -461,16 +473,10 @@ where
         if matches!(&result, Err(ureq::Error::Status(400..=499, _))) {
             observation.as_mut().unwrap().rejected();
         }
-        result
-    })
-    .map_err(|error| {
-        if matches!(&error, ureq::Error::Status(400..=499, _)) {
-            if let Some(observation) = observation.as_mut() {
-                observation.rejected();
-            }
-        }
-        openai_compat_http_error(error)
-    })?;
+        Ok(result)
+    };
+    let response =
+        crate::provider_retry::http_response_checked(cancellation, send, openai_compat_http_error)?;
     if initially_include_usage && !include_usage {
         crate::api_compatibility::remember_usage_rejection(identity);
     }
@@ -482,7 +488,7 @@ where
     }
 
     let mut state = ChatAccumulator::default();
-    let mut reader = BufReader::new(response.into_reader());
+    let mut reader = response.into_reader();
     let mut line = String::new();
     let mut saw_stream_frames = false;
     let mut completed = false;
@@ -490,6 +496,7 @@ where
     let mut final_usage = false;
     let mut last_frame_had_usage = false;
     let mut terminal_error = None;
+    let mut pending_data = String::new();
     // Gateways that ignore `stream: true` answer with one JSON object, which may
     // be pretty-printed across lines; collect it until EOF.
     let mut buffered_body = String::new();
@@ -504,17 +511,35 @@ where
                 Err(_) if receipt.draining() && !cancellation.is_cancelled() => break,
                 Err(error) => return Err(error).context("invalid provider chat stream"),
             };
+        let mut eof = false;
         if read == 0 {
-            receipt_completed = true;
-            break;
+            eof = true;
+            if pending_data.is_empty() {
+                receipt_completed = true;
+                break;
+            }
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(payload) = trimmed.strip_prefix("data:") {
+        let trimmed = if eof { "" } else { line.trim() };
+        let assembled_data;
+        let data = if let Some(payload) = trimmed.strip_prefix("data:") {
             saw_stream_frames = true;
             let payload = payload.trim();
+            if payload == "[DONE]" {
+                Some(payload)
+            } else if !pending_data.is_empty() {
+                pending_data.push('\n');
+                pending_data.push_str(payload);
+                continue;
+            } else {
+                Some(payload)
+            }
+        } else if trimmed.is_empty() && !pending_data.is_empty() {
+            assembled_data = std::mem::take(&mut pending_data);
+            Some(assembled_data.as_str())
+        } else {
+            None
+        };
+        if let Some(payload) = data {
             if payload == "[DONE]" {
                 // The transport marker alone cannot certify a tool generation.
                 completed |= state.tool_calls.is_empty();
@@ -527,6 +552,13 @@ where
             }
             let frame: WireCompletion = match serde_json::from_str(payload) {
                 Ok(frame) => frame,
+                // Common gateways emit one complete JSON object per line.
+                // SSE also permits several data fields in one event, joined
+                // with newlines and dispatched by a blank line.
+                Err(error) if !trimmed.is_empty() && error.is_eof() => {
+                    pending_data.push_str(payload);
+                    continue;
+                }
                 Err(_) if receipt.draining() => break,
                 Err(error) => return Err(error).context("invalid provider chat response"),
             };
@@ -589,15 +621,17 @@ where
             if completed || terminal_error.is_some() {
                 receipt.begin(&mut remaining);
             }
-        } else if trimmed.starts_with(':') {
-            // SSE comment; gateways send these as keep-alives.
-        } else if !saw_stream_frames {
+        } else if !trimmed.is_empty() && !trimmed.starts_with(':') && !saw_stream_frames {
             if !buffered_body.is_empty() {
                 buffered_body.push('\n');
             }
             buffered_body.push_str(trimmed);
         }
-        // Anything else is an SSE field Gyro has no use for (`event:`, `id:`).
+        // Ignore SSE comments and fields other than data.
+        if eof {
+            receipt_completed = true;
+            break;
+        }
     }
 
     if cancellation.is_cancelled() {
@@ -668,7 +702,12 @@ where
             .map(|call| call.name.chars().count() + call.arguments.chars().count())
             .sum::<usize>();
     let accounted_usage = state.accounted_usage(
-        || crate::provider_observation::messages_and_tools_chars(&request.messages, &request.tools),
+        || {
+            crate::provider_observation::messages_and_tools_chars(
+                &request.messages,
+                request.tools.values(),
+            )
+        },
         output_chars,
         receipt_completed && final_usage,
     );
@@ -807,15 +846,15 @@ pub fn openai_compat_list_model_metadata(
 const USER_AGENT: &str = concat!("gyro/", env!("CARGO_PKG_VERSION"));
 
 fn chat_payload<'a>(
-    request: &'a OpenAiCompatChatRequest<'_>,
+    request: &'a OpenAiCompatChatRequest<'_, impl ChatTools>,
     endpoint: &Url,
     include_optional_fields: bool,
 ) -> crate::chat_http::ChatPayload<'a> {
     let model = request.model.trim();
-    let tools = (!request.tools.is_empty()
+    let tools = (!request.tools.values().is_empty()
         && (request.allow_tool_calls || supports_disabled_tool_catalog(endpoint)))
-    .then_some(request.tools.as_slice());
-    let mut payload = crate::chat_http::ChatPayload::new(&request.messages, tools);
+    .then_some(&request.tools);
+    let mut payload = crate::chat_http::ChatPayload::with_tools(&request.messages, tools);
     payload.insert("model", model.into());
     payload.insert("stream", true.into());
     if tools.is_some() && !request.allow_tool_calls {
@@ -872,10 +911,11 @@ fn refuse_redirect(response: &ureq::Response, url: &Url) -> Result<()> {
     if (300..400).contains(&status) {
         let location = response
             .header("location")
-            .map(|value| format!(" to {value}"))
+            .map(|value| format!(" to {}", crate::security::redact_secrets(value)))
             .unwrap_or_default();
+        let safe_url = crate::security::redact_secrets(url.as_str());
         return Err(anyhow!(
-            "the provider endpoint {url} redirected{location}; configure the canonical base URL instead"
+            "the provider endpoint {safe_url} redirected{location}; configure the canonical base URL instead"
         ));
     }
     Ok(())
@@ -899,6 +939,13 @@ fn agent() -> ureq::Agent {
         .clone()
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct OpenAiCompatHttpStatus {
+    pub(crate) status: u16,
+    message: String,
+}
+
 /// Keep the provider's status and bounded explanation in actionable errors.
 fn openai_compat_http_error(error: ureq::Error) -> anyhow::Error {
     match error {
@@ -920,11 +967,12 @@ fn openai_compat_http_error(error: ureq::Error) -> anyhow::Error {
                 })
                 .into();
             }
-            if detail.is_empty() {
-                anyhow!("provider returned HTTP {status}")
+            let message = if detail.is_empty() {
+                format!("provider returned HTTP {status}")
             } else {
-                anyhow!("provider returned HTTP {status}: {detail}")
-            }
+                format!("provider returned HTTP {status}: {detail}")
+            };
+            OpenAiCompatHttpStatus { status, message }.into()
         }
         ureq::Error::Transport(error) => {
             anyhow!("could not reach the provider endpoint: {error}")
@@ -950,7 +998,8 @@ fn error_message_from_body(body: &str, envelope: Option<&serde_json::Value>) -> 
         })
         .unwrap_or(body);
     let collapsed = message.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(MAX_ERROR_BODY_CHARS).collect()
+    let redacted = crate::security::redact_secrets(&collapsed);
+    redacted.chars().take(MAX_ERROR_BODY_CHARS).collect()
 }
 
 #[derive(Default)]
@@ -1776,7 +1825,7 @@ impl WireModelEntry {
 mod tests {
     use super::*;
     use crate::usage::UsageSource;
-    use std::io::{BufRead, Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
 
     fn checkpoint_request(base_url: &str) -> OpenAiCompatChatRequest<'_> {
@@ -2428,6 +2477,26 @@ mod tests {
         );
         server.join().unwrap();
         result
+    }
+
+    #[test]
+    fn reads_multiline_sse_events_and_preserves_legacy_single_line_frames() {
+        let reply = accounting_fixture(concat!(
+            "data: {\"choices\":[\n",
+            ": keep-alive\n",
+            "data: {\"delta\":{\"content\":\"hello\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"finish_reason\":\"stop\"}]}\n",
+            "data: [DONE]\n"
+        ))
+        .unwrap();
+        assert_eq!(reply.content, "hello world");
+
+        let error = accounting_fixture(concat!(
+            "data: {\"choices\":[\n",
+            "data: {\"delta\":{\"content\":\"unfinished\"}}]}\n"
+        ))
+        .unwrap_err();
+        assert!(error.to_string().contains("stream ended before completion"));
     }
 
     #[test]
@@ -3469,6 +3538,52 @@ mod tests {
         assert_eq!(third["reasoning_effort"], "high");
         // A keyless loopback server must not be handed an empty Bearer header.
         assert!(second.get("tools").is_none());
+    }
+
+    #[test]
+    fn local_spend_stop_prevents_http_and_stream_options_retries() {
+        for (status, body, rejected) in [
+            ("503 Service Unavailable", "Try again", false),
+            ("400 Bad Request", "unknown field stream_options", true),
+        ] {
+            let (address, server) = serve_once(status, "text/plain", body);
+            let _scope = crate::provider_observation::Scope::start();
+            let mut checks = 0;
+            let error = openai_compat_tool_chat_ref(
+                &OpenAiCompatChatRequest {
+                    base_url: &format!("http://{address}/v1"),
+                    api_key: "",
+                    model: "budget-fixture",
+                    messages: vec![serde_json::json!({"role":"user", "content":"first prompt"})],
+                    tools: Vec::new(),
+                    allow_tool_calls: false,
+                    reasoning_effort: None,
+                },
+                &CancellationToken::default(),
+                false,
+                |_| {},
+                |_| {},
+                || {
+                    checks += 1;
+                    if checks == 2 {
+                        let (requests, tokens) =
+                            crate::provider_observation::current_usage().unwrap();
+                        assert_eq!(requests, 1);
+                        assert_eq!(tokens.unwrap().total_tokens == 0, rejected);
+                        anyhow::bail!("rolling token limit reached");
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            assert!(server.join().unwrap().request_line.starts_with("POST "));
+            assert_eq!(error.to_string(), "rolling token limit reached");
+            assert_eq!(checks, 2);
+            let summary = crate::provider_observation::snapshot().unwrap();
+            assert_eq!(summary.requests, 1);
+            assert_eq!(summary.rejected, u32::from(rejected));
+            assert!(summary.owned_request_blocked);
+        }
     }
 
     #[test]

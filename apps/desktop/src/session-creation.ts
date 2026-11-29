@@ -78,7 +78,35 @@ export function sessionModelSelectionFromSession(
  * and the Settings default would never take effect.
  */
 export function newSessionModelFromConfig(config: GyroConfig) {
-  const provider = providersForConfig(config).find(
+  const providers = providersForConfig(config);
+  const orchestrator = config.modelRoles?.orchestrator;
+  if (orchestrator?.providerId) {
+    const roleProvider = providers.find(
+      (item) => item.id === orchestrator.providerId && item.enabled,
+    );
+    if (roleProvider) {
+      const modelId =
+        orchestrator.modelId ?? providerDefaultModelId(roleProvider);
+      const model = getProviderModel(roleProvider, modelId);
+      const supportedEfforts = model?.supportedReasoningEfforts ?? [];
+      const reasoningEffort =
+        orchestrator.reasoningEffort &&
+        supportedEfforts.includes(orchestrator.reasoningEffort)
+          ? orchestrator.reasoningEffort
+          : (model?.defaultReasoningEffort ?? supportedEfforts[0]);
+      return {
+        providerId: roleProvider.id,
+        providerLabel: roleProvider.displayName,
+        modelId: model?.id ?? modelId,
+        modelLabel: model?.displayName ?? modelId,
+        reasoningEffort,
+        ...(typeof orchestrator.fastMode === "boolean"
+          ? { fastMode: orchestrator.fastMode }
+          : {}),
+      };
+    }
+  }
+  const provider = providers.find(
     (item) => item.id === config.selectedProviderId,
   );
   if (!provider) {

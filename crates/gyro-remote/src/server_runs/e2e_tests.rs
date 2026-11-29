@@ -10,6 +10,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 #[tokio::test]
+#[ignore = "requires Docker sshd via runner/testdata/e2e.sh"]
 async fn a_whole_run_over_real_ssh_against_docker() {
     let (Some(host), Some(port), Some(user), Some(identity), Some(known_hosts)) = (
         env("GYRO_RUNNER_E2E_HOST"),

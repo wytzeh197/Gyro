@@ -165,16 +165,66 @@ pub struct UserInstruction {
     pub text: String,
 }
 impl TaskCheckpoint {
-    pub fn derive(session: Uuid, events: &[SessionEvent], workspace: &str, revision: u64) -> Self {
-        let previous = events
+    fn previous(events: &[SessionEvent]) -> Option<Self> {
+        events
             .iter()
             .rev()
             .filter(|e| e.kind == SessionEventKind::TaskCheckpoint)
-            .find_map(|e| serde_json::from_value::<Self>(e.payload.clone()).ok());
-        let goal = events
+            .find_map(|e| serde_json::from_value::<Self>(e.payload.clone()).ok())
+    }
+
+    fn latest_goal(events: &[SessionEvent]) -> Option<&SessionEvent> {
+        events
             .iter()
             .rev()
-            .find(|e| e.kind == SessionEventKind::GoalUpdated);
+            .find(|e| e.kind == SessionEventKind::GoalUpdated)
+    }
+
+    fn goal_origin<'a>(
+        events: &'a [SessionEvent],
+        latest: &'a SessionEvent,
+        objective: &str,
+    ) -> &'a SessionEvent {
+        let mut origin = latest;
+        for event in events
+            .iter()
+            .rev()
+            .filter(|e| e.kind == SessionEventKind::GoalUpdated)
+        {
+            if event.payload["action"] == "clear"
+                || event.payload["text"]
+                    .as_str()
+                    .is_some_and(|text| text != objective)
+            {
+                break;
+            }
+            origin = event;
+        }
+        origin
+    }
+
+    /// Resolve a receipt's task from ordered durable context. Older goal rows
+    /// with no text can require the first user message from the transcript.
+    pub fn indexed_task_id(session: Uuid, events: &[SessionEvent]) -> Option<Uuid> {
+        let Some(goal) = Self::latest_goal(events) else {
+            return Some(Self::previous(events).map_or(session, |previous| previous.task_id));
+        };
+        if goal.payload["action"] == "clear" {
+            return Some(goal.id);
+        }
+        let previous;
+        let objective = if let Some(text) = goal.payload["text"].as_str() {
+            text
+        } else {
+            previous = Self::previous(events)?;
+            &previous.objective
+        };
+        Some(Self::goal_origin(events, goal, objective).id)
+    }
+
+    pub fn derive(session: Uuid, events: &[SessionEvent], workspace: &str, revision: u64) -> Self {
+        let previous = Self::previous(events);
+        let goal = Self::latest_goal(events);
         let active_goal = goal.filter(|e| e.payload["action"] != "clear");
         let mut objective = active_goal
             .and_then(|e| e.payload["text"].as_str())
@@ -196,34 +246,10 @@ impl TaskCheckpoint {
                 .map(|e| e.message.clone())
                 .unwrap_or_default();
         }
-        let mut goal_origin = active_goal;
-        if active_goal.is_some() {
-            for event in events
-                .iter()
-                .rev()
-                .filter(|e| e.kind == SessionEventKind::GoalUpdated)
-            {
-                if event.payload["action"] == "clear"
-                    || event.payload["text"]
-                        .as_str()
-                        .is_some_and(|text| text != objective)
-                {
-                    break;
-                }
-                goal_origin = Some(event);
-            }
-        }
-        let task_id = goal
-            .filter(|g| g.payload["action"] == "clear")
-            .map(|g| g.id)
-            .or_else(|| goal_origin.map(|e| e.id))
-            .or_else(|| {
-                previous
-                    .as_ref()
-                    .filter(|p| p.objective == objective)
-                    .map(|p| p.task_id)
-            })
-            .or_else(|| active_goal.map(|e| e.id))
+        let task_start = goal.map(|goal| Self::goal_origin(events, goal, &objective));
+        let task_id = task_start
+            .map(|e| e.id)
+            .or_else(|| previous.as_ref().map(|p| p.task_id))
             .unwrap_or(session);
         let same_task = previous.as_ref().filter(|p| p.task_id == task_id);
         let mut user_messages = same_task
@@ -233,10 +259,7 @@ impl TaskCheckpoint {
             .iter()
             .filter(|e| e.kind == SessionEventKind::UserMessage && e.message != "/compact")
         {
-            if goal_origin
-                .or(goal)
-                .is_some_and(|g| event.created_at < g.created_at)
-            {
+            if task_start.is_some_and(|g| event.created_at < g.created_at) {
                 continue;
             }
             if !user_messages.iter().any(|i| i.event_id == event.id) {
@@ -292,9 +315,7 @@ impl TaskCheckpoint {
             .rev()
             .filter(|event| {
                 event.kind == SessionEventKind::SystemEvent
-                    && goal_origin
-                        .or(goal)
-                        .is_none_or(|g| event.created_at >= g.created_at)
+                    && task_start.is_none_or(|g| event.created_at >= g.created_at)
             })
             .filter_map(|event| {
                 if event.payload["kind"] == "task-check-recorded" {
@@ -327,9 +348,7 @@ impl TaskCheckpoint {
             .rev()
             .find(|e| {
                 e.kind == SessionEventKind::AssistantMessage
-                    && !goal_origin
-                        .or(goal)
-                        .is_some_and(|g| e.created_at < g.created_at)
+                    && task_start.is_none_or(|g| e.created_at >= g.created_at)
             })
             .map(|e| UserInstruction {
                 event_id: e.id,

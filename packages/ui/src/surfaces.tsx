@@ -10,6 +10,8 @@ import { gitSetupMessage, hasOnlyGitWarnings, preparationMessage, preparationSta
 import type { GithubSetupAction } from "./github-setup";
 import { ProjectMemoryPanel } from "./project-memory/panel";
 import type { ProjectMemoryRuntime } from "./project-memory/types";
+import type { ArtifactsRuntime } from "./artifacts/types";
+import { useSessionArtifacts } from "./artifacts/use-session-artifacts";
 import {
   RemoteAccessSlots,
   RemoteAccessSettingsContent,
@@ -92,6 +94,7 @@ import {
   RotateCcw,
   ScrollText,
   Search,
+  Shapes,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -411,7 +414,7 @@ import {
   chatArtifactsFromEvent,
   type ChatArtifactActions,
 } from "./chat-artifacts";
-import { latestCanvasArtifacts } from "./chat-canvas";
+import { mergeSessionCanvasArtifacts } from "./chat-canvas";
 import { ChatCanvas, type CanvasDrafts } from "./chat-canvas-view";
 import {
   finalAssistantResponseText,
@@ -476,6 +479,7 @@ import {
   orderedChatTimelineEvents,
 } from "./chat-timeline";
 import { resolveCleanMachinePath } from "./clean-machine-path";
+import { ComposerUsageTooltip } from "./composer-usage-popover";
 import {
   composerLimitWindows,
   estimateComposerContextUsage,
@@ -487,6 +491,7 @@ import {
   type ComposerLimitWindow,
 } from "./context-usage";
 import { CouncilSettings } from "./council-settings";
+import { ModelRolesSettings } from "./model-roles-settings";
 import { COUNCIL_WRITER_COPY, CouncilScopeDock, councilSynthesizerAction, councilWriterOptions } from "./council-composer";
 import { CouncilEnvironmentSection, councilLiveProgress } from "./council-environment";
 import {
@@ -635,6 +640,7 @@ import type {
   ProviderUsageState,
   ReasoningEffort,
   Session,
+  ChatArtifact,
   SessionEvent,
   SessionGoal,
   SessionPlan,
@@ -712,7 +718,7 @@ import {
   workspaceModePopoverLabel,
   workspaceModeTechnicalHint,
 } from "./workspace-mode";
-import { workspaceRelativeFilePath } from "./workspace-project";
+import { artifactsTabWorkspace, workspaceRelativeFilePath } from "./workspace-project";
 import { useSidebarResize } from "./use-sidebar-resize";
 import {
   workspaceCommandRegistry,
@@ -1034,6 +1040,7 @@ type AppChromeProps = {
   onAskWorkspacePath?: (
     path: string,
   ) => void | boolean | Promise<void | boolean>;
+  onOpenWorkspaceArtifacts?: () => void;
   onSelectIdeView?: (view: IdeViewId) => void;
   onRunWorkspaceSearch?: (query: WorkspaceSearchQuery) => void;
   onApplyWorkspaceReplace?: (
@@ -1640,6 +1647,8 @@ function WorkspaceActivityRail({
   isSidebarHidden,
   isSidebarCollapsible = true,
   onHideSidebar,
+  artifactsActive,
+  onOpenArtifacts,
   onOpenSettings,
   onSelectView,
   onShowSidebar,
@@ -1651,7 +1660,9 @@ function WorkspaceActivityRail({
   isSidebarHidden: boolean;
   /** When false, re-clicking the active view does not hide the sidebar. */
   isSidebarCollapsible?: boolean;
+  artifactsActive: boolean;
   onHideSidebar: () => void;
+  onOpenArtifacts?: () => void;
   onOpenSettings?: () => void;
   onSelectView?: (view: IdeViewId) => void;
   onShowSidebar: () => void;
@@ -1728,6 +1739,24 @@ function WorkspaceActivityRail({
       <div aria-hidden="true" className="gyro-workspace-activity-rail-drag" />
       <div className="gyro-workspace-activity-rail-group">
         {primaryViews.map(renderView)}
+        <IconButton
+          label="Artifacts"
+          variant="chrome"
+          size="sm"
+          aria-pressed={artifactsActive}
+          className={artifactsActive ? "is-active" : ""}
+          disabled={!hasWorkspace}
+          onClick={() => onOpenArtifacts?.()}
+          title={
+            hasWorkspace
+              ? "Artifacts"
+              : "Open a project to use Artifacts"
+          }
+          tabIndex={isVisible ? undefined : -1}
+          type="button"
+        >
+          <Shapes size={18} />
+        </IconButton>
       </div>
       <div className="gyro-workspace-activity-rail-group is-secondary">
         {secondaryViews.map(renderView)}
@@ -2073,6 +2102,7 @@ export function AppChrome({
   onDuplicateWorkspacePath,
   onRevealWorkspacePath,
   onAskWorkspacePath,
+  onOpenWorkspaceArtifacts,
   onSelectIdeView,
   onRunWorkspaceSearch,
   onApplyWorkspaceReplace,
@@ -2147,6 +2177,10 @@ export function AppChrome({
     selectLocalLayout(...args);
   };
   const onSelectDestination: typeof selectLocalDestination = (...args) => {
+    if (remote.openProjectTool && (args[0] === "automations" || args[0] === "artifacts")) {
+      remote.openProjectTool(args[0]);
+      return;
+    }
     remote.selectLocal?.();
     selectLocalDestination(...args);
   };
@@ -2662,6 +2696,8 @@ export function AppChrome({
   return (
     <div
       className={`gyro-app-shell is-chat-shell is-workspace-shell ${activeDestination === "settings" ? "is-settings-layout" : ""} ${
+        activeDestination === "artifacts" ? "is-artifacts-layout" : ""
+      } ${
         activeDestination === "workspace" && activeWorkspaceLayout === "thread"
           ? "is-thread-layout"
           : ""
@@ -2733,11 +2769,13 @@ export function AppChrome({
       ) : null}
       <WorkspaceActivityRail
         activeView={ide?.activeView ?? "explorer"}
+        artifactsActive={Boolean(artifactsTabWorkspace(ide?.activePath))}
         badges={sourceControlRailBadge(ide?.sourceControl)}
         hasWorkspace={Boolean(workspacePath)}
         isSidebarCollapsible={false}
         isSidebarHidden={isSidebarHidden}
         isVisible={isIdeSurface}
+        onOpenArtifacts={onOpenWorkspaceArtifacts}
         onOpenSettings={() => {
           if (onOpenSettingsSection) {
             onOpenSettingsSection("editor-workspace");
@@ -2993,7 +3031,7 @@ export function AppChrome({
               onDuplicateWorkspacePath={onDuplicateWorkspacePath}
               onRevealWorkspacePath={onRevealWorkspacePath}
               onAskWorkspacePath={onAskWorkspacePath}
-              onOpenToolPanel={onOpenToolPanel}
+              onOpenToolPanel={remote.openProjectTool ? tab => remote.openProjectTool?.(tab === "diff" ? "git" : tab) : onOpenToolPanel}
               onOpenWorkspace={onOpenWorkspace}
               onAddWorkspaceFolder={onAddWorkspaceFolder}
               onRevealSymbol={onRevealSymbol}
@@ -5041,6 +5079,8 @@ type ChatSurfaceProps = {
     comparison: "working-tree" | "index" | "branch",
   ) => Promise<ComparisonDiffResult>;
   onOpenToolPanel?: (tab: WorkbenchPaneTab) => void;
+  artifactsRuntime?: ArtifactsRuntime;
+  onOpenArtifactsPage?: (artifactId?: string) => void;
   /** Moves the right pane between the launcher and a tool without closing it. */
   onSelectChatPanel?: (panel: ChatSidePanelId) => void;
   railDiffTools?: ChatRailDiffTools;
@@ -5224,6 +5264,8 @@ export function ChatSurface({
   fileReview,
   onLoadComparisonDiff,
   onOpenToolPanel,
+  artifactsRuntime,
+  onOpenArtifactsPage,
   onSelectChatPanel,
   railDiffTools,
   railTerminalTools,
@@ -5244,14 +5286,15 @@ export function ChatSurface({
   startTaskSuggestions,
 }: ChatSurfaceProps) {
   const sharedCompanion = useChatCompanionHost();
+  // Turn token and reviewer labels use the same provider catalog across all rows.
+  const turnProviders = useMemo(() => providersForConfig(config), [config]);
   const taskController = useMemo<
     ChatTaskSuggestionsController | undefined
   >(() => {
     if (!taskSuggestions) return undefined;
-    const providerConfigs = providersForConfig(config);
     return {
       ...taskSuggestions,
-      providers: modelRailProvidersFor(providerConfigs),
+      providers: modelRailProvidersFor(turnProviders),
       defaultChoice:
         sessionModel?.providerId && sessionModel.modelId
           ? {
@@ -5261,7 +5304,7 @@ export function ChatSurface({
             }
           : undefined,
       effortsFor: (providerId, modelId) => {
-        const provider = providerConfigs.find((item) => item.id === providerId);
+        const provider = turnProviders.find((item) => item.id === providerId);
         const model = provider
           ? getProviderModel(provider, modelId)
           : undefined;
@@ -5276,7 +5319,7 @@ export function ChatSurface({
       ),
     };
   }, [
-    config,
+    turnProviders,
     sessionModel?.providerId,
     sessionModel?.modelId,
     sessionModel?.reasoningEffort,
@@ -5712,11 +5755,6 @@ export function ChatSurface({
       defaultChatReview(transcriptEvents, Boolean(diffReview?.files.length)),
     [transcriptEvents, diffReview?.files.length],
   );
-  const canvasArtifacts = useMemo(
-    () =>
-      latestCanvasArtifacts(transcriptEvents.flatMap(chatArtifactsFromEvent)),
-    [transcriptEvents],
-  );
   const [selectedCanvasId, setSelectedCanvasId] = useState<string>();
   const [canvasDraftsBySession, setCanvasDraftsBySession] = useState<
     Record<string, CanvasDrafts>
@@ -5728,29 +5766,29 @@ export function ChatSurface({
     },
     [onSelectChatPanel],
   );
-  const canvasRevision = JSON.stringify(
-    canvasArtifacts.filter((item) => item.kind === "canvas"),
-  );
-  const previousCanvasRevision = useRef({
+  const storedSessionArtifacts = useSessionArtifacts({
+    runtime: artifactsRuntime,
     sessionId: transcriptSessionId,
-    revision: canvasRevision,
+    onModelOpenArtifact: openCanvas,
   });
+  const canvasArtifacts = useMemo(
+    () =>
+      mergeSessionCanvasArtifacts(
+        storedSessionArtifacts,
+        transcriptEvents.flatMap(chatArtifactsFromEvent),
+      ),
+    [storedSessionArtifacts, transcriptEvents],
+  );
+  const latestCanvas = canvasArtifacts.at(-1);
+  const canvasRevision = JSON.stringify(latestCanvas);
+  const previousCanvasRevision = useRef({sessionId: transcriptSessionId, revision: canvasRevision});
   useEffect(() => {
     const previous = previousCanvasRevision.current;
-    previousCanvasRevision.current = {
-      sessionId: transcriptSessionId,
-      revision: canvasRevision,
-    };
-    const latest = canvasArtifacts
-      .filter((item) => item.kind === "canvas")
-      .at(-1);
-    if (
-      latest &&
-      previous.sessionId === transcriptSessionId &&
-      previous.revision !== canvasRevision
-    )
-      openCanvas(latest.id);
-  }, [canvasArtifacts, canvasRevision, openCanvas, transcriptSessionId]);
+    previousCanvasRevision.current = {sessionId: transcriptSessionId, revision: canvasRevision};
+    if (latestCanvas && previous.sessionId === transcriptSessionId && previous.revision !== canvasRevision) {
+      openCanvas(latestCanvas.id);
+    }
+  }, [latestCanvas, canvasRevision, openCanvas, transcriptSessionId]);
   const {
     transcriptRef,
     isTranscriptAwayFromBottom,
@@ -5877,6 +5915,14 @@ export function ChatSurface({
     () => createTranscriptTurnCache<ChatTranscriptTurn>(),
     [transcriptSessionId],
   );
+  useEffect(() => {
+    const trim = () => {
+      // Closed panes already unmount. Only a hidden, settled view qualifies.
+      if (document.hidden && !isComposerSending) transcriptTurnCache.clear();
+    };
+    window.addEventListener("gyro-trim-inactive-transcripts", trim);
+    return () => window.removeEventListener("gyro-trim-inactive-transcripts", trim);
+  }, [transcriptTurnCache, isComposerSending]);
   const transcriptState = useMemo(
     () => deriveTranscriptState(transcriptEvents, transcriptTurnCache),
     [transcriptEvents, transcriptTurnCache],
@@ -6073,17 +6119,14 @@ export function ChatSurface({
   const transcriptContent = useMemo(
     () => (
       <>
-        {standaloneEvents.map((event) => (
-          <ChatEvent
-            event={event}
-            key={event.id}
-            onCouncilAction={onCouncilAction}
-            onMutationApprovalAction={onMutationApprovalAction}
-            onOpenBrowserUrl={onBrowserNavigate}
-            onProviderApprovalAction={onProviderApprovalAction}
-            onProviderStatusAction={onProviderStatusAction}
-          />
-        ))}
+        <StandaloneChatEvents
+          events={standaloneEvents}
+          onCouncilAction={onCouncilAction}
+          onMutationApprovalAction={onMutationApprovalAction}
+          onOpenBrowserUrl={onBrowserNavigate}
+          onProviderApprovalAction={onProviderApprovalAction}
+          onProviderStatusAction={onProviderStatusAction}
+        />
         {transcriptItems.map((item) => {
           if (item.kind === "model-switch") {
             return <ChatEvent event={item.event} key={item.event.id} />;
@@ -6092,9 +6135,11 @@ export function ChatSurface({
           const turnId = turn.user?.turnId ?? turn.id;
           const opinion = opinionsByTurn.get(turnId);
           const openPanel = onOpenCompanionTab ?? onSelectChatPanel;
+          const turnSubagents = subagents?.agents.some((agent) => agent.parentTurnId === turn.id)
+            ? subagents : undefined;
           return (
             <ChatTurn
-              config={config}
+              providers={turnProviders}
               opinion={opinion}
               onOpenOpinion={opinion?.reviewId && codeReviews && openPanel ? () => {
                 setAgentReviewEntry({ token: Date.now(), reviewId: opinion.reviewId, scope: { kind: "turn", turnId } });
@@ -6107,8 +6152,8 @@ export function ChatSurface({
                 (onOpenCompanionTab ?? onSelectChatPanel)?.("review");
               } : undefined}
               isOnline={isOnline}
-              subagents={subagents}
-              visibleSubagentId={activeRailPanel === "agents" ? subagents?.selectedAgentId : undefined}
+              subagents={turnSubagents}
+              visibleSubagentId={activeRailPanel === "agents" ? turnSubagents?.selectedAgentId : undefined}
               artifactActions={transcriptArtifactActions}
               isActive={turn.id === activeTurnId}
               keepAlives={keepAlivesByTurn.get(turn.id) ?? NO_KEEP_ALIVES}
@@ -6150,7 +6195,7 @@ export function ChatSurface({
               }
               isPlanInPanel={activeRailPanel === "plan"}
               onOpenPlanPanel={onTogglePlanPanel}
-              plan={sessionPlan}
+              plan={sessionPlan?.sourceTurnId === turn.id ? sessionPlan : undefined}
               previewCapture={transcriptPreviewCapture}
               sourceControl={sourceControl}
               sourceControlBaseline={turnSourceControlBaselines?.[turn.id]}
@@ -6165,6 +6210,7 @@ export function ChatSurface({
     ),
     [
       hasMoreBefore,
+      turnProviders,
       codeReviews, opinionsByTurn, onOpenCompanionTab, onSelectChatPanel,
       subagents,
       isOnline,
@@ -6483,6 +6529,10 @@ export function ChatSurface({
         <ChatCanvas
           key={transcriptSessionId ?? "draft"}
           artifacts={canvasArtifacts}
+          sessionId={transcriptSessionId}
+          workspacePath={workspacePath}
+          artifactsRuntime={artifactsRuntime}
+          onOpenArtifactsPage={onOpenArtifactsPage}
           selectedId={selectedCanvasId}
           onSelect={setSelectedCanvasId}
           onSendPrompt={handleArtifactPrompt}
@@ -6710,12 +6760,12 @@ export function ChatSurface({
             <ChatSwitcher chatSwitcher={chatSwitcher} />
           </div>
         ) : null}
-        {!isTiled ? welcomeCallout : null}
         <section
           className={["gyro-chat-start"].filter(Boolean).join(" ")}
           aria-label="New Chat"
           style={{ width: "min(860px, 100%)" }}
         >
+          {!isTiled ? welcomeCallout : null}
           <div className="gyro-chat-start-intro">
             <span className="gyro-brand-logo gyro-brand-mark" role="img" aria-label="Gyro" />
             <h1>
@@ -11223,6 +11273,7 @@ type IdeSurfaceProps = {
   ide?: IdeState;
   workspacePath?: string;
   workspaceTrusted?: boolean;
+  settingsForEditor?: (path: string) => WorkspaceScopedSettings | undefined;
   effectiveMinimapEnabled?: boolean;
   /** Path and symbol breadcrumbs above each editor (`editorBreadcrumbs`). */
   breadcrumbsEnabled?: boolean;
@@ -11232,6 +11283,7 @@ type IdeSurfaceProps = {
   fileError?: string;
   fileLoadState?: "idle" | "loading" | "ready" | "error";
   editorTabs?: EditorTab[];
+  renderArtifacts?: (root: string) => ReactNode;
   activeBuffer?: EditorBuffer;
   editorSelection?: EditorSelection;
   editorRevealTarget?: EditorRevealTarget;
@@ -11319,6 +11371,7 @@ export function IdeSurface({
   ide,
   workspacePath,
   workspaceTrusted = true,
+  settingsForEditor,
   effectiveMinimapEnabled,
   breadcrumbsEnabled = true,
   onRevealSymbol,
@@ -11327,6 +11380,7 @@ export function IdeSurface({
   fileError = "",
   fileLoadState = "idle",
   editorTabs,
+  renderArtifacts,
   activeBuffer,
   editorSelection,
   editorRevealTarget,
@@ -11531,6 +11585,7 @@ export function IdeSurface({
               const groupPath =
                 group.activePath ??
                 (group.id === activeGroupId ? selectedPath : undefined);
+              const groupSettings = groupPath ? settingsForEditor?.(groupPath) : undefined;
               const groupBuffer = groupPath
                 ? (ide?.buffers[groupPath] ??
                   (groupPath === activeBuffer?.path ? activeBuffer : undefined))
@@ -11573,10 +11628,10 @@ export function IdeSurface({
                   }
                   key={group.id}
                   minimapEnabled={
-                    effectiveMinimapEnabled ??
+                    groupSettings?.editorMinimapEnabled ?? effectiveMinimapEnabled ??
                     ide?.layout.minimapEnabled !== false
                   }
-                  breadcrumbsEnabled={breadcrumbsEnabled}
+                  breadcrumbsEnabled={groupSettings?.editorBreadcrumbs ?? breadcrumbsEnabled}
                   documentSymbols={ide?.documentSymbols}
                   onRevealSymbol={onRevealSymbol}
                   onActivate={() => onSelectEditorGroup?.(group.id)}
@@ -11596,6 +11651,7 @@ export function IdeSurface({
                     onSelectFile(path);
                   }}
                   onSplitEditorGroup={onSplitEditorGroup}
+                  renderArtifacts={renderArtifacts}
                   renderEditor={renderEditor}
                   revealTarget={
                     editorRevealTarget?.path === groupPath
@@ -11953,6 +12009,7 @@ type EditorGroupPaneProps = {
   onEditorRevert?: (path: string) => void;
   onEditorSelectionChange?: (selection?: EditorSelection) => void;
   onAssistantAction?: (action: IdeAssistantAction, instruction: string) => void;
+  renderArtifacts?: IdeSurfaceProps["renderArtifacts"];
   renderEditor?: IdeSurfaceProps["renderEditor"];
 };
 
@@ -11986,11 +12043,15 @@ function EditorGroupPane({
   onEditorRevert,
   onEditorSelectionChange,
   renderEditor,
+  renderArtifacts,
 }: EditorGroupPaneProps) {
   const review = group.tabs.find(
     (tab) => tab.path === activePath,
   )?.sourceControlDiff;
-  const canSave = !review && activeBuffer?.status === "dirty";
+  const artifactsRoot = artifactsTabWorkspace(activePath);
+  const canSave = !artifactsRoot && !review && activeBuffer && !activeBuffer.truncated &&
+    activeBuffer.status !== "saving" && activeBuffer.status !== "loading" &&
+    activeBuffer.content !== activeBuffer.savedContent;
   const [actionMenu, setActionMenu] = useState<{
     kind: "split" | "file";
     path?: string;
@@ -11999,11 +12060,25 @@ function EditorGroupPane({
   }>();
   const actionTriggerRef = useRef<HTMLElement | null>(null);
   const editorTabStripRef = useRef<HTMLDivElement | null>(null);
+  const editorPanelId = useId();
+  const closingFocusedTab = useRef<string>();
   useLayoutEffect(() => {
-    editorTabStripRef.current
-      ?.querySelector<HTMLElement>("button.is-active")
+    editorTabStripRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activePath, group.tabs.length]);
+  useLayoutEffect(() => {
+    if (!closingFocusedTab.current || group.tabs.some((tab) => tab.path === closingFocusedTab.current)) return;
+    closingFocusedTab.current = undefined;
+    if (document.activeElement !== document.body) return;
+    const strip = editorTabStripRef.current;
+    (strip?.querySelector<HTMLElement>('[aria-selected="true"]') ?? strip)?.focus();
+  }, [activePath, group.tabs]);
+  const closeTab = (path: string) => {
+    if (editorTabStripRef.current?.contains(document.activeElement)) {
+      closingFocusedTab.current = path;
+    }
+    onCloseTab?.(path);
+  };
   const actionMenuRef = useOutsidePointerDismiss<HTMLDivElement>(
     Boolean(actionMenu),
     () => setActionMenu(undefined),
@@ -12067,96 +12142,114 @@ function EditorGroupPane({
           );
         }}
       >
-        <div className="gyro-editor-tab-strip" ref={editorTabStripRef}>
+        <div
+          aria-label={`Open files in ${group.title}`}
+          className="gyro-editor-tab-strip"
+          onKeyDown={navigateTabList}
+          ref={editorTabStripRef}
+          role="tablist"
+          tabIndex={-1}
+        >
           {group.tabs.length > 0 ? (
-            group.tabs.map((tab) => {
+            group.tabs.map((tab, index) => {
               const badge = scmFileBadge(tab.path);
-              const FileIcon = badge.icon;
+              const tabRoot = artifactsTabWorkspace(tab.path);
+              const FileIcon = tabRoot ? Shapes : badge.icon;
+              const title = tab.title || workspaceName(tab.path);
+              const selected = activePath === tab.path;
               return (
-                <button
-                  className={[
-                    activePath === tab.path ? "is-active" : "",
-                    tab.dirty ? "is-dirty" : "",
-                    tab.sourceControlDiff ? "is-diff" : "",
-                    tab.preview && !tab.pinned ? "is-preview" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  draggable
-                  key={tab.path}
-                  onClick={() => onSelectFile(tab.path)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    openFileMenu(
-                      event.currentTarget,
-                      tab.path,
-                      event.clientX,
-                      event.clientY,
-                    );
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key !== "ContextMenu" &&
-                      !(event.shiftKey && event.key === "F10")
-                    )
-                      return;
-                    event.preventDefault();
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    openFileMenu(
-                      event.currentTarget,
-                      tab.path,
-                      rect.left,
-                      rect.bottom,
-                    );
-                  }}
-                  title={`${tab.path} · Right-click for file actions`}
-                  onDoubleClick={() => onPinTab?.(tab.path)}
-                  onDragStart={(event) => {
-                    event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData(
-                      "application/x-gyro-editor-tab",
-                      tab.path,
-                    );
-                    event.dataTransfer.setData(
-                      "application/x-gyro-editor-group",
-                      group.id,
-                    );
-                  }}
-                  type="button"
-                >
-                  <FileIcon
-                    aria-hidden="true"
-                    className="gyro-editor-file-icon"
-                    data-file-tone={badge.tone}
-                    size={14}
-                  />
-                  <span>{tab.title || workspaceName(tab.path)}</span>
-                  <span
-                    aria-label={`Close ${tab.title || workspaceName(tab.path)}`}
-                    className="gyro-editor-tab-close"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onCloseTab?.(tab.path);
+                <div className="gyro-editor-tab-slot" key={tab.path} role="presentation">
+                  <button
+                    aria-controls={selected ? editorPanelId : undefined}
+                    aria-keyshortcuts="Delete Backspace Shift+F10"
+                    aria-label={tab.dirty ? `${title}, unsaved changes` : title}
+                    aria-selected={selected}
+                    data-artifacts-workspace={tabRoot}
+                    className={[
+                      "gyro-editor-tab",
+                      selected ? "is-active" : "",
+                      tab.dirty ? "is-dirty" : "",
+                      tab.sourceControlDiff ? "is-diff" : "",
+                      tab.preview && !tab.pinned ? "is-preview" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    draggable
+                    id={selected ? `${editorPanelId}-tab` : undefined}
+                    role="tab"
+                    tabIndex={selected || (!activePath && index === 0) ? 0 : -1}
+                    onClick={() => onSelectFile(tab.path)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      openFileMenu(
+                        event.currentTarget,
+                        tab.path,
+                        event.clientX,
+                        event.clientY,
+                      );
                     }}
                     onKeyDown={(event) => {
-                      if (event.key !== "Enter" && event.key !== " ") {
+                      if (
+                        (event.key === "Delete" || event.key === "Backspace") &&
+                        !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+                      ) {
+                        event.preventDefault();
+                        if (!event.repeat) closeTab(tab.path);
                         return;
                       }
+                      if (
+                        event.key !== "ContextMenu" &&
+                        !(event.shiftKey && event.key === "F10")
+                      )
+                        return;
                       event.preventDefault();
-                      event.stopPropagation();
-                      onCloseTab?.(tab.path);
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      openFileMenu(
+                        event.currentTarget,
+                        tab.path,
+                        rect.left,
+                        rect.bottom,
+                      );
                     }}
-                    role="button"
-                    tabIndex={0}
+                    title={tabRoot ? `Artifacts · ${tabRoot}` : `${tab.path} · Right-click for file actions`}
+                    onDoubleClick={() => onPinTab?.(tab.path)}
+                    onDragStart={(event) => {
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData(
+                        "application/x-gyro-editor-tab",
+                        tab.path,
+                      );
+                      event.dataTransfer.setData(
+                        "application/x-gyro-editor-group",
+                        group.id,
+                      );
+                    }}
+                    type="button"
+                  >
+                    <FileIcon
+                      aria-hidden="true"
+                      className="gyro-editor-file-icon"
+                      data-file-tone={badge.tone}
+                      size={14}
+                    />
+                    <span>{title}</span>
+                  </button>
+                  <button
+                    aria-label={`Close ${title}`}
+                    className="gyro-editor-tab-close"
+                    onClick={() => closeTab(tab.path)}
+                    tabIndex={selected ? 0 : -1}
+                    title={`Close ${title}`}
+                    type="button"
                   >
                     <X size={12} />
                     {tab.dirty ? <i aria-hidden="true" /> : null}
-                  </span>
-                </button>
+                  </button>
+                </div>
               );
             })
           ) : (
-            <button className="is-empty" disabled type="button">
+            <button className="gyro-editor-tab is-empty" disabled type="button">
               <FileCode2 size={14} />
               <span>No file selected</span>
             </button>
@@ -12193,7 +12286,7 @@ function EditorGroupPane({
             aria-label="Split editor"
             aria-expanded={actionMenu?.kind === "split"}
             aria-haspopup="menu"
-            disabled={!activePath || !onSplitEditorGroup}
+            disabled={!activePath || Boolean(artifactsRoot) || !onSplitEditorGroup}
             onClick={(event) => {
               actionTriggerRef.current = event.currentTarget;
               const rect = event.currentTarget.getBoundingClientRect();
@@ -12315,14 +12408,14 @@ function EditorGroupPane({
                     )
                   }
                 >
-                  <X size={14} /> Close file
+                  <X size={14} /> {artifactsRoot ? "Close tab" : "Close file"}
                 </button>
               </>
             )}
           </div>
         ) : null}
       </SurfacePresence>
-      {breadcrumbsEnabled && activePath && !review ? (
+      {breadcrumbsEnabled && activePath && !review && !artifactsRoot ? (
         <EditorBreadcrumbs
           displayPath={breadcrumbPath ?? activePath}
           onReveal={onRevealSymbol}
@@ -12330,7 +12423,12 @@ function EditorGroupPane({
           symbols={documentSymbols}
         />
       ) : null}
-      <div className="gyro-code-surface" role="region" aria-label="Code editor">
+      {artifactsRoot && (
+        <div className="gyro-editor-artifacts" role="tabpanel" id={editorPanelId} aria-labelledby={`${editorPanelId}-tab`}>
+          {renderArtifacts?.(artifactsRoot)}
+        </div>
+      )}
+      {!artifactsRoot && <div className="gyro-code-surface" role={activePath ? "tabpanel" : "region"} id={editorPanelId} aria-label={activePath ? undefined : "Code editor"} aria-labelledby={activePath ? `${editorPanelId}-tab` : undefined}>
         {renderEditor && activePath ? (
           renderEditor({
             buffer: activeBuffer,
@@ -12371,7 +12469,7 @@ function EditorGroupPane({
             </span>
           </div>
         )}
-      </div>
+      </div>}
     </section>
   );
 }
@@ -17553,6 +17651,13 @@ const legacyGlobalSearchActions: GlobalSearchAction[] = [
     icon: Play,
   },
   {
+    id: "open-artifacts",
+    label: "Open Artifacts",
+    meta: "Saved project artifacts",
+    destination: "artifacts",
+    icon: Shapes,
+  },
+  {
     id: "open-automations",
     label: "Open automations",
     meta: "View scheduled local runs",
@@ -17606,12 +17711,11 @@ const globalSearchActions: GlobalSearchAction[] = [
 
 /** Holds one ranker per collection so keystrokes narrow the previous survivors. */
 function useGlobalSearchRanker(entries: GlobalSearchEntry[]) {
-  const rankerRef = useRef<GlobalSearchRanker<GlobalSearchEntry> | null>(null);
-  if (!rankerRef.current) {
-    rankerRef.current = new GlobalSearchRanker<GlobalSearchEntry>();
-  }
-  rankerRef.current.setCandidates(entries);
-  return rankerRef.current;
+  return useMemo(() => {
+    const ranker = new GlobalSearchRanker<GlobalSearchEntry>();
+    ranker.setCandidates(entries);
+    return ranker;
+  }, [entries]);
 }
 
 function GlobalSearchHighlight({
@@ -17637,17 +17741,19 @@ function GlobalSearchHighlight({
   return <>{nodes}</>;
 }
 
+const emptyPaletteEntries: never[] = [];
+
 export function CommandPaletteOverlay({
   onClose,
   onSelectDestination,
   onSelectWorkspaceLayout,
   onOpenToolPanel,
-  recents = [],
-  sessions = [],
-  projects = [],
-  files = [],
-  recentFilePaths = [],
-  pinnedSessionIds = [],
+  recents = emptyPaletteEntries,
+  sessions = emptyPaletteEntries,
+  projects = emptyPaletteEntries,
+  files = emptyPaletteEntries,
+  recentFilePaths = emptyPaletteEntries,
+  pinnedSessionIds = emptyPaletteEntries,
   hasWorkspace = false,
   workspaceTrusted = true,
   mode = "global",
@@ -17873,7 +17979,7 @@ export function CommandPaletteOverlay({
     if (!searching) {
       return [
         { id: "suggested", label: "Suggested", hits: rank(actionRanker, 6) },
-        { id: "open-files", label: "Open files", hits: rank(fileRanker, 6) },
+        { id: "files", label: "Files", hits: rank(fileRanker, 6) },
         {
           id: "recent-sessions",
           label: "Recent sessions",
@@ -17898,8 +18004,10 @@ export function CommandPaletteOverlay({
     symbolRanker,
     symbols?.path,
   ]);
-  const visibleHits = groups.flatMap((group) => group.hits);
-  const visibleEntries = visibleHits.map((hit) => hit.entry);
+  const visibleEntries = useMemo(
+    () => groups.flatMap((group) => group.hits.map((hit) => hit.entry)),
+    [groups],
+  );
   const activeEntry = visibleEntries[selectedIndex];
   const isStale = query !== deferredQuery;
   const symbolMode = mode !== "commands" && query.startsWith("@");
@@ -17930,7 +18038,7 @@ export function CommandPaletteOverlay({
   }, [activeEntry]);
 
   const activateEntry = (entry?: GlobalSearchEntry) => {
-    if (!entry || entry.disabledReason) return;
+    if (isStale || !entry || entry.disabledReason) return;
     if (entry.selection.kind === "session") {
       onSelectSession?.(entry.selection.sessionId);
       onClose();
@@ -17963,6 +18071,7 @@ export function CommandPaletteOverlay({
     onClose();
   };
 
+  let nextOptionIndex = 0;
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
       <Dialog.Content
@@ -18036,6 +18145,7 @@ export function CommandPaletteOverlay({
         </header>
         <div
           aria-label="Search results"
+          aria-busy={isStale}
           className="gyro-command-list"
           id={listboxId}
           role="listbox"
@@ -18048,6 +18158,14 @@ export function CommandPaletteOverlay({
                   <strong>{symbolEmptyMessage}</strong>
                   <span>Delete the @ to search files again.</span>
                 </>
+              ) : mode === "files" ? (
+                <strong>
+                  {query.trim()
+                    ? `No files match “${query.trim()}”`
+                    : hasWorkspace ? "No workspace files available" : "Open a project to search its files"}
+                </strong>
+              ) : mode === "commands" ? (
+                <strong>No commands match “{query.trim()}”</strong>
               ) : (
                 <>
                   <strong>No results for “{query.trim()}”</strong>
@@ -18066,9 +18184,9 @@ export function CommandPaletteOverlay({
                   {group.hits.length}
                 </span>
               </div>
-              {group.hits.map(({ entry, match }, groupIndex) => {
+              {group.hits.map(({ entry, match }) => {
                 const Icon = entry.icon;
-                const index = visibleHits.indexOf(group.hits[groupIndex]!);
+                const index = nextOptionIndex++;
                 const active = index === selectedIndex;
                 return (
                   <button
@@ -18409,13 +18527,12 @@ function ConnectedProviderAllowances({
   return (
     <section
       className="gyro-connected-provider-strip"
+      id="gyro-connected-provider-accounts"
       aria-label="Connected CLI accounts"
+      tabIndex={-1}
     >
       <div className="gyro-connected-provider-copy">
-        <div>
-          <h2>CLI accounts</h2>
-          <span>{providers.length} connected</span>
-        </div>
+        <h2>CLI accounts</h2>
         {providers.length === 0 ? <p>Connect an account below.</p> : null}
       </div>
       {providers.length > 0 ? (
@@ -18470,13 +18587,18 @@ function ConnectedProviderAllowances({
                     />
                   </div>
                   <span className="gyro-provider-allowance-label">
-                    {allowance.remaining !== undefined
-                      ? allowance.label
-                      : allowance.label === "Loading usage"
-                        ? "Checking…"
-                        : allowance.label === "Awaiting reset"
-                          ? "Resetting…"
-                          : "—"}
+                    <span className="gyro-provider-allowance-name">
+                      {provider.displayName}
+                    </span>
+                    <span>
+                      {allowance.remaining !== undefined
+                        ? allowance.label
+                        : allowance.label === "Loading usage"
+                          ? "Checking…"
+                          : allowance.label === "Awaiting reset"
+                            ? "Resetting…"
+                            : "—"}
+                    </span>
                   </span>
                   {allowance.stale ? <small>Last reported</small> : null}
                   <span
@@ -19790,16 +19912,12 @@ export function SettingsSurface({
                       usageByProvider={providerUsageByProvider}
                     />
                   ) : null}
-                  <div
-                    className="gyro-provider-connect-help"
-                    id="gyro-connected-provider-accounts"
-                    tabIndex={-1}
-                  >
-                    <h3 className="gyro-settings-subsection-title">
-                      Providers
-                    </h3>
-                  </div>
                   {providerConnectionTable(connectedRemoteProviders)}
+                  <ModelRolesSettings
+                    config={config}
+                    onConfigChange={onConfigChange}
+                    providers={providerConfigs}
+                  />
                   <CouncilSettings
                     config={config}
                     onConfigChange={onConfigChange}
@@ -21025,43 +21143,6 @@ function contextMeterSeverity(
   return "normal" as const;
 }
 
-function ComposerLimitRow({ window }: { window: ComposerLimitWindow }) {
-  const measured = window.remainingPercent !== undefined;
-  return (
-    <div className={`gyro-composer-limit-row is-${window.severity}`}>
-      <div className="gyro-composer-limit-heading">
-        <strong>{window.label}</strong>
-        <b className={measured ? undefined : "is-unmeasured"}>
-          {measured
-            ? `${window.remainingPercentLabel} left`
-            : window.status === "exhausted"
-              ? window.percentLabel
-              : "Not reported"}
-        </b>
-      </div>
-      <div
-        aria-label={`${window.label}: ${
-          measured
-            ? `${window.remainingPercentLabel} left`
-            : "level not reported"
-        }`}
-        aria-valuemax={100}
-        aria-valuemin={0}
-        {...(measured ? { "aria-valuenow": window.remainingPercent } : {})}
-        className={`gyro-composer-limit-bar${measured ? "" : " is-unmeasured"}`}
-        role="progressbar"
-      >
-        {measured ? (
-          <span style={{ width: `${window.remainingPercent}%` }} />
-        ) : null}
-      </div>
-      {window.resetsLabel ? (
-        <em className="gyro-composer-limit-reset">{window.resetsLabel}</em>
-      ) : null}
-    </div>
-  );
-}
-
 const PLAN_USAGE_NOTICE_STORAGE_KEY = "gyro.plan-usage-notices.v1";
 const USAGE_ALERT_DISMISS_STORAGE_KEY = "gyro.usage-alert-dismissed.v1";
 
@@ -22066,7 +22147,7 @@ function approvalModeForConfig(config: GyroConfig) {
  */
 function providerApprovalDetails(providerId: ProviderId | undefined) {
   const gyroTools =
-    "Gyro runs workspace commands without prompts. HTTPS, terminals, and file edits still ask.";
+    "Gyro runs bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts. HTTPS commands, deletes, and Git commits still ask.";
   switch (providerId) {
     case "openai":
       return {
@@ -22086,7 +22167,7 @@ function providerApprovalDetails(providerId: ProviderId | undefined) {
     case "kimi":
       return {
         gated: "Ask before Kimi's commands and file edits",
-        auto: "Kimi approves ordinary tool calls itself. Anything it escalates still asks.",
+        auto: "Kimi's auto mode runs safe operations without prompts. Anything it escalates still asks.",
       };
     case "gemini":
       return {
@@ -22100,8 +22181,8 @@ function providerApprovalDetails(providerId: ProviderId | undefined) {
       };
     case "antigravity":
       return {
-        gated: "Read-only planning. Antigravity cannot ask per tool, so it does not edit.",
-        auto: "Antigravity accepts edits in Google's sandbox without prompts.",
+        gated: "Ask before Antigravity's commands and file edits",
+        auto: "Antigravity runs routine edits and safe commands in Google's sandbox without prompts. Anything it escalates still asks.",
       };
     case "opencode":
       return {
@@ -23079,7 +23160,13 @@ function Composer({
       detail: "Define the outcome",
     },
   ];
-  const reviewerOptions = supportsSecondOpinion ? connectedReviewerOptions(providerConfigs, providerStatuses) : [];
+  const reviewerOptions = supportsSecondOpinion
+    ? connectedReviewerOptions(
+        providerConfigs,
+        providerStatuses,
+        config.modelRoles?.reviewers,
+      )
+    : [];
   const reviewCommand = inlineDraft.reviewCommand;
   const reviewPickerVisible = Boolean(reviewerPickerOpen && reviewCommand);
   const closeReviewerPicker = () => setReviewerPickerOpen(false);
@@ -23211,6 +23298,13 @@ function Composer({
       description: "Choose another model to review this task’s changes",
       icon: MessageSquare,
       available: Boolean(supportsSecondOpinion && hasUserWorkspace && !reviewCommand),
+    },
+    {
+      command: "/advisor",
+      label: "Ask advisor",
+      description: "Consult your configured Advisor model without editing files",
+      icon: Sparkles,
+      available: Boolean(config.modelRoles?.advisor?.providerId),
     },
     {
       command: "/permissions",
@@ -24485,113 +24579,32 @@ function Composer({
                 </button>
               </span>
             ) : null}
-            <div
-              className="gyro-composer-context-tooltip"
+            <ComposerUsageTooltip
+              canCompactContext={canCompactContext}
+              contextSeverity={contextSeverity}
+              contextSource={contextSource}
+              contextUsage={contextUsage}
               id={`${popoverBaseId}-context-usage-tooltip`}
-              role="tooltip"
-            >
-              <section
-                className={`gyro-composer-context-section is-${contextSeverity}`}
-              >
-                <header>
-                  <div className="gyro-composer-context-heading">
-                    <strong>Context</strong>
-                    <span
-                      className="gyro-composer-context-model"
-                      title={contextUsage.modelLabel}
-                    >
-                      {contextUsage.modelLabel}
-                    </span>
-                  </div>
-                </header>
-                <div
-                  className="gyro-composer-context-value"
-                  title={
-                    contextSource === "empty"
-                      ? "Waiting for provider measurement"
-                      : contextUsage.detail
-                  }
-                >
-                  <strong>
-                    {contextSource === "empty"
-                      ? "—"
-                      : `${contextSource === "estimated" && !providerMeasured ? "~" : ""}${contextUsage.usedLabel}`}
-                  </strong>
-                  {contextUsage.contextWindowTokens > 0 ? (
-                    <span>of {contextUsage.windowLabel}</span>
-                  ) : null}
-                  {contextSource === "empty" ||
-                  contextUsage.contextWindowTokens <= 0 ? null : (
-                    <b>{contextUsage.percentLabel}</b>
-                  )}
-                </div>
-                <p className="gyro-composer-context-caption">
-                  {contextSource === "empty"
-                    ? "Waiting for provider measurement"
-                    : contextUsage.contextWindowTokens <= 0
-                      ? "Window unknown"
-                      : contextSource === "estimated" && !providerMeasured
-                        ? "Estimated from this thread"
-                        : "Reported by the provider"}
-                </p>
-                <div
-                  aria-label="Context window used"
-                  aria-valuemax={100}
-                  aria-valuemin={0}
-                  aria-valuenow={
-                    contextSource !== "empty" &&
-                    contextUsage.contextWindowTokens > 0
-                      ? contextUsage.percent
-                      : undefined
-                  }
-                  aria-valuetext={
-                    contextSource === "empty"
-                      ? "Context usage not reported"
-                      : contextUsage.contextWindowTokens > 0
-                        ? undefined
-                        : "Context window unknown"
-                  }
-                  className="gyro-composer-context-bar"
-                  role="progressbar"
-                >
-                  <span style={{ width: `${contextUsage.percent ?? 0}%` }} />
-                </div>
-              </section>
-              {usageProviderId ? (
-                <section
-                  aria-label="Plan usage limits"
-                  className="gyro-composer-limit-summary"
-                >
-                  <header className="gyro-composer-limit-title">
-                    <span>Plan usage</span>
-                  </header>
-                  {quotaNotice ? (
-                    <small role="status">{quotaNotice}</small>
-                  ) : null}
-                  {usageAlert?.tone === "pace" ? (
-                    <small className="gyro-composer-usage-pace">
-                      {usageAlert.detail}
-                    </small>
-                  ) : null}
-                  {providerUsage?.stale ? (
-                    <small title={providerUsage.error}>
-                      {staleUsageLabel(providerUsage.fetchedAt, Date.now())}
-                    </small>
-                  ) : null}
-                  {limitWindows.length > 0 ? (
-                    limitWindows.map((window) => (
-                      <ComposerLimitRow key={window.id} window={window} />
-                    ))
-                  ) : (
-                    <small>
-                      {providerUsage?.status === "loading"
-                        ? "Reading your plan…"
-                        : "Your provider has not reported plan limits."}
-                    </small>
-                  )}
-                </section>
-              ) : null}
-            </div>
+              limitWindows={limitWindows}
+              onCompactContext={
+                onComposerAction
+                  ? () => onComposerAction("compact-context")
+                  : undefined
+              }
+              paceDetail={
+                usageAlert?.tone === "pace" ? usageAlert.detail : undefined
+              }
+              providerMeasured={providerMeasured}
+              quotaNotice={quotaNotice}
+              staleLabel={
+                providerUsage?.stale
+                  ? staleUsageLabel(providerUsage.fetchedAt, Date.now())
+                  : undefined
+              }
+              staleTitle={providerUsage?.error}
+              usageLoading={providerUsage?.status === "loading"}
+              usageProviderId={usageProviderId}
+            />
           </div>
         ) : null}
         <div
@@ -24906,6 +24919,14 @@ export function ModelSwitchMarker({ event }: { event: SessionEvent }) {
     </div>
   );
 }
+
+// Proxy the pane handlers once for the entire list. Streaming one reply should
+// not re-render earlier loose messages just because the pane recreated a handler.
+const StandaloneChatEvents = memoWithStableCallbacks(function StandaloneChatEvents({
+  events, ...actions
+}: { events: SessionEvent[] } & Omit<React.ComponentProps<typeof ChatEvent>, "event">) {
+  return <>{events.map(event => <ChatEvent key={event.id} event={event} {...actions} />)}</>;
+});
 
 const ChatEvent = memo(function ChatEvent({
   event,
@@ -25223,6 +25244,7 @@ function MutationApprovalCard({
                 ? "Create this file?"
                 : "Update this file?"
       }
+      resolvedLabel={approval.operation === "create" ? "File created" : "File updated"}
       icon={<FileCode2 size={18} />}
       description={approval.status === "pending"
         ? [approval.effect, approval.risk]
@@ -25287,6 +25309,15 @@ function ProviderToolApprovalCard({
           : approval.approvalType === "capability"
             ? `Allow ${approval.capabilityId?.replaceAll("-", " ") ?? "this capability"}?`
             : "Allow expanded permissions?";
+  const decision = approval.status === "applied" ? "applied" : "approved";
+  const resolvedLabel = {
+    command: `Command ${decision}`,
+    "file-change": `File changes ${decision}`,
+    permissions: `Expanded permissions ${decision}`,
+    capability: approval.capabilityId === "terminal-open"
+      ? `Terminal access ${decision}`
+      : `${approval.status === "applied" ? "Applied" : "Approved"} · ${approval.capabilityId ? capabilityLabel(approval.capabilityId) : "Capability request"}`,
+  }[approval.approvalType];
   const icon =
     approval.approvalType === "command" ? (
       <Terminal size={18} />
@@ -25298,6 +25329,7 @@ function ProviderToolApprovalCard({
   return (
     <InlineApprovalCard
       title={title}
+      resolvedLabel={resolvedLabel}
       icon={icon}
       description={approval.reason ?? approval.risk}
       command={approval.editorPreview ?? approval.command}
@@ -25752,7 +25784,7 @@ const NO_KEEP_ALIVES: KeepAliveWatch[] = [];
 // skipped, instead of re-rendering the whole transcript per token.
 const ChatTurn = memoWithStableCallbacks(ChatTurnView);
 function ChatTurnView({
-  config,
+  providers,
   onReviewWithAgent,
   opinion,
   onOpenOpinion,
@@ -25786,7 +25818,7 @@ function ChatTurnView({
   turn,
 }: {
   artifactActions?: ChatArtifactActions;
-  config: GyroConfig;
+  providers: ModelProviderConfig[];
   onReviewWithAgent?:()=>void;
   opinion?: TurnReview;
   onOpenOpinion?: () => void;
@@ -25964,7 +25996,6 @@ function ChatTurnView({
   const responsePayload = responseEvent
     ? eventPayloadRecord(responseEvent)
     : undefined;
-  const providers = providersForConfig(config);
   const reviewer = opinion ? providers.find(provider => provider.id === opinion.providerId) : undefined;
   const reviewerName = (reviewer && getProviderModel(reviewer, opinion?.modelId)?.displayName) ?? humanModelName(opinion?.modelId) ?? "the reviewer";
   const waitingForOpinion = Boolean(opinion?.reviewId && !opinion.notice && (!opinion.status || reviewIsActive(opinion.status)));
@@ -26026,6 +26057,7 @@ function ChatTurnView({
     Boolean(onContinueChat) &&
     (hasResponse || runModel.steps.length > 0 || missingFinalResponse) &&
     runModel.phase.name === "done";
+  const showFollowUp = canContinue && !waitingForOpinion && !missingFinalResponse;
   const recovery = recordFromUnknown(turn.statusEvent && eventPayloadRecord(turn.statusEvent)?.recovery);
   const canResume = recovery?.continuationAvailable === true &&
     providerStatus?.recoveryKind !== "continuation-unavailable";
@@ -26255,6 +26287,7 @@ function ChatTurnView({
         ))}
         {!isRunning ? (
           <ChatRunChangeSummary
+            onContinue={showFollowUp && hasResponse ? onContinueChat : undefined}
             decisions={fileReviewRecords}
             files={changedFiles}
             isReviewable={Boolean(fileReview)}
@@ -26271,7 +26304,7 @@ function ChatTurnView({
             })) : []}
           />
         ) : null}
-        {canContinue && !waitingForOpinion && !missingFinalResponse ? (
+        {showFollowUp && !(hasResponse && changedFiles.length) ? (
           <footer
             aria-label="Follow-up actions"
             className="gyro-chat-turn-actions"
@@ -26294,19 +26327,19 @@ function ChatTurnView({
   );
 }
 
-/** The active turn reports its changing file totals beside its composer. */
+/** Show the active turn's aggregate edit counts above the composer. */
 function LiveFileChanges({
   files,
   onReview,
 }: {
   files: Array<{ path: string; additions?: number; deletions?: number }>;
-  onReview?: (path?: string) => void;
+  onReview: () => void;
 }) {
   const totals = totalFileChangeCounts(files);
   return (
     <button
       className="gyro-chat-run-change-summary-trigger"
-      onClick={() => onReview?.()}
+      onClick={onReview}
       title="Review changes in progress"
       type="button"
     >
@@ -26329,6 +26362,7 @@ function LiveFileChanges({
  * would imply it is waiting on something.
  */
 function ChatRunChangeSummary({
+  onContinue,
   onReviewWithAgent,
   decisions,
   files,
@@ -26340,6 +26374,7 @@ function ChatRunChangeSummary({
   summaries,
   recordedEdits,
 }: {
+  onContinue?: () => void;
   onReviewWithAgent?: () => void;
   decisions?: Map<string, FileReviewRecord>;
   files: Array<{
@@ -26357,7 +26392,9 @@ function ChatRunChangeSummary({
   recordedEdits: Array<{ id: string; label: string; undo: () => Promise<void> }>;
 
 }) {
+  const [filesExpanded, setFilesExpanded] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
+  const filesId = useId();
   const [undoing, setUndoing] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const menuId = useId();
@@ -26373,6 +26410,7 @@ function ChatRunChangeSummary({
   const totals = totalFileChangeCounts(files);
   const fileLabel = files.length === 1 ? "file" : "files";
   const menuItems: ComposerPopoverItem[] = [
+    ...(onContinue ? [{ action: "continue-chat", icon: ArrowRight, label: "Continue this chat" }] : []),
     ...recordedEdits.map((edit) => ({
       action: edit.id,
       icon: RotateCcw,
@@ -26403,19 +26441,20 @@ function ChatRunChangeSummary({
       className="gyro-chat-run-change-summary is-complete"
     >
       <header>
-        <span className="gyro-chat-run-change-icon" aria-hidden="true">
-          <FileDiff size={18} />
-        </span>
-        <div>
+        <button
+          aria-controls={filesId}
+          aria-expanded={filesExpanded}
+          className="gyro-change-summary-toggle"
+          onClick={() => setFilesExpanded((expanded) => !expanded)}
+          type="button"
+        >
+          <ChevronRight aria-hidden="true" size={14} />
           <strong>
             Edited {files.length} {fileLabel}
           </strong>
-          {/* One file already shows its counts on its row. */}
-          {(files.length > 1 && totals) || keptCount > 0 ? (
+          {totals || keptCount > 0 ? (
             <small>
-              {files.length > 1 ? (
-                <FileChangeCountBadges counts={totals} showUnknown={false} />
-              ) : null}
+              <FileChangeCountBadges counts={totals} showUnknown={false} />
               {keptCount > 0 ? (
                 <em className="is-kept">
                   {keptCount} of {files.length} kept
@@ -26423,7 +26462,7 @@ function ChatRunChangeSummary({
               ) : null}
             </small>
           ) : null}
-        </div>
+        </button>
         <span className="gyro-change-summary-actions">
           {onReview ? (
             <button onClick={() => onReview()} type="button">
@@ -26455,6 +26494,7 @@ function ChatRunChangeSummary({
                   onAction={(action) => {
                     setIsMenuOpen(false);
                     triggerRef.current?.focus();
+                    if (action === "continue-chat") onContinue?.();
                     if (action === "second-opinion") onReviewWithAgent?.();
                     const edit = recordedEdits.find((item) => item.id === action);
                     if (edit && !undoing) {
@@ -26468,7 +26508,7 @@ function ChatRunChangeSummary({
           ) : null}
         </span>
       </header>
-      <div className="gyro-change-summary-details">
+      <div className="gyro-change-summary-details" hidden={!filesExpanded} id={filesId}>
         <div className="gyro-change-summary-files">
           {visibleFiles.map((file) => {
             const summary = summaries?.get(file.path);

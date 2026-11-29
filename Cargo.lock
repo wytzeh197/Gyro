@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-cli"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2288,10 +2288,11 @@ dependencies = [
 
 [[package]]
 name = "gyro-core"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "chrono-tz",
  "diffy",
@@ -2320,11 +2321,12 @@ dependencies = [
 
 [[package]]
 name = "gyro-desktop"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "block2",
+ "cc",
  "chacha20poly1305",
  "chrono",
  "gyro-core",
@@ -2339,6 +2341,8 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "portable-pty",
+ "regex",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2359,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-remote"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

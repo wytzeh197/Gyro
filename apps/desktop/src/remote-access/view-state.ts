@@ -39,7 +39,7 @@ export function pendingSubmitOutcome(
 export type RemoteView = {
   projectId?: string;
   sessionId?: string;
-  panel: "chat" | "files" | "git" | "terminal";
+  panel: "chat" | "files" | "git" | "terminal" | "canvas" | "memory" | "review" | "artifacts" | "browser" | "appPreview" | "tasks" | "output" | "problems" | "test-results" | "plan" | "trace" | "automations" | "agents";
   drafts: Record<string, string>;
   buffers: Record<string, FileBuffer>;
   selectedFile?: string;
@@ -85,7 +85,7 @@ export function readView(
       result.selectedFile = value.selectedFile;
     if (
       typeof value.panel === "string" &&
-      ["chat", "files", "git", "terminal"].includes(value.panel)
+      ["chat", "files", "git", "terminal", "canvas", "memory", "review", "artifacts", "browser", "appPreview", "tasks", "output", "problems", "test-results", "plan", "trace", "automations", "agents"].includes(value.panel)
     )
       result.panel = value.panel as RemoteView["panel"];
     if (record(value.drafts))

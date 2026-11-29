@@ -14,8 +14,30 @@ export function projectMemoryClient(sessionId: string): ProjectMemoryRuntime {
   if (cached) return cached;
   const request = <T>(action: string, rootId?: string, payload?: unknown) =>
     invoke<T>("project_memory_request", { sessionId, rootId, action, payload });
-  const client: ProjectMemoryRuntime = {
-    key: sessionId,
+  const client = createProjectMemoryClient(sessionId, request, (callback) => {
+      let disposed = false;
+      const subscription = listen("gyro://project-memory-changed", () => {
+        if (!disposed) callback();
+      });
+      window.addEventListener("focus", callback);
+      return () => {
+        disposed = true;
+        window.removeEventListener("focus", callback);
+        void subscription.then((stop) => stop());
+      };
+  });
+  clients.set(sessionId, client);
+  if (clients.size > 32) clients.delete(clients.keys().next().value!);
+  return client;
+}
+
+export function createProjectMemoryClient(
+  key: string,
+  request: <T>(action: string, rootId?: string, payload?: unknown) => Promise<T>,
+  subscribe: ProjectMemoryRuntime["subscribe"],
+): ProjectMemoryRuntime {
+  return {
+    key,
     list: (rootId, query, offset) =>
       request<MemorySnapshot>("list", rootId, { query, offset }),
     save: (rootId, expectedHash, draft, id) =>
@@ -38,20 +60,6 @@ export function projectMemoryClient(sessionId: string): ProjectMemoryRuntime {
         candidateId: candidate.id,
         revision: candidate.revision,
       }),
-    subscribe: (callback) => {
-      let disposed = false;
-      const subscription = listen("gyro://project-memory-changed", () => {
-        if (!disposed) callback();
-      });
-      window.addEventListener("focus", callback);
-      return () => {
-        disposed = true;
-        window.removeEventListener("focus", callback);
-        void subscription.then((stop) => stop());
-      };
-    },
+    subscribe,
   };
-  clients.set(sessionId, client);
-  if (clients.size > 32) clients.delete(clients.keys().next().value!);
-  return client;
 }

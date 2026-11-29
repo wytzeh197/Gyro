@@ -28,7 +28,15 @@ pub(super) struct ProviderRunReservation {
 
 impl ProviderRunReservation {
     pub(super) fn reserve(app: &tauri::AppHandle, session_id: &str) -> Result<Self, String> {
-        let control = Arc::new(ProviderRunControl::default());
+        let mut control = ProviderRunControl::default();
+        // A parked CLI's capability helper still speaks the nonce it was
+        // started with. Reuse it so follow-up tool calls belong to this run.
+        if let Some(nonce) = gyro_core::warm_acp_capability_nonce(session_id)
+            .or_else(|| gyro_core::warm_codex_capability_nonce(session_id))
+        {
+            control.approval_nonce = nonce;
+        }
+        let control = Arc::new(control);
         let manager = app.state::<ProviderCancellationManager>();
         let mut flags = manager
             .flags
@@ -48,6 +56,18 @@ impl ProviderRunReservation {
             session_id: session_id.into(),
             control,
         })
+    }
+
+    pub(super) fn from_inserted(
+        app: tauri::AppHandle,
+        session_id: String,
+        control: Arc<ProviderRunControl>,
+    ) -> Self {
+        Self {
+            app,
+            session_id,
+            control,
+        }
     }
 }
 

@@ -5,10 +5,11 @@ use crate::provider_runtime::{
     prompts::claude_chat_prompt,
     support::{
         audit_provider_chat_args, claude_multimodal_input, is_model_capacity_error,
-        provider_activities_for_response, provider_chat_cwd, provider_output_summary,
-        provider_run_failure, provider_stream_failure_detail, recover_streamed_provider_answer,
+        local_history_unless_vendor_resumed, provider_activities_for_response, provider_chat_cwd,
+        provider_output_summary, provider_run_failure, provider_stream_failure_detail,
+        recover_streamed_provider_answer,
     },
-    text::sanitize_provider_chat_response,
+    text::{sanitize_provider_chat_response, truncate_error_detail},
     types::{
         ChatMode, PromptTurn, ProviderChatRequest, ProviderResumeCursor, ProviderRunAttempt,
         ProviderRunnerOutput, StreamedText, StreamingCommandOutput,
@@ -31,12 +32,10 @@ pub fn run_anthropic_claude_chat(
         return run_claude_review(host, request);
     }
     let cwd = provider_chat_cwd(request.workspace_path.as_deref())?;
-    let can_resume = resume_cursor.is_some_and(|cursor| cursor.kind == "claude-session");
-    let history = if can_resume {
-        None
-    } else {
-        host.conversation_history(request)
-    };
+    let resume_cursor = resume_cursor.filter(|cursor| cursor.kind == "claude-session");
+    let can_resume = resume_cursor.is_some();
+    let history =
+        local_history_unless_vendor_resumed(can_resume, || host.conversation_history(request));
     let contextual_message = host.context_message(
         request,
         history.as_deref(),
@@ -55,7 +54,7 @@ pub fn run_anthropic_claude_chat(
     crate::provider_observation::native_text_prompt(&prompt);
     let permission_mcp_config = Some(host.claude_mcp_config(request)?);
     let session_id = resume_cursor
-        .and_then(|cursor| (cursor.kind == "claude-session").then_some(cursor.session_id.clone()))
+        .map(|cursor| cursor.session_id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let mut process = host.prepare_command("claude", "anthropic", request)?;
     process.current_dir(cwd);
@@ -76,15 +75,14 @@ pub fn run_anthropic_claude_chat(
         // Under 1% of request gaps outlast five minutes, and a read renews it.
         .env("FORCE_PROMPT_CACHING_5M", "1");
     let speed_config = host.config()?;
-    process.args(crate::fast_mode::cli_args(
+    process.args(crate::fast_mode::cli_args_with_override(
         &speed_config,
         "anthropic",
         request.model_id.as_deref(),
+        request.fast_mode,
     ));
     let mut args = claude_chat_args(
-        resume_cursor
-            .filter(|cursor| cursor.kind == "claude-session")
-            .map(|_| session_id.as_str()),
+        resume_cursor.map(|_| session_id.as_str()),
         &session_id,
         request.model_id.as_deref(),
         request.reasoning_effort.as_deref(),
@@ -164,6 +162,15 @@ pub fn run_anthropic_claude_chat(
     {
         anyhow::bail!("{detail}");
     }
+    let confirmed_session = attempt
+        .resume_cursor
+        .as_ref()
+        .or(resume_cursor)
+        .map(|cursor| cursor.session_id.clone());
+    if let Some(detail) = claude_result_failure(&output.stdout) {
+        attempt.activities = output.activities.clone();
+        anyhow::bail!("{}", claude_login_failure(&detail).unwrap_or(&detail));
+    }
     if output.status_success {
         // Falling back to raw stdout is only sane when the CLI printed prose.
         // Claude Code prints a JSON stream, so the same fallback answered a
@@ -185,8 +192,8 @@ pub fn run_anthropic_claude_chat(
         return Ok(claude_runner_output(
             output,
             response,
-            session_id,
-            resume_cursor.is_some(),
+            confirmed_session,
+            can_resume,
             false,
         ));
     }
@@ -209,8 +216,8 @@ pub fn run_anthropic_claude_chat(
         return Ok(claude_runner_output(
             output,
             response,
-            session_id,
-            resume_cursor.is_some(),
+            confirmed_session,
+            can_resume,
             true,
         ));
     }
@@ -274,12 +281,46 @@ fn run_claude_review(
     anyhow::ensure!(
         output.status_success,
         "Claude review failed: {}",
-        provider_stream_failure_detail(&output.stdout, &output.stderr)
+        crate::security::redact_secrets(&provider_stream_failure_detail(
+            &output.stdout,
+            &output.stderr
+        ))
     );
     let response = claude_review_result(&output.stdout)?;
-    let mut result = claude_runner_output(output, response, String::new(), false, false);
-    result.resume_cursor = None;
-    Ok(result)
+    Ok(claude_runner_output(output, response, None, false, false))
+}
+
+fn claude_result_failure(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|event| {
+            let subtype = event["subtype"].as_str().unwrap_or_default();
+            if event["type"] != "result"
+                || (event["is_error"].as_bool() != Some(true) && !subtype.starts_with("error_"))
+            {
+                return None;
+            }
+            let mut details = event["errors"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .chain(event["result"].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>();
+            if details.is_empty() {
+                details.push(if subtype.is_empty() {
+                    "Claude Code reported an error"
+                } else {
+                    subtype
+                });
+            }
+            Some(truncate_error_detail(&crate::security::redact_secrets(
+                &details.join("\n"),
+            )))
+        })
 }
 
 fn claude_review_result(stream: &str) -> anyhow::Result<String> {
@@ -347,7 +388,7 @@ mod review_tests {
 pub fn claude_runner_output(
     output: StreamingCommandOutput,
     response: String,
-    session_id: String,
+    session_id: Option<String>,
     resumed: bool,
     answer_cut_off: bool,
 ) -> ProviderRunnerOutput {
@@ -359,7 +400,7 @@ pub fn claude_runner_output(
     let output_summary = provider_output_summary(
         "claude-code",
         &status,
-        Some(session_id.as_str()),
+        session_id.as_deref(),
         response.chars().count(),
     );
     ProviderRunnerOutput {
@@ -371,7 +412,7 @@ pub fn claude_runner_output(
         paused_at_tool_budget: false,
         answer_cut_off,
         response,
-        resume_cursor: Some(ProviderResumeCursor {
+        resume_cursor: session_id.map(|session_id| ProviderResumeCursor {
             kind: "claude-session".into(),
             session_id,
         }),

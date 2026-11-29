@@ -199,7 +199,9 @@ fn read_memory(root: &Path, candidate: &Path) -> anyhow::Result<Option<String>> 
             Err(error) => return Err(error),
         };
     if bytes.len() > MAX_MEMORY_FILE_BYTES {
-        anyhow::bail!("project memory is too large to read in Gyro");
+        anyhow::bail!(
+            "project memory is too large to read in one call. Nothing was returned. Shorten .gyro/memory.md or pass offset from the previous page."
+        );
     }
     if bytes.contains(&0) {
         anyhow::bail!("project memory is not a text file");
@@ -245,7 +247,7 @@ pub(super) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                 "raw": { "type": "boolean", "description": "Return raw file text instead of parsed entries." },
                 "query": {"type":"string","maxLength":512,"description":"Return only entries containing this text; prefer a focused query over reading the whole memory file."},
                 "offset": capability_output_budget::offset_schema(),
-                "limit": { "type":"integer","minimum":1,"maximum":MAX_MEMORY_ENTRIES,"default":20 },
+                "limit": { "type":"integer","minimum":1,"maximum":MAX_MEMORY_ENTRIES,"default":20, "description":"Entries on this page, default 20." },
                 "maxBytes": workspace_result_bytes_schema()
             }),
             vec![],
@@ -280,10 +282,13 @@ mod tests {
         assert_eq!(read_memory(&root, &target).unwrap(), None);
         std::fs::write(&target, "").unwrap();
         assert_eq!(read_memory(&root, &target).unwrap(), Some(String::new()));
-        for invalid in [vec![0], vec![0xff], vec![b'x'; MAX_MEMORY_FILE_BYTES + 1]] {
+        for invalid in [vec![0], vec![0xff]] {
             std::fs::write(&target, invalid).unwrap();
             assert!(read_memory(&root, &target).is_err());
         }
+        std::fs::write(&target, vec![b'x'; MAX_MEMORY_FILE_BYTES + 1]).unwrap();
+        let too_large = read_memory(&root, &target).unwrap_err().to_string();
+        assert!(too_large.contains("Nothing was returned"), "{too_large}");
         assert!(read_memory(&root, &root).is_err());
     }
 

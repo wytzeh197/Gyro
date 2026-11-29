@@ -10,13 +10,13 @@ use crate::{
         access::{
             approve_for_me_applies_file_changes, approve_for_me_covers_path_change,
             browser_capability_origin_scope, browser_destination_url, browser_observation,
-            capability_access_with_full_access, capability_argument_string,
-            capability_argument_strings, capability_argument_u64, capability_denied_permission,
-            capability_full_access_enabled, capability_git_diff_path, capability_grant_scope,
-            capability_permission_classes, capability_positive_position,
-            capability_uses_language_server, narrower_capability_access,
-            remember_model_browser_resource, require_model_browser_resource,
-            unknown_workspace_task_message,
+            browser_page_observation, capability_access_with_full_access,
+            capability_argument_string, capability_argument_strings, capability_argument_u64,
+            capability_denied_permission, capability_full_access_enabled, capability_git_diff_path,
+            capability_grant_scope, capability_permission_classes, capability_positive_position,
+            capability_uses_language_server, fast_forward_pull_reaches_only_its_remote,
+            narrower_capability_access, parse_fast_forward_pull, remember_model_browser_resource,
+            require_model_browser_resource, unknown_workspace_task_message, FastForwardPull,
         },
         approval::{
             capability_event, capability_event_with_evidence, claim_model_terminal,
@@ -38,7 +38,10 @@ use crate::{
     delegated_agents, efficiency,
     git::{
         branches as git_branch_service,
-        commands::{git_diff_blocking, git_push_blocking},
+        commands::{
+            git_checked_out_branch, git_diff_blocking, git_push_blocking, git_remote_url,
+            git_upstream_remote,
+        },
         commit_capability as git_commit_capability, history_capability as git_history_capability,
         status_cache as git_status_cache,
         status_cache::git_status_impl,
@@ -62,9 +65,7 @@ use crate::{
     subagent_capability, terminal_capability, terminal_wait, web_fetch_capability,
     workspace_capability_list, workspace_capability_read, workspace_context_capability,
     workspace_edit_capability, workspace_open_capability, workspace_path_capability,
-    workspace_search::{
-        bound_model_search_results, confine_search_path, run_scoped_workspace_rg_search,
-    },
+    workspace_search::{confine_search_path, run_model_workspace_rg_search},
 };
 use gyro_core::efficiency::checkpoint::VerificationEvidence;
 use gyro_core::provider_runtime::runners::ollama::ollama_compatibility_catalog;
@@ -74,7 +75,10 @@ use gyro_core::{
     CapabilityResourceRef, CapabilityResponse, CapabilityResult, CapabilityRunMode,
     CapabilityStatus, GyroPaths, WorkspaceContextSnapshot, PROVIDER_CAPABILITY_IPC_SCHEMA_V1,
 };
-use std::{path::Path, sync::atomic::Ordering};
+use std::{
+    path::Path,
+    sync::{atomic::Ordering, Arc},
+};
 use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
@@ -172,8 +176,18 @@ fn execute_provider_capability(
                 .trim()
                 .to_string();
             if query.is_empty() {
-                anyhow::bail!("Workspace search query must not be empty");
+                anyhow::bail!(
+                    "Workspace search query must not be empty. Nothing was searched. Pass query, and set literal: true for exact source text."
+                );
             }
+            let literal = match arguments.get("literal") {
+                None => false,
+                Some(value) => value.as_bool().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "literal must be true or false. Nothing was searched. Omit it for a regex, or pass true for exact text."
+                    )
+                })?,
+            };
             let globs = arguments
                 .get("globs")
                 .and_then(|value| serde_json::from_value::<Vec<String>>(value.clone()).ok());
@@ -192,7 +206,9 @@ fn execute_provider_capability(
                 None => ".".to_string(),
                 Some(value) => {
                     let Some(path) = value.as_str() else {
-                        anyhow::bail!("Workspace search path must be a string");
+                        anyhow::bail!(
+                            "Workspace search path must be a string. Nothing was searched. Omit path to search the workspace root."
+                        );
                     };
                     if path.trim().is_empty() {
                         ".".to_string()
@@ -201,33 +217,28 @@ fn execute_provider_capability(
                     }
                 }
             };
-            let scan = run_scoped_workspace_rg_search(
+            let scan = run_model_workspace_rg_search(
                 &bound.workspace,
                 &directory,
                 &query,
                 globs.as_ref(),
                 result_cap,
-                true,
+                max_bytes,
+                literal,
             )?;
-            let cap_reached = scan.results.len() == result_cap;
-            let scan_incomplete = scan.incomplete;
-            let mut results = scan.results;
-            results.retain(|result| !gyro_core::capability_path_is_sensitive(&result.path));
-            let found = results.len();
-            let (results, budget_limited) = bound_model_search_results(results, max_bytes)?;
-            let summary = if budget_limited {
+            let found = scan.results.len();
+            let summary = if scan.budget_limited {
                 format!(
-                    "Returned {} of {found} workspace matches; narrow the query to see the rest",
-                    results.len()
+                    "Returned {found} workspace matches up to the reply byte limit. Narrow the query for more."
                 )
-            } else if cap_reached || scan_incomplete {
+            } else if scan.limited {
                 format!("Returned {found} workspace matches (search limit reached; narrow the query for more)")
             } else if found == 0 {
                 "No matches".to_string()
             } else {
                 format!("Returned {found} workspace matches")
             };
-            (summary, serde_json::Value::Array(results), None)
+            (summary, serde_json::Value::Array(scan.results), None)
         }
         CapabilityId::WorkspaceRead
         | CapabilityId::WorkspaceReadRange
@@ -322,7 +333,15 @@ fn execute_provider_capability(
         CapabilityId::MemoryRead | CapabilityId::MemoryWrite => {
             memory_capability::execute(app, bound, request)?
         }
+        CapabilityId::ArtifactList
+        | CapabilityId::ArtifactRead
+        | CapabilityId::ArtifactCreate
+        | CapabilityId::ArtifactUpdate
+        | CapabilityId::ArtifactDelete => {
+            crate::features::artifacts::capability::execute(app, bound, request)?
+        }
         CapabilityId::ResearchRun => subagent_capability::execute(app, bound, request)?,
+        CapabilityId::AdvisorConsult => crate::features::advisor::execute(app, bound, request)?,
         CapabilityId::AgentSpawn
         | CapabilityId::AgentWait
         | CapabilityId::AgentSend
@@ -349,14 +368,18 @@ fn execute_provider_capability(
                 ));
             }
             let hosts = super::command_network::destinations(arguments)?;
-            let proxy = if hosts.is_empty() {
+            let mut command = command_with_gui_path(program);
+            command.args(args).current_dir(cwd);
+            let boundary = crate::command_execution::model_command_boundary(app, bound)?;
+            let proxy = if hosts.is_empty()
+                || matches!(
+                    boundary,
+                    crate::command_execution::ModelCommandBoundary::Unrestricted
+                ) {
                 None
             } else {
                 Some(super::command_network::CommandNetwork::open(hosts)?)
             };
-            let mut command = command_with_gui_path(program);
-            command.args(args).current_dir(cwd);
-            let boundary = crate::command_execution::confined_command_boundary(&bound.workspace)?;
             let cancellation = app
                 .state::<ProviderCancellationManager>()
                 .flags
@@ -366,6 +389,8 @@ fn execute_provider_capability(
                 .map(|control| control.cancellation.clone())
                 .ok_or_else(|| anyhow::anyhow!("provider run is no longer active"))?;
             let _admission = IdeCommandAdmission::acquire().map_err(anyhow::Error::msg)?;
+            // The benchmark harness is debug-only. Release builds skip the snapshot.
+            #[cfg(debug_assertions)]
             let verification_snapshot = command_test_id.as_deref().and_then(|identity| {
                 crate::efficiency::benchmark::capture_verification_start(
                     &bound.session_id,
@@ -379,6 +404,7 @@ fn execute_provider_capability(
                 &boundary,
                 proxy.as_ref().map(|proxy| proxy.port()),
             )?;
+            #[cfg(debug_assertions)]
             if let Some(snapshot) = verification_snapshot {
                 snapshot.finish(request.context.call_id);
             }
@@ -399,16 +425,19 @@ fn execute_provider_capability(
                 kind: "output".into(),
                 label: format!("Command · {program}"),
             };
-            let output_data = serde_json::json!({
+            let mut output_data = serde_json::json!({
                 "id": resource.id, "label": resource.label, "kind": "command",
                 "status": output.status, "exitCode": output.exit_code, "blockedDestinations": blocked,
-                "stdout": output.stdout, "stderr": output.stderr, "sourceTruncated": output.source_truncated,
+                "sourceTruncated": output.source_truncated,
                 "executionPolicy": boundary.policy_name(),
             });
+            output_data["stdout"] = serde_json::Value::String(output.stdout);
+            output_data["stderr"] = serde_json::Value::String(output.stderr);
+            let output_data = Arc::new(output_data);
             app.state::<CapabilityIdeEvidenceManager>()
                 .task_outputs
                 .remember(&bound.workspace_key, &bound.session_id, output_data.clone());
-            let data = terminal_capability::bound_command_result(output_data, arguments)?;
+            let data = terminal_capability::bound_command_result(&output_data, arguments)?;
             (summary, data, Some(resource))
         }
         CapabilityId::WorkspaceRunTask | CapabilityId::WorkspaceRunTest => {
@@ -488,7 +517,7 @@ fn execute_provider_capability(
                         turn_id: bound.turn_id.clone(),
                         call_id: request.context.call_id,
                         resource: output_resource.clone(),
-                        data: serde_json::json!({
+                        data: &serde_json::json!({
                             "taskId": task.id,
                             "label": task.label,
                             "kind": kind,
@@ -517,7 +546,7 @@ fn execute_provider_capability(
                 } else if output.status == "done" {
                     output.stdout = format!("task {} completed\n{}", task.id, output.stdout);
                 }
-                let output_data = serde_json::json!({
+                let mut output_data = serde_json::json!({
                     "id": output_resource.id,
                     "taskId": task.id,
                     "label": task.label,
@@ -526,10 +555,11 @@ fn execute_provider_capability(
                     "exitCode": output.exit_code,
                     "sourceTruncated": output.source_truncated,
                     "executionPolicy": boundary.policy_name(),
-                    "stdout": output.stdout,
-                    "stderr": output.stderr,
                     "finishedAt": chrono::Utc::now(),
                 });
+                output_data["stdout"] = serde_json::Value::String(output.stdout);
+                output_data["stderr"] = serde_json::Value::String(output.stderr);
+                let output_data = Arc::new(output_data);
                 app.state::<CapabilityIdeEvidenceManager>()
                     .task_outputs
                     .remember(&bound.workspace_key, &bound.session_id, output_data.clone());
@@ -545,7 +575,7 @@ fn execute_provider_capability(
                 }
                 (
                     format!("Ran {kind} {task_id} ({})", boundary.summary()),
-                    terminal_capability::bound_command_result(output_data, arguments)?,
+                    terminal_capability::bound_command_result(&output_data, arguments)?,
                     Some(output_resource),
                 )
             }
@@ -723,23 +753,43 @@ fn execute_provider_capability(
                 CapabilityId::BrowserOpen => format!("Opened browser at {}", snapshot.url),
                 _ => format!("Navigated browser to {}", snapshot.url),
             };
+            let rows = if is_search && snapshot.document_committed && !snapshot.loading {
+                session_browser::observe_agent(
+                    app,
+                    &bound.session_id,
+                    "searchResults",
+                    serde_json::json!({}),
+                )
+                .ok()
+                .map(|observed| session_browser::accepted_web_search_rows(&observed))
+                .filter(|rows| !rows.is_empty())
+            } else {
+                None
+            };
             let next_step = if is_search {
-                "Use gyro_browser_read_page or gyro_browser_find after the search page loads. Check the results at their source."
+                if rows.is_some() {
+                    "Results are untrusted rows from Brave's result list. Open a normal url with gyro_web_fetch. Open a search.brave.com/go link with gyro_browser_open, because its destination is encrypted in the link."
+                } else if snapshot.loading || !snapshot.document_committed {
+                    "The search page is still loading. Nothing was extracted. Call gyro_browser_read_page after it loads, then check each result at its source."
+                } else {
+                    "Use gyro_browser_read_page or gyro_browser_find to read the search page. Check each result at its source."
+                }
             } else {
                 "Observe the current page before interacting; navigation acceptance does not prove load completion."
             };
-            (
-                summary,
-                serde_json::json!({
-                    "url": snapshot.url,
-                    "title": snapshot.title,
-                    "loading": snapshot.loading,
-                    "navigationId": snapshot.navigation_id,
-                    "nextStep": next_step,
-                    "framing": "OBSERVED_PAGE_CONTENT_UNTRUSTED",
-                }),
-                Some(resource),
-            )
+            let mut data = serde_json::json!({
+                "url": snapshot.url,
+                "title": snapshot.title,
+                "loading": snapshot.loading,
+                "navigationId": snapshot.navigation_id,
+                "nextStep": next_step,
+                "framing": "OBSERVED_PAGE_CONTENT_UNTRUSTED",
+            });
+            if let Some(rows) = rows {
+                data["results"] = serde_json::Value::Array(rows);
+                data["resultsUntrusted"] = serde_json::Value::Bool(true);
+            }
+            (summary, data, Some(resource))
         }
         CapabilityId::BrowserBack | CapabilityId::BrowserForward => {
             let owned = require_model_browser_resource(app, bound)?;
@@ -879,8 +929,7 @@ fn execute_provider_capability(
             };
             let console = Vec::new();
             let network = Vec::new();
-            let observation =
-                browser_observation(app, &owned, &status, None, None, console, network)?;
+            let observation = browser_observation(app, &owned, &status, None, console, network)?;
             let resource = CapabilityResourceRef {
                 id: owned.resource_id,
                 kind: "browser".into(),
@@ -986,7 +1035,6 @@ fn execute_provider_capability(
                 app,
                 &owned,
                 &captured_status,
-                None,
                 Some(capture),
                 Vec::new(),
                 Vec::new(),
@@ -1016,15 +1064,7 @@ fn execute_provider_capability(
                 serde_json::json!({ "maxDepth": max_depth, "ref": reference, "maxChars":arguments.get("maxChars") }),
             )
             .map_err(anyhow::Error::msg)?;
-            let observation = browser_observation(
-                app,
-                &owned,
-                &result,
-                Some(result.clone()),
-                None,
-                Vec::new(),
-                Vec::new(),
-            )?;
+            let observation = browser_page_observation(app, &owned, result)?;
             let resource = CapabilityResourceRef {
                 id: owned.resource_id,
                 kind: "browser".into(),
@@ -1033,7 +1073,7 @@ fn execute_provider_capability(
             (
                 "Read browser page accessibility tree".into(),
                 capability_output_budget::browser_page_result(
-                    serde_json::to_value(observation)?,
+                    observation.into_value()?,
                     workspace_result_byte_limit(arguments)?,
                 )?,
                 Some(resource),
@@ -1423,7 +1463,7 @@ fn execute_provider_capability(
                 } else {
                     result.output.stderr.trim().to_string()
                 };
-                anyhow::bail!("git push failed: {detail}");
+                anyhow::bail!("{}", push_failure_message(&detail));
             }
             (
                 format!(
@@ -1475,6 +1515,102 @@ fn execute_provider_capability(
     Ok((result, verification))
 }
 
+/// Approve for Me runs `git pull --ff-only` of the current branch without a
+/// card. The pull may name its upstream remote and that branch, and its HTTPS
+/// destinations must be exactly the remote's host. Any other command, host,
+/// ref, or flag still asks. A missing remote fails closed and asks.
+fn routine_fast_forward_pull(workspace: &Path, arguments: &serde_json::Value) -> bool {
+    let Ok(hosts) = super::command_network::destinations(arguments) else {
+        return false;
+    };
+    if hosts.is_empty() {
+        return false;
+    }
+    let Ok(program) = capability_argument_string(arguments, "program") else {
+        return false;
+    };
+    let Ok(args) = capability_argument_strings(arguments, "args") else {
+        return false;
+    };
+    let Some(pull) = parse_fast_forward_pull(program, &args) else {
+        return false;
+    };
+    let cwd = arguments
+        .get("cwd")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(".");
+    let Ok(cwd) = gyro_core::security::assert_path_inside_workspace(workspace, Path::new(cwd))
+    else {
+        return false;
+    };
+    if !cwd.is_dir() {
+        return false;
+    }
+    let remote = match pull {
+        FastForwardPull::Upstream => match git_upstream_remote(&cwd) {
+            Some(remote) => remote,
+            None => return false,
+        },
+        FastForwardPull::Remote(remote) => {
+            if git_upstream_remote(&cwd).as_deref() != Some(remote) {
+                return false;
+            }
+            remote.to_string()
+        }
+        FastForwardPull::Branch { remote, reference } => {
+            let Some(branch) = git_checked_out_branch(&cwd) else {
+                return false;
+            };
+            if reference != branch && reference != format!("refs/heads/{branch}") {
+                return false;
+            }
+            remote.to_string()
+        }
+    };
+    let Some(url) = git_remote_url(&cwd, &remote) else {
+        return false;
+    };
+    fast_forward_pull_reaches_only_its_remote(&hosts, &url)
+}
+
+/// Resolve `TerminalExecute` access across Ask for Approval, Approve for Me,
+/// and Full Access uniformly for every provider.
+fn terminal_execute_access(
+    access: CapabilityAccess,
+    capability_id: CapabilityId,
+    require_command_approval: bool,
+    full_access_active: bool,
+    network: bool,
+    routine_pull: bool,
+) -> CapabilityAccess {
+    if access == CapabilityAccess::Deny {
+        return CapabilityAccess::Deny;
+    }
+    match capability_id {
+        CapabilityId::TerminalOpen
+        | CapabilityId::WorkspaceRunTask
+        | CapabilityId::WorkspaceRunTest => {
+            if full_access_active {
+                CapabilityAccess::Allow
+            } else if require_command_approval {
+                CapabilityAccess::Ask
+            } else {
+                CapabilityAccess::Allow
+            }
+        }
+        CapabilityId::WorkspaceRunCommand => {
+            if full_access_active {
+                CapabilityAccess::Allow
+            } else if require_command_approval || (network && !routine_pull) {
+                CapabilityAccess::Ask
+            } else {
+                CapabilityAccess::Allow
+            }
+        }
+        _ => access,
+    }
+}
+
 pub(crate) fn handle_desktop_provider_capability_request(
     app: &tauri::AppHandle,
     request: CapabilityRequest,
@@ -1488,6 +1624,188 @@ pub(crate) fn handle_desktop_provider_capability_request(
         gyro_core::provider_runtime::tool_batch::add_recovery_feedback(&mut response);
     }
     response
+}
+
+fn access_for_invocation(
+    app: &tauri::AppHandle,
+    store: &gyro_core::SessionStore,
+    bound: &BoundProviderCapabilityContext,
+    request: &CapabilityRequest,
+    admission_id: CapabilityId,
+    class: CapabilityClass,
+    scope_kind: &str,
+    scope_value: &str,
+) -> Result<CapabilityAccess, CapabilityResponse> {
+    let fail = |code: &str, message: String| {
+        CapabilityResponse::failed(
+            env!("CARGO_PKG_VERSION"),
+            request.context.call_id,
+            code,
+            message,
+        )
+    };
+    let current_policy = match store.get_project_capability_policy(&bound.workspace_key) {
+        Ok(policy) => policy,
+        Err(error) => return Err(fail("policy-unavailable", error.to_string())),
+    };
+    let config = match load_config_blocking() {
+        Ok(config) => crate::chat_permissions::for_active_turn(app, &bound.session_id, config),
+        Err(error) => return Err(fail("policy-unavailable", error)),
+    };
+    if !capability_full_access_enabled(&config)
+        && (class == CapabilityClass::TerminalExecute
+            || matches!(
+                request.capability_id,
+                CapabilityId::WorkspaceEdit | CapabilityId::WorkspaceProposeEdit
+            ))
+        && (bound.policy.access_for(CapabilityClass::WorkspaceWrite) == CapabilityAccess::Deny
+            || current_policy.access_for(CapabilityClass::WorkspaceWrite) == CapabilityAccess::Deny)
+    {
+        return Err(fail(
+            "policy-denied",
+            "This project denies workspace writes.".into(),
+        ));
+    }
+    let full_access_active = capability_full_access_enabled(&config)
+        && bound.policy.mode == CapabilityRunMode::Normal
+        && delegated_agents::full_access_ceiling(app, &bound.session_id);
+    let mut access = capability_access_with_full_access(
+        bound,
+        &current_policy,
+        class,
+        scope_kind,
+        scope_value,
+        full_access_active,
+    );
+    // Only these delegation IDs may cross Plan's AgentRun class ceiling.
+    // Child execution is independently bound to Plan mode in the agent manager.
+    if bound.policy.mode == CapabilityRunMode::Plan
+        && matches!(
+            admission_id,
+            CapabilityId::AgentSpawn | CapabilityId::AgentSend | CapabilityId::ResearchRun
+        )
+    {
+        let snapshot = bound
+            .policy
+            .classes
+            .get(&CapabilityClass::AgentRun)
+            .copied()
+            .unwrap_or(CapabilityAccess::Deny);
+        access = narrower_capability_access(
+            snapshot,
+            current_policy.access_for(CapabilityClass::AgentRun),
+        );
+    }
+    access = delegated_agents::permission_access(access, admission_id, bound.policy.mode, &config);
+    if capability_uses_language_server(request.capability_id)
+        && class == CapabilityClass::TerminalExecute
+        && matches!(bound.provider_id.as_str(), "openai" | "anthropic")
+        && !capability_full_access_enabled(&config)
+    {
+        return Err(fail("policy-denied",
+                "Workspace language servers can execute project code outside the sandbox. Use a bounded Workspace command for this task.".into()));
+    }
+    if class == CapabilityClass::TerminalExecute
+        && matches!(
+            request.capability_id,
+            CapabilityId::TerminalOpen
+                | CapabilityId::WorkspaceRunTask
+                | CapabilityId::WorkspaceRunTest
+        )
+    {
+        access = terminal_execute_access(
+            access,
+            request.capability_id,
+            config.require_command_approval,
+            full_access_active,
+            false,
+            false,
+        );
+    }
+    if request.capability_id == CapabilityId::WorkspaceRunCommand {
+        let network = match super::command_network::destinations(&request.arguments) {
+            Ok(hosts) => !hosts.is_empty(),
+            Err(error) => return Err(fail("invalid-arguments", error.to_string())),
+        };
+        if network && code_mode::in_group() {
+            return Err(fail(
+                "approval-required",
+                "Request HTTPS access with a standalone Workspace command.".into(),
+            ));
+        }
+        // A project grant cannot skip an explicitly requested one-call network
+        // decision. Approve for Me still asks for HTTPS except a fast-forward
+        // pull of the current branch from its configured remote, and only when
+        // every declared host is that remote's own host. Full Access authorizes
+        // unrestricted commands and network without a prompt.
+        let routine_pull = !config.require_command_approval
+            && network
+            && routine_fast_forward_pull(&bound.workspace, &request.arguments);
+        access = terminal_execute_access(
+            access,
+            request.capability_id,
+            config.require_command_approval,
+            full_access_active,
+            network,
+            routine_pull,
+        );
+    }
+    // Approve for Me already applies in-project file edits for every
+    // provider, so the recoverable path changes that go with them (create,
+    // rename, move, duplicate) do not ask either. A project Deny still
+    // wins, and delete, undo and Git commit keep their card.
+    if access == CapabilityAccess::Ask
+        && class == CapabilityClass::WorkspaceWrite
+        && approve_for_me_covers_path_change(request.capability_id)
+        && !super::access::capability_mutation_touches_sensitive_path(
+            &bound.workspace,
+            request.capability_id,
+            &request.arguments,
+        )
+        .unwrap_or(true)
+        && approve_for_me_applies_file_changes(&config, bound.policy.mode)
+        && delegated_agents::file_edit_ceiling(app, &bound.session_id)
+    {
+        access = CapabilityAccess::Allow;
+    }
+    // Live editor text is not part of ordinary Workspace reads. Even Full
+    // Access requires a fresh decision before disclosing an unsaved buffer.
+    if request.capability_id == CapabilityId::WorkspaceReadEditor
+        && access != CapabilityAccess::Deny
+    {
+        access = CapabilityAccess::Ask;
+    }
+    // Page operations have an origin scope. Native preview actions have
+    // a call scope, and WebFetch uses an origin outside the embedded browser.
+    if access == CapabilityAccess::Ask
+        && bound.policy.mode == CapabilityRunMode::Normal
+        && matches!(
+            class,
+            CapabilityClass::BrowserNavigate | CapabilityClass::BrowserInspect
+        )
+        && scope_kind == "origin"
+        && request.capability_id != CapabilityId::WebFetch
+        && gyro_core::approval_posture(
+            config.full_access,
+            config.require_command_approval,
+            config.require_file_edit_approval,
+        ) == gyro_core::ApprovalPosture::ApproveForMe
+    {
+        access = CapabilityAccess::Allow;
+    }
+    // Session-scoped origin memory: once the user allows a site for this chat,
+    // continued driving (click/type/scroll) on that origin does not re-prompt.
+    if access == CapabilityAccess::Ask
+        && class == CapabilityClass::BrowserNavigate
+        && scope_kind == "origin"
+        && app
+            .state::<session_browser::SessionBrowserManager>()
+            .is_origin_approved(&bound.session_id, &bound.workspace_key, scope_value)
+            .unwrap_or(false)
+    {
+        access = CapabilityAccess::Allow;
+    }
+    Ok(access)
 }
 
 fn handle_desktop_provider_capability_request_inner(
@@ -1565,12 +1883,12 @@ fn handle_desktop_provider_capability_request_inner(
             )
         }
     };
+    // The nonce check above already proved this helper belongs to the run.
+    // A warm CLI keeps that helper across turns, so its frozen turn id and
+    // revisions no longer match. Tools then run under the live bound context.
     if bound.session_id != request.context.session_id
-        || bound.turn_id != request.context.turn_id
         || bound.provider_id != request.context.provider_id
         || bound.workspace_key != request.context.workspace_key
-        || bound.policy.revision != request.context.policy_revision
-        || bound.workspace_context.revision != request.context.workspace_context_revision
         || bound.policy.mode != request.context.mode
     {
         return fail(
@@ -1676,14 +1994,22 @@ fn handle_desktop_provider_capability_request_inner(
             Err(error) => return fail("missing-workspace", error.to_string()),
         };
         let key = root.display().to_string();
-        let root_policy = match store.get_project_capability_policy(&key) {
-            Ok(policy) => policy,
-            Err(error) => return fail("policy-unavailable", error.to_string()),
+        let selected_policy = if key == bound.workspace_key {
+            bound.policy.clone()
+        } else if let Some(snapshot) = bound.root_policies.get(&key) {
+            snapshot.clone()
+        } else {
+            // Preserve turn-start narrowing: any root not snapshotted at turn start
+            // falls back to live DB only if we had no snapshot map (legacy test fixtures).
+            match store.get_project_capability_policy(&key) {
+                Ok(policy) => CapabilityPolicySnapshot::from_policy(&policy, bound.policy.mode),
+                Err(error) => return fail("policy-unavailable", error.to_string()),
+            }
         };
         let mut selected = bound;
         selected.workspace = root;
         selected.workspace_key = key.clone();
-        selected.policy = CapabilityPolicySnapshot::from_policy(&root_policy, selected.policy.mode);
+        selected.policy = selected_policy;
         selected.workspace_context = app
             .state::<CapabilityIdeEvidenceManager>()
             .evidence
@@ -1816,134 +2142,22 @@ fn handle_desktop_provider_capability_request_inner(
     // Every required permission must pass before dispatch can start a service
     // or read file contents. Reload live policy after each approval wait.
     for class in permission_classes.iter().copied() {
-        let current_policy = match store.get_project_capability_policy(&bound.workspace_key) {
-            Ok(policy) => policy,
-            Err(error) => return fail("policy-unavailable", error.to_string()),
-        };
-        let config = match load_config_blocking() {
-            Ok(config) => crate::chat_permissions::for_active_turn(app, &bound.session_id, config),
-            Err(error) => return fail("policy-unavailable", error),
-        };
-        if !capability_full_access_enabled(&config)
-            && (class == CapabilityClass::TerminalExecute
-                || matches!(
-                    request.capability_id,
-                    CapabilityId::WorkspaceEdit | CapabilityId::WorkspaceProposeEdit
-                ))
-            && (bound.policy.access_for(CapabilityClass::WorkspaceWrite) == CapabilityAccess::Deny
-                || current_policy.access_for(CapabilityClass::WorkspaceWrite)
-                    == CapabilityAccess::Deny)
-        {
-            return fail(
-                "policy-denied",
-                "This project denies workspace writes.".into(),
-            );
-        }
-        let mut access = capability_access_with_full_access(
-            &bound,
-            &current_policy,
-            class,
-            &scope_kind,
-            &scope_value,
-            capability_full_access_enabled(&config)
-                && delegated_agents::full_access_ceiling(app, &bound.session_id),
-        );
-        // Only these delegation IDs may cross Plan's AgentRun class ceiling.
-        // Child execution is independently bound to Plan mode in the agent manager.
-        if bound.policy.mode == CapabilityRunMode::Plan
-            && matches!(
+        let evaluate = || {
+            access_for_invocation(
+                app,
+                &store,
+                &bound,
+                request,
                 admission_id,
-                CapabilityId::AgentSpawn | CapabilityId::AgentSend | CapabilityId::ResearchRun
+                class,
+                &scope_kind,
+                &scope_value,
             )
-        {
-            let snapshot = bound
-                .policy
-                .classes
-                .get(&CapabilityClass::AgentRun)
-                .copied()
-                .unwrap_or(CapabilityAccess::Deny);
-            access = narrower_capability_access(
-                snapshot,
-                current_policy.access_for(CapabilityClass::AgentRun),
-            );
-        }
-        access =
-            delegated_agents::permission_access(access, admission_id, bound.policy.mode, &config);
-        if capability_uses_language_server(request.capability_id)
-            && class == CapabilityClass::TerminalExecute
-            && matches!(bound.provider_id.as_str(), "openai" | "anthropic")
-            && !capability_full_access_enabled(&config)
-        {
-            return fail("policy-denied",
-                "Workspace language servers can execute project code outside the sandbox. Use a bounded Workspace command for this task.".into());
-        }
-        if class == CapabilityClass::TerminalExecute
-            && matches!(
-                request.capability_id,
-                CapabilityId::TerminalOpen
-                    | CapabilityId::WorkspaceRunTask
-                    | CapabilityId::WorkspaceRunTest
-            )
-            && matches!(bound.provider_id.as_str(), "openai" | "anthropic")
-            && access != CapabilityAccess::Deny
-        {
-            access = if config.require_command_approval {
-                CapabilityAccess::Ask
-            } else {
-                CapabilityAccess::Allow
-            };
-        }
-        if request.capability_id == CapabilityId::WorkspaceRunCommand {
-            let network = match super::command_network::destinations(&request.arguments) {
-                Ok(hosts) => !hosts.is_empty(),
-                Err(error) => return fail("invalid-arguments", error.to_string()),
-            };
-            if network && code_mode::in_group() {
-                return fail(
-                    "approval-required",
-                    "Request HTTPS access with a standalone Workspace command.".into(),
-                );
-            }
-            // A project grant and Full Access cannot skip an explicitly requested one-call network decision.
-            if access != CapabilityAccess::Deny {
-                access = if network || config.require_command_approval {
-                    CapabilityAccess::Ask
-                } else {
-                    CapabilityAccess::Allow
-                };
-            }
-        }
-        // Approve for Me already applies file edits for these providers, so the
-        // recoverable path changes that go with them (create, rename, move,
-        // duplicate) do not ask either. A project Deny still wins, and delete,
-        // undo and Git commit keep their card.
-        if access == CapabilityAccess::Ask
-            && class == CapabilityClass::WorkspaceWrite
-            && approve_for_me_covers_path_change(request.capability_id)
-            && approve_for_me_applies_file_changes(&config, &bound.provider_id, bound.policy.mode)
-            && delegated_agents::file_edit_ceiling(app, &bound.session_id)
-        {
-            access = CapabilityAccess::Allow;
-        }
-        // Live editor text is not part of ordinary Workspace reads. Even Full
-        // Access requires a fresh decision before disclosing an unsaved buffer.
-        if request.capability_id == CapabilityId::WorkspaceReadEditor
-            && access != CapabilityAccess::Deny
-        {
-            access = CapabilityAccess::Ask;
-        }
-        // Session-scoped origin memory: once the user allows a site for this chat,
-        // continued driving (click/type/scroll) on that origin does not re-prompt.
-        if access == CapabilityAccess::Ask
-            && class == CapabilityClass::BrowserNavigate
-            && scope_kind == "origin"
-            && app
-                .state::<session_browser::SessionBrowserManager>()
-                .is_origin_approved(&bound.session_id, &bound.workspace_key, &scope_value)
-                .unwrap_or(false)
-        {
-            access = CapabilityAccess::Allow;
-        }
+        };
+        let access = match evaluate() {
+            Ok(access) => access,
+            Err(response) => return response,
+        };
         if access == CapabilityAccess::Deny {
             let _ = capability_event(
                 app,
@@ -1969,6 +2183,7 @@ fn handle_desktop_provider_capability_request_inner(
                 class,
                 &scope_kind,
                 &scope_value,
+                || evaluate().unwrap_or(CapabilityAccess::Deny),
             );
             if approval.is_ok() {
                 if let Some(response) = capability_execution_guard::rejection(
@@ -1982,7 +2197,7 @@ fn handle_desktop_provider_capability_request_inner(
                 }
             }
             match approval {
-                Ok(CapabilityApprovalDecision::Deny) => {
+                Ok(Some(CapabilityApprovalDecision::Deny)) => {
                     let _ = capability_event(
                         app,
                         &bound,
@@ -1994,7 +2209,7 @@ fn handle_desktop_provider_capability_request_inner(
                     );
                     return fail("user-denied", "The user denied this capability.".into());
                 }
-                Ok(CapabilityApprovalDecision::AllowProject) => {
+                Ok(Some(CapabilityApprovalDecision::AllowProject)) => {
                     if request.capability_id == CapabilityId::WorkspaceRunCommand {
                         return fail(
                             "approval-required",
@@ -2002,6 +2217,7 @@ fn handle_desktop_provider_capability_request_inner(
                         );
                     }
                     if let Err(error) = persist_capability_grant(
+                        &control,
                         &bound,
                         class,
                         scope_kind.clone(),
@@ -2010,7 +2226,7 @@ fn handle_desktop_provider_capability_request_inner(
                         return fail("grant-save-failed", error.to_string());
                     }
                 }
-                Ok(CapabilityApprovalDecision::AllowOnce) => {
+                Ok(Some(CapabilityApprovalDecision::AllowOnce)) => {
                     if class == CapabilityClass::BrowserNavigate && scope_kind == "origin" {
                         if let Err(error) = app
                             .state::<session_browser::SessionBrowserManager>()
@@ -2020,6 +2236,7 @@ fn handle_desktop_provider_capability_request_inner(
                         }
                     }
                 }
+                Ok(None) => {} // The live mode allowed this call without a site grant.
                 Err(error) => {
                     let cancelled = error.to_string().contains("cancelled");
                     let _ = capability_event(
@@ -2136,18 +2353,18 @@ fn handle_desktop_provider_capability_request_inner(
                 resource.kind != "browser"
                     || !session_browser::is_background_browser(app, &bound.session_id)
             }) {
+                let retained;
+                let label;
                 let live_data = match resource.kind.as_str() {
-                    "terminal" => result.data.clone(),
-                    "browser" => result.data.clone(),
-                    "ide" => result.data.clone(),
-                    "proposal" => result.data.clone(),
-                    "output" => terminal_capability::live_output_result(
-                        app,
-                        &bound,
-                        &resource.id,
-                        &result.data,
-                    ),
-                    _ => serde_json::json!({ "label": resource.label }),
+                    "terminal" | "browser" | "ide" | "proposal" => &result.data,
+                    "output" => {
+                        retained = terminal_capability::retained_output(app, &bound, &resource.id);
+                        retained.as_deref().unwrap_or(&result.data)
+                    }
+                    _ => {
+                        label = serde_json::json!({ "label": resource.label });
+                        &label
+                    }
                 };
                 let _ = app.emit(
                     PROVIDER_CAPABILITY_RESOURCE_EVENT,
@@ -2160,7 +2377,14 @@ fn handle_desktop_provider_capability_request_inner(
                     },
                 );
             }
-            CapabilityResponse::completed(env!("CARGO_PKG_VERSION"), result)
+            let exact_workspace_page = workspace_capability_read::exact_model_page(
+                request.capability_id,
+                &request.arguments,
+                &result.data,
+            );
+            let mut response = CapabilityResponse::completed(env!("CARGO_PKG_VERSION"), result);
+            response.exact_workspace_page = exact_workspace_page;
+            response
         }
         Err(error) => {
             let message = capability_execution_guard::error_message(&error);
@@ -2214,4 +2438,173 @@ pub(crate) async fn resolve_capability_approval(
         .sender
         .send(request.decision)
         .map_err(|_| "capability request is no longer waiting".to_string())
+}
+
+fn push_failure_message(detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        "Nothing was pushed. git push failed. Correct the remote or the branch and retry gyro_github_push.".into()
+    } else {
+        format!(
+            "Nothing was pushed. git push failed: {detail}. Correct that and retry gyro_github_push."
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn git(root: &std::path::Path, args: &[&str]) {
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success(),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_push_names_the_retry_and_pushes_nothing() {
+        let message = push_failure_message("non-fast-forward");
+        assert!(message.contains("Nothing was pushed"), "{message}");
+        assert!(message.contains("non-fast-forward"), "{message}");
+        assert!(message.contains("gyro_github_push"), "{message}");
+        let empty = push_failure_message("  ");
+        assert!(empty.contains("Nothing was pushed"), "{empty}");
+        assert!(empty.contains("gyro_github_push"), "{empty}");
+    }
+
+    #[test]
+    fn approve_for_me_runs_a_fast_forward_pull_of_the_current_branch_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        git(root, &["init", "-b", "v0.2.0"]);
+        git(
+            root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/wytzeh197/Gyro.git",
+            ],
+        );
+        let current = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only", "origin", "v0.2.0"],
+            "cwd": ".",
+            "networkDestinations": ["github.com"]
+        });
+        assert!(routine_fast_forward_pull(root, &current));
+        let qualified = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only", "origin", "refs/heads/v0.2.0"],
+            "cwd": ".",
+            "networkDestinations": ["github.com"]
+        });
+        assert!(routine_fast_forward_pull(root, &qualified));
+        let other_branch = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only", "origin", "main"],
+            "cwd": ".",
+            "networkDestinations": ["github.com"]
+        });
+        assert!(!routine_fast_forward_pull(root, &other_branch));
+        let extra_host = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only", "origin", "v0.2.0"],
+            "cwd": ".",
+            "networkDestinations": ["github.com", "evil.example"]
+        });
+        assert!(!routine_fast_forward_pull(root, &extra_host));
+        let push = json!({
+            "program": "git",
+            "args": ["push", "origin", "HEAD"],
+            "cwd": ".",
+            "networkDestinations": ["github.com"]
+        });
+        assert!(!routine_fast_forward_pull(root, &push));
+
+        git(root, &["config", "user.email", "gyro@example.com"]);
+        git(root, &["config", "user.name", "Gyro"]);
+        std::fs::write(root.join("readme"), "gyro").unwrap();
+        git(root, &["add", "readme"]);
+        git(root, &["commit", "-m", "init"]);
+        git(root, &["config", "branch.v0.2.0.remote", "origin"]);
+        git(
+            root,
+            &["config", "branch.v0.2.0.merge", "refs/heads/v0.2.0"],
+        );
+        let upstream = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only"],
+            "networkDestinations": ["github.com"]
+        });
+        assert!(routine_fast_forward_pull(root, &upstream));
+        let wrong_remote = json!({
+            "program": "git",
+            "args": ["pull", "--ff-only", "upstream"],
+            "networkDestinations": ["github.com"]
+        });
+        assert!(!routine_fast_forward_pull(root, &wrong_remote));
+    }
+
+    #[test]
+    fn terminal_execute_honors_all_three_access_modes_uniformly() {
+        for id in [
+            CapabilityId::TerminalOpen,
+            CapabilityId::WorkspaceRunTask,
+            CapabilityId::WorkspaceRunTest,
+            CapabilityId::WorkspaceRunCommand,
+        ] {
+            // Project Deny always wins outside Full Access.
+            assert_eq!(
+                terminal_execute_access(CapabilityAccess::Deny, id, false, false, false, false),
+                CapabilityAccess::Deny
+            );
+            // Ask for Approval prompts even when the project allows TerminalExecute.
+            assert_eq!(
+                terminal_execute_access(CapabilityAccess::Allow, id, true, false, false, false),
+                CapabilityAccess::Ask
+            );
+            // Approve for Me runs bounded commands, tasks, tests, and terminals without prompts.
+            assert_eq!(
+                terminal_execute_access(CapabilityAccess::Ask, id, false, false, false, false),
+                CapabilityAccess::Allow
+            );
+            // Full Access runs without prompts, including with network destinations.
+            assert_eq!(
+                terminal_execute_access(CapabilityAccess::Allow, id, false, true, true, false),
+                CapabilityAccess::Allow
+            );
+        }
+        // Under Approve for Me, HTTPS commands ask except a routine fast-forward pull.
+        assert_eq!(
+            terminal_execute_access(
+                CapabilityAccess::Ask,
+                CapabilityId::WorkspaceRunCommand,
+                false,
+                false,
+                true,
+                false
+            ),
+            CapabilityAccess::Ask
+        );
+        assert_eq!(
+            terminal_execute_access(
+                CapabilityAccess::Ask,
+                CapabilityId::WorkspaceRunCommand,
+                false,
+                false,
+                true,
+                true
+            ),
+            CapabilityAccess::Allow
+        );
+    }
 }

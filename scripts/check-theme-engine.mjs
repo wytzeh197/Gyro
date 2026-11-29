@@ -20,7 +20,7 @@ for (const variant of ["light", "dark"]) {
   for (const themePreset of themePresetIds) {
     const seed = themeSeed(variant, { themePreset });
     const tokens = deriveThemeTokens(seed, variant);
-    for (const foreground of ["--gyro-text", "--gyro-muted"]) {
+    for (const foreground of ["--gyro-text", "--gyro-muted", "--gyro-faint"]) {
       for (const background of ["--gyro-app", "--gyro-surface-raised"]) {
         assert.ok(
           colorContrast(tokens[foreground], tokens[background]) >= 4.5,

@@ -45,7 +45,7 @@ pub(crate) fn drain_backend_resources_on_quit(app: &tauri::AppHandle) {
     if let Ok(runs) = active_task_runs().lock() {
         runs.values().for_each(CancellationToken::cancel);
     }
-    app.state::<AutomationSchedulerControl>().wake();
+    app.state::<AutomationSchedulerControl>().stop();
     let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
     // Provider CLIs and task commands run in their own process groups and get
     // no SIGHUP from the app exiting; the process exits right after this drain,

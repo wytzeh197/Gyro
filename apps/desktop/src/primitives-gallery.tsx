@@ -143,6 +143,8 @@ function Gallery() {
         <Textarea placeholder="Textarea" aria-label="Textarea" rows={2} />
         <Row>
           <Switch aria-label="Switch" defaultChecked /><Switch aria-label="Switch off" />
+          <Switch aria-label="Small switch" size="sm" defaultChecked />
+          <Switch aria-label="Small switch off" size="sm" disabled />
           <Checkbox aria-label="Checkbox" defaultChecked /><Checkbox aria-label="Checkbox off" />
           <Radio.Group defaultValue="a" aria-label="Radios">
             <Radio.Item value="a" aria-label="A" /><Radio.Item value="b" aria-label="B" />

@@ -1,5 +1,6 @@
 //! Shared provider usage normalization, context checkpoints and compaction policy.
 use super::types::ProviderContextUsage;
+use crate::efficiency::context::{retire_with_policy, EvidencePolicy};
 use serde_json::Value;
 #[derive(Default)]
 pub struct OllamaTurnUsage {
@@ -249,21 +250,29 @@ pub fn auto_compaction_fill(
 }
 
 fn compaction_fill_with_replay(
-    input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
+    reading: &AutoCompactReading,
     replay_characters: u64,
-    window: Option<u64>,
     percent: u32,
 ) -> Option<u64> {
     // The replay estimate already includes any previous output still present
     // in the next prompt. Check both readings independently.
-    let measured_input = input_tokens.or_else(|| output_tokens.map(|_| 0));
-    auto_compaction_fill(measured_input, output_tokens, window, percent).max(auto_compaction_fill(
+    measured_compaction_fill(reading, percent).max(auto_compaction_fill(
         Some(estimated_tokens(replay_characters)),
         None,
-        window,
+        reading.model_context_window,
         percent,
     ))
+}
+
+fn measured_compaction_fill(reading: &AutoCompactReading, percent: u32) -> Option<u64> {
+    auto_compaction_fill(
+        reading
+            .input_tokens
+            .or_else(|| reading.output_tokens.map(|_| 0)),
+        reading.output_tokens,
+        reading.model_context_window,
+        percent,
+    )
 }
 
 /// Compact a tool loop's in-flight messages once the previous request has
@@ -293,29 +302,77 @@ pub fn auto_compact_messages(
     model_context_window: Option<u64>,
     percent: u32,
 ) -> Option<ContextCompaction> {
+    auto_compact_for_round(
+        messages,
+        AutoCompactReading {
+            input_tokens,
+            output_tokens,
+            model_context_window,
+        },
+        percent,
+        None,
+    )
+    .0
+}
+
+/// Confirm an estimate-only trigger against the text actually sent by a
+/// runner that retires old evidence before every request. The returned byte
+/// count means the runner has already done its retirement for this round.
+pub(super) fn auto_compact_for_round(
+    messages: &mut Vec<Value>,
+    reading: AutoCompactReading,
+    percent: u32,
+    retirement: Option<(EvidencePolicy, &str)>,
+) -> (Option<ContextCompaction>, Option<usize>) {
+    let Some(mut plan) = plan_compaction(messages, &reading, percent) else {
+        return (None, None);
+    };
+    let mut retired = None;
+    if let Some((policy, task)) =
+        retirement.filter(|_| measured_compaction_fill(&reading, percent).is_none())
+    {
+        let saved = retire_with_policy(messages, policy, task);
+        retired = Some(saved);
+        if saved > 0 {
+            let Some(revised) = plan_compaction(messages, &reading, percent) else {
+                return (None, retired);
+            };
+            plan = revised;
+        }
+    }
+    (Some(apply_compaction(messages, plan)), retired)
+}
+
+struct CompactionPlan {
+    split: usize,
+    previous_note_index: Option<usize>,
+    removed_characters: u64,
+    fill: u64,
+    window: u64,
+    percent: u32,
+}
+
+fn plan_compaction(
+    messages: &[Value],
+    reading: &AutoCompactReading,
+    percent: u32,
+) -> Option<CompactionPlan> {
     if percent == 0 || messages.len() < 3 {
         return None;
     }
-    let window = model_context_window.filter(|window| *window > 0)?;
-    // A provider that reports no counts still resends this list on every
-    // round, so the text it carries is the size to watch. Without it, the
-    // rewrite silently covered only adapters that measure themselves.
-    // The latest tool results were not in the previous request's usage.
-    // Account for that growth as well as providers that omit usage entirely.
-    let characters = messages
+    let window = reading.model_context_window.filter(|window| *window > 0)?;
+    // With fewer than two exchanges there is nothing to remove: the newest
+    // one always survives. Avoid measuring large opening reads just to return.
+    if messages[2..]
         .iter()
-        .map(|message| message_size(message).0)
-        .sum::<u64>();
-    let fill = compaction_fill_with_replay(
-        input_tokens,
-        output_tokens,
-        characters,
-        Some(window),
-        percent,
-    )?;
+        .rev()
+        .filter(|message| message_role(message) == Some("assistant"))
+        .nth(1)
+        .is_none()
+    {
+        return None;
+    }
     let percent = percent.clamp(1, 100);
-    let previous_note =
-        compaction_note_index(messages).map(|index| (index, messages.remove(index)));
     // The head is the system prompt plus this turn's context message: identity,
     // the workspace briefing and the standing instructions. It is what the turn
     // is, so it is budgeted for but never elided.
@@ -329,46 +386,79 @@ pub fn auto_compact_messages(
     // results and image observations. A screenshot can follow a result or sit
     // between results, so contiguous `tool` roles do not describe its boundary.
     // The newest complete exchange must survive even if its result is large.
-    let mut exchanges = messages
-        .iter()
-        .enumerate()
-        .skip(2)
-        .rev()
-        .filter_map(|(index, message)| {
-            (message_role(message) == Some("assistant")).then_some(index)
-        });
-    let Some(mut split) = exchanges.next() else {
-        if let Some((index, note)) = previous_note {
-            messages.insert(index, note);
-        }
-        return None;
-    };
-    let (mut used, mut retained_image) = exchange_size(&messages[split..]);
+    // Each exchange contributes to the replay estimate and, until the
+    // retained tail fills, to the retention budget. Size each message once.
+    let mut characters = head_characters;
+    let mut split = messages.len();
+    let mut exchange_characters = 0;
+    let mut exchange_has_image = false;
+    let mut used = 0u64;
+    let mut retained_image = false;
     let mut has_older_exchange = false;
-    for index in exchanges {
-        let (characters, has_image) = exchange_size(&messages[index..split]);
+    let previous_note_index = compaction_note_index(messages);
+    let mut previous_note_characters = 0;
+    for (index, message) in messages.iter().enumerate().skip(2).rev() {
+        let (size, has_image) = message_size(message);
+        characters += size;
+        if previous_note_index == Some(index) {
+            previous_note_characters = size;
+        }
+        if has_older_exchange {
+            continue;
+        }
+        exchange_characters += size;
+        exchange_has_image |= has_image;
+        if message_role(message) != Some("assistant") {
+            continue;
+        }
         // Measured occupancy includes visual tokens, but their cost cannot be
         // inferred from encoded bytes. When the window is full, keep the latest
         // image exchange and stop before an older one rather than allowing a
         // text-only estimate to retain every screenshot indefinitely.
-        if (has_image && retained_image) || used.saturating_add(characters) > budget {
+        if split != messages.len()
+            && ((exchange_has_image && retained_image)
+                || used.saturating_add(exchange_characters) > budget)
+        {
             has_older_exchange = true;
-            break;
+            continue;
         }
-        used = used.saturating_add(characters);
-        retained_image |= has_image;
+        used = used.saturating_add(exchange_characters);
+        retained_image |= exchange_has_image;
         split = index;
+        exchange_characters = 0;
+        exchange_has_image = false;
     }
-    // A preceding checkpoint alone is not work worth replacing with a note.
     if !has_older_exchange {
-        if let Some((index, note)) = previous_note {
-            messages.insert(index, note);
-        }
         return None;
     }
-    let previous_note_characters = previous_note
-        .as_ref()
-        .map_or(0, |(_, note)| message_size(note).0);
+    // Include the current tool results even when provider usage only
+    // describes the preceding request.
+    let fill = compaction_fill_with_replay(reading, characters, percent)?;
+    Some(CompactionPlan {
+        split,
+        previous_note_index,
+        // Exclude the retained head, tail and previous note from the report.
+        removed_characters: characters - head_characters - used - previous_note_characters,
+        fill,
+        window,
+        percent,
+    })
+}
+
+fn apply_compaction(messages: &mut Vec<Value>, plan: CompactionPlan) -> ContextCompaction {
+    let CompactionPlan {
+        mut split,
+        previous_note_index,
+        removed_characters,
+        fill,
+        window,
+        percent,
+    } = plan;
+    // An earlier compaction note always lives in the preamble.
+    let previous_note = previous_note_index.map(|index| {
+        split -= 1;
+        messages.remove(index)
+    });
     let compaction = ContextCompaction {
         exchanges: messages[2..split]
             .iter()
@@ -376,15 +466,13 @@ pub fn auto_compact_messages(
                 carries_tool_calls(message) || carries_compatibility_tool_call(message)
             })
             .count(),
-        // The full count includes the retained head, tail, and previous note.
-        // Subtract those to report the removed text without measuring it again.
-        characters: characters - head_characters - used - previous_note_characters,
+        characters: removed_characters,
         percent: fill,
     };
     let mut note = auto_compaction_note(&compaction, window, percent);
     if let Some((_, recovery)) = previous_note
         .as_ref()
-        .and_then(|(_, message)| message["content"].as_str())
+        .and_then(|message| message["content"].as_str())
         .and_then(|text| text.split_once(RECOVERY_SEPARATOR))
     {
         // A fresh checkpoint is attached when available. Until then, keep
@@ -399,7 +487,22 @@ pub fn auto_compact_messages(
             "content": note,
         })],
     );
-    Some(compaction)
+    compaction
+}
+
+#[test]
+fn a_large_first_exchange_remains_byte_identical_even_at_the_context_limit() {
+    use serde_json::json;
+    let mut messages = vec![
+        json!({"role":"system","content":"rules"}),
+        json!({"role":"user","content":"check the source"}),
+        json!({"role":"assistant","tool_calls":[{"id":"read"}]}),
+        json!({"role":"tool","tool_call_id":"read","content":"Evidence 水\n".repeat(10_000)}),
+        json!({"role":"user","content":"Evidence from the preceding read","images":["encoded-image"]}),
+    ];
+    let original = messages.clone();
+    assert!(auto_compact_messages(&mut messages, Some(8_192), None, Some(8_192), 85).is_none());
+    assert_eq!(messages, original);
 }
 
 #[test]
@@ -422,6 +525,83 @@ fn tool_loop_compaction_uses_each_fill_without_adding_the_output_twice() {
         auto_compact_messages(&mut messages, Some(6_000), Some(1_000), Some(8_000), 85).unwrap();
     assert_eq!(compacted.exchanges, 1);
     assert_eq!(&messages[3..], &original[4..]);
+}
+
+#[test]
+fn estimated_pressure_uses_the_recoverable_replay_before_discarding_an_exchange() {
+    use crate::efficiency::spill::{self, SessionScope};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let paths = crate::GyroPaths::from_base_dir(temp.path().join("data"));
+    let _scope = SessionScope::start(&paths, uuid::Uuid::new_v4());
+    let earlier = json!({"role":"tool","tool_call_id":"receipt","content":"Exact receipt: WORKSPACE_REGION=amber-falcon"});
+    let large = json!({"content":"older workspace evidence ".repeat(640),"path":"older.rs","contentHash":"earlier"});
+    let newest =
+        json!({"role":"tool","tool_call_id":"newest","content":"new observation ".repeat(650)});
+    let original = vec![
+        json!({"role":"system","content":"Instructions"}),
+        json!({"role":"user","content":"What does the receipt say?"}),
+        json!({"role":"assistant","tool_calls":[{"id":"receipt"}]}),
+        earlier.clone(),
+        json!({"role":"assistant","tool_calls":[{"id":"older"}]}),
+        json!({"role":"tool","tool_call_id":"older","content":json!({
+            "status":"completed","callId":"older","result":{
+                "capabilityId":"workspace-read","summary":"Read older.rs","data":large,
+            },
+        }).to_string()}),
+        json!({"role":"assistant","tool_calls":[{"id":"newest"}]}),
+        newest.clone(),
+    ];
+    let reading = AutoCompactReading {
+        input_tokens: Some(3_000),
+        output_tokens: Some(200),
+        model_context_window: Some(7_000),
+    };
+    let policy = Some((EvidencePolicy::Preview, "What does the receipt say?"));
+    let mut baseline = original.clone();
+    assert!(
+        auto_compact_for_round(&mut baseline, reading.clone(), 80, None)
+            .0
+            .is_some()
+    );
+    assert!(!baseline.contains(&earlier));
+
+    let mut prepared = original.clone();
+    let (compaction, retired) = auto_compact_for_round(&mut prepared, reading.clone(), 80, policy);
+    assert!(compaction.is_none());
+    assert!(retired.is_some_and(|bytes| bytes > 10_000));
+    assert_eq!(prepared[3], earlier);
+    assert_eq!(prepared[7], newest);
+    let stub: Value = serde_json::from_str(prepared[5]["content"].as_str().unwrap()).unwrap();
+    let address = stub["result"]["data"]["spill"].as_str().unwrap();
+    let stored = spill::read_scoped_window(address, 0, 32 * 1024)
+        .unwrap()
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&stored.text).unwrap(), large);
+
+    // A provider measurement that crosses the threshold, including the
+    // window-sized reading used for a manual request, takes precedence.
+    for measured in [5_600, 7_000] {
+        let reading = AutoCompactReading {
+            input_tokens: Some(measured),
+            ..reading.clone()
+        };
+        let mut before = original.clone();
+        let mut after = original.clone();
+        assert_eq!(
+            auto_compact_for_round(&mut before, reading.clone(), 80, None),
+            auto_compact_for_round(&mut after, reading, 80, policy)
+        );
+        assert_eq!(before, after);
+        assert!(!after.contains(&earlier));
+    }
+
+    let mut still_full = original;
+    still_full.last_mut().unwrap()["content"] = "large news ".repeat(3_000).into();
+    let (compaction, retired) = auto_compact_for_round(&mut still_full, reading, 80, policy);
+    assert!(compaction.is_some());
+    assert!(retired.is_some_and(|bytes| bytes > 10_000));
 }
 
 #[test]
@@ -475,15 +655,6 @@ fn duplicate_tool_replies_do_not_displace_earlier_evidence() {
         let payload: Value = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
         assert_eq!(payload["result"]["data"]["sameEvidenceAsCallId"], "read-5");
     }
-}
-
-fn exchange_size(messages: &[Value]) -> (u64, bool) {
-    messages
-        .iter()
-        .map(message_size)
-        .fold((0, false), |(total, any_image), (characters, image)| {
-            (total + characters, any_image || image)
-        })
 }
 
 pub fn auto_compaction_note(compaction: &ContextCompaction, window: u64, percent: u32) -> String {
@@ -584,6 +755,45 @@ fn harness_compaction_retains_checkpoint_with_latest_tool_exchange() {
 }
 
 #[test]
+fn compaction_reports_removed_preamble_and_exchanges_once() {
+    use serde_json::json;
+
+    let note = json!({"role":"user","content":"[gyro.compact] Prior compaction\n\nRecover :41"});
+    let preamble = json!({"role":"user","content": "Prior catalog 水"});
+    let earlier = [
+        json!({"role":"assistant","tool_calls":[{"id":"old"}]}),
+        json!({"role":"tool","tool_call_id":"old","content":"古".repeat(12_000)}),
+    ];
+    let newest = [
+        json!({"role":"assistant","tool_calls":[{"id":"new"}]}),
+        json!({"role":"tool","tool_call_id":"new","content":"Newest evidence"}),
+    ];
+    let removed = message_size(&preamble).0
+        + earlier
+            .iter()
+            .map(|message| message_size(message).0)
+            .sum::<u64>();
+    let mut messages = vec![
+        json!({"role":"system","content":"Instructions"}),
+        json!({"role":"user","content":"Current task"}),
+        preamble,
+        note,
+    ];
+    messages.extend(earlier);
+    messages.extend(newest.clone());
+
+    let compacted =
+        auto_compact_messages(&mut messages, Some(6_144), None, Some(6_144), 85).unwrap();
+    assert_eq!(compacted.exchanges, 1);
+    assert_eq!(compacted.characters, removed);
+    assert!(messages[2]["content"]
+        .as_str()
+        .unwrap()
+        .ends_with("\n\nRecover :41"));
+    assert_eq!(&messages[3..], &newest);
+}
+
+#[test]
 fn compaction_preserves_current_instructions_and_tool_exchanges_that_quote_its_marker() {
     use serde_json::json;
     let head =
@@ -663,7 +873,8 @@ pub fn should_auto_compact_session(
 }
 
 /// Where Gyro rebuilds the prompt, the bounded transcript size replaces the
-/// raw-event estimate. Provider-reported context readings still apply.
+/// raw-event estimate. A reading can still trigger compaction of substantial
+/// history, but a short replay may need no rewrite after a large tool round.
 pub fn should_auto_compact_session_with_transcript(
     percent: u32,
     provider_id: &str,
@@ -699,11 +910,26 @@ pub fn should_auto_compact_session_with_transcript(
         .and_then(|reading| reading.model_context_window)
         .filter(|window| *window > 0)
         .or(catalog_window.filter(|window| *window > 0));
+    if transcript_characters.is_some_and(|characters| {
+        // Owned runners rebuild the next turn from the saved conversation.
+        // The last request's tools, observations, and attachments do not
+        // replay with it. Keep a short transcript intact when it fits even
+        // at one estimated token per character and is within the retained
+        // tail budget. A summary spends a request on this same short text.
+        characters <= MIN_COMPACTED_TAIL_CHARS
+            && window.is_some_and(|window| {
+                auto_compaction_fill(Some(characters), None, Some(window), percent).is_none()
+            })
+    }) {
+        return false;
+    }
     compaction_fill_with_replay(
-        measured,
-        reading.as_ref().and_then(|reading| reading.output_tokens),
+        &AutoCompactReading {
+            input_tokens: measured,
+            output_tokens: reading.as_ref().and_then(|reading| reading.output_tokens),
+            model_context_window: window,
+        },
         transcript_characters.unwrap_or(carried),
-        window,
         percent,
     )
     .is_some()
@@ -737,6 +963,42 @@ fn session_compaction_does_not_add_previous_output_to_the_replayed_history() {
     signals[0].characters = 0;
     signals[0].reading.as_mut().unwrap().output_tokens = Some(30_000);
     assert!(needs_compaction(&signals));
+}
+
+#[test]
+fn short_owned_replay_uses_the_reported_window_and_keeps_the_history_tail_limit() {
+    let mut signals = [SessionContextSignal {
+        provider_id: Some("fixture".into()),
+        model_id: Some("model".into()),
+        reading: Some(AutoCompactReading {
+            input_tokens: Some(4_000),
+            output_tokens: None,
+            model_context_window: Some(4_096),
+        }),
+        session_compaction: false,
+        characters: 80,
+    }];
+    let needs_compaction = |signals: &[SessionContextSignal], replay| {
+        should_auto_compact_session_with_transcript(
+            85,
+            "fixture",
+            Some("model"),
+            None,
+            signals,
+            replay,
+        )
+    };
+    assert!(needs_compaction(&signals, None));
+    assert!(!needs_compaction(&signals, Some(3_481)));
+    assert!(needs_compaction(&signals, Some(3_482)));
+    let reading = signals[0].reading.as_mut().unwrap();
+    reading.input_tokens = Some(23_000);
+    reading.model_context_window = Some(24_000);
+    assert!(!needs_compaction(&signals, Some(MIN_COMPACTED_TAIL_CHARS)));
+    assert!(needs_compaction(
+        &signals,
+        Some(MIN_COMPACTED_TAIL_CHARS + 1)
+    ));
 }
 
 pub fn signal_is_for_other_model(

@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(target_os = "macos")]
 pub const MENU_BAR_STATUS_EVENT: &str = "gyro://menu-bar-status";
 pub const MENU_BAR_NAVIGATION_EVENT: &str = "gyro://menu-bar-navigation";
 
@@ -343,12 +344,19 @@ impl MenuBarController {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn emit_snapshot(app: &AppHandle) {
+    if app.get_webview_window(MENU_BAR_POPOVER_LABEL).is_none() {
+        return;
+    }
     let snapshot = app.state::<MenuBarController>().public_snapshot();
-    if let Err(error) = app.emit(MENU_BAR_STATUS_EVENT, snapshot) {
+    if let Err(error) = app.emit_to(MENU_BAR_POPOVER_LABEL, MENU_BAR_STATUS_EVENT, snapshot) {
         eprintln!("could not emit Gyro menu bar status: {error}");
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+fn emit_snapshot(_app: &AppHandle) {}
 
 #[cfg(target_os = "macos")]
 fn popover_height(snapshot: &MenuBarSnapshot) -> f64 {
@@ -480,16 +488,27 @@ fn position_popover(app: &AppHandle, rect: tauri::Rect, pointer: tauri::Physical
 
 #[cfg(target_os = "macos")]
 fn toggle_popover(app: &AppHandle, rect: tauri::Rect, pointer: tauri::PhysicalPosition<f64>) {
-    let Some(window) = app.get_webview_window(MENU_BAR_POPOVER_LABEL) else {
-        return;
-    };
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+    let window = app.get_webview_window(MENU_BAR_POPOVER_LABEL);
+    if let Some(visible) = window
+        .as_ref()
+        .filter(|window| window.is_visible().unwrap_or(false))
+    {
+        let _ = visible.hide();
         return;
     }
     if took_recent_outside_dismiss() {
         return;
     }
+    let window = match window {
+        Some(window) => window,
+        None => match build_popover(app) {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("could not open Gyro menu bar popover: {error}");
+                return;
+            }
+        },
+    };
     position_popover(app, rect, pointer);
     resize_popover(app);
     let _ = window.show();
@@ -568,10 +587,7 @@ fn open_target(app: &AppHandle, target: MenuBarTarget) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-
+fn build_popover(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let popover = tauri::WebviewWindowBuilder::new(
         app,
         MENU_BAR_POPOVER_LABEL,
@@ -589,6 +605,13 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     .focused(false)
     .build()?;
     let _ = popover.set_focusable(true);
+    Ok(popover)
+}
+
+#[cfg(target_os = "macos")]
+pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let open_item = MenuItem::with_id(app, "gyro-menu-open", "Open Gyro", true, None::<&str>)?;
     let settings_item =

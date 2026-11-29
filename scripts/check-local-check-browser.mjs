@@ -490,10 +490,16 @@ try {
   await until(() => evaluate(`Boolean(${turnReviewButton})`));
   await click("Hide review");
   await until(() => evaluate("!document.querySelector('.gyro-review-scope')"));
-  assert.equal(
-    await evaluate(`getComputedStyle(${turnReviewButton}).backgroundColor`),
-    "rgba(0, 0, 0, 0)",
-  );
+  const reviewColors = await evaluate(`(() => {
+    const button = ${turnReviewButton};
+    const sample = document.createElement("span");
+    sample.style.backgroundColor = "var(--gyro-chat-review-action-bg)";
+    button.append(sample);
+    const expected = getComputedStyle(sample).backgroundColor;
+    sample.remove();
+    return { actual: getComputedStyle(button).backgroundColor, expected };
+  })()`);
+  assert.equal(reviewColors.actual, reviewColors.expected, "Review changes uses the secondary action surface");
   await capture(".gyro-chat-run-change-summary.is-complete", "review-changes-dark.png");
   await click("Review changes");
   await until(() =>

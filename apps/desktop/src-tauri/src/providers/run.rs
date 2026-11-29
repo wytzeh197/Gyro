@@ -165,18 +165,14 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         // as the composer mode. Do this before binding tool authority.
         request.mode = ChatMode::Plan;
     }
-    if requested_full_access
-        && origin == UsageOrigin::Chat
-        && session.parent_session_id.is_none()
-        && request.mode == ChatMode::Normal
-        && request.goal.is_none()
-        && request.workflow_run_id.is_none()
-        && crate::chat_permissions::permits(&app, &session, store.paths())
-    {
-        request.full_access = true;
-        request.require_command_approval = false;
-        request.require_file_edit_approval = false;
-    }
+    crate::chat_permissions::bind_execution_access(
+        &app,
+        &session,
+        store.paths(),
+        origin,
+        requested_full_access,
+        &mut request,
+    )?;
     validate_chat_context(&request)?;
     let turn_id = request.turn_id.as_deref().map(parse_uuid).transpose()?;
     let run_id = turn_id.unwrap_or_else(Uuid::new_v4);
@@ -229,15 +225,24 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     }
     let load_persisted_context = turn_status.is_some();
     timing::mark(TimingStage::WorkspaceStart);
-    if let Some(control) = app
+    let control = app
         .state::<ProviderCancellationManager>()
         .flags
         .lock()
         .map_err(to_string)?
         .get(&request.session_id)
-        .cloned()
-    {
+        .cloned();
+    if let Some(control) = control {
         *control.request.lock().map_err(to_string)? = Some(request.clone());
+        if control.live_full_access.get().is_some() {
+            crate::chat_permissions::enforce_native_mode(&control, &load_config_blocking()?)?;
+            if control.cancellation.is_cancelled() {
+                return Err(crate::providers::streaming::provider_stop_message(
+                    &app,
+                    &request.session_id,
+                ));
+            }
+        }
     }
     let _agent_scope = delegated_agents::ParentRunScope::new(&app, &request.session_id, run_id);
     // The session row read at turn start is this turn's authority for the
@@ -260,7 +265,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         parse_uuid(&bound_context.session_id)?,
     );
     let workspace_context = bound_context.workspace_context.clone();
-    request.workspace_context = Some(workspace_context.as_ref().clone());
+    request.workspace_context = Some(workspace_context.clone());
     request.workspace_check = Some(bound_context.workspace_check.clone());
     let attempt_id = Uuid::new_v4();
     let started_at = chrono::Utc::now();
@@ -531,6 +536,25 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             object.insert("segments".into(), segments);
         }
         if !artifact_extraction.items.is_empty() {
+            let workspace_str = session.workspace_path.to_string_lossy();
+            let turn_id_str = turn_id.map(|id| id.to_string());
+            if let Ok(applied) = store.sync_marker_artifacts(
+                session_id,
+                &workspace_str,
+                turn_id_str.as_deref(),
+                &artifact_extraction.items,
+            ) {
+                for (artifact_id, action) in applied {
+                    crate::features::artifacts::emit_artifacts_updated(
+                        &app,
+                        session_id,
+                        &workspace_str,
+                        &artifact_id,
+                        &action,
+                        action != "deleted",
+                    );
+                }
+            }
             object.insert(
                 "artifacts".into(),
                 serde_json::Value::Array(artifact_extraction.items.clone()),
@@ -959,6 +983,7 @@ pub(crate) fn compact_provider_chat_blocking(
         model_id: session.model_id.clone(),
         model_label: session.model_label.clone(),
         reasoning_effort: session.reasoning_effort.clone(),
+        fast_mode: None,
         require_command_approval: true,
         require_file_edit_approval: true,
         full_access: false,

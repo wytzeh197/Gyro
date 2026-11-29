@@ -491,7 +491,7 @@
   button[aria-pressed="true"]:hover:not(:disabled) {
   background: var(--gyro-segment-active);
   color: var(--gyro-segment-active-text);
-  box-shadow: inset 0 0 0 1px var(--gyro-border-light);
+  box-shadow: inset 0 0 0 1px var(--gyro-border-heavy);
 }
 .gyro-workflows-content,
 .gyro-workflows-schedules {
@@ -634,6 +634,11 @@
   border-color: var(--gyro-border-soft);
   border-radius: var(--gyro-radius-md);
   font-size: var(--gyro-font-micro);
+}
+.gyro-workflows-destination .gyro-workflow-search input:focus,
+.gyro-workflows-destination .gyro-workflow-search input:focus-visible {
+  outline: none;
+  border-color: var(--gyro-border-strong);
 }
 
 /* Grouped rows: one hairline frame, rows divided by inset rules. */

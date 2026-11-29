@@ -53,12 +53,12 @@ aliases kept only while `chat.css` still reads them.
 
 - **Elevation:** exactly four. Controls get none.
 
-  | Token                    | Value                                     | Used by                            |
-  | ------------------------ | ----------------------------------------- | ---------------------------------- |
-  | `--gyro-shadow-composer` | `0 4px 18px -6px var(--gyro-shadow-lift)` | the composer                       |
-  | `--gyro-shadow-popover`  | `0 12px 28px var(--gyro-shadow-soft)`     | menus, popovers, selects, tooltips |
-  | `--gyro-shadow-toast`    | `0 8px 24px var(--gyro-shadow-soft)`      | toasts and floating notices        |
-  | `--gyro-shadow-dialog`   | `0 16px 48px var(--gyro-shadow-strong)`   | dialogs and alert dialogs          |
+  | Token                    | Value                                       | Used by                            |
+  | ------------------------ | ------------------------------------------- | ---------------------------------- |
+  | `--gyro-shadow-composer` | `0 4px 18px -6px var(--gyro-shadow-lift)`   | the composer                       |
+  | `--gyro-shadow-popover`  | `0 12px 28px -8px var(--gyro-shadow-soft)`  | menus, popovers, selects, tooltips |
+  | `--gyro-shadow-toast`    | `0 8px 24px var(--gyro-shadow-soft)`        | toasts and floating notices        |
+  | `--gyro-shadow-dialog`   | `0 16px 48px var(--gyro-shadow-strong)`     | dialogs and alert dialogs          |
 
   Shadow colours: `--gyro-shadow-strong` (.4 dark, .12 light), `-soft`
   (.24 / .05) and `-lift` (.3 / .08).

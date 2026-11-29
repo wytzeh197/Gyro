@@ -1,13 +1,10 @@
 //! Small workspace overviews and retrievable pages of live IDE evidence.
 use crate::{
-    capability_output_budget,
-    capability_workspace_helpers::{workspace_context_metadata, workspace_result_byte_limit},
+    capability_output_budget, capability_workspace_helpers::workspace_result_byte_limit,
     ide::debug::redact_json_strings,
 };
 use gyro_core::WorkspaceContextSnapshot;
 use serde_json::{json, Value};
-
-const COLLECTIONS: [&str; 4] = ["diagnostics", "testFailures", "visibleTabs", "buffers"];
 
 pub(super) fn result(
     context: &WorkspaceContextSnapshot,
@@ -22,89 +19,118 @@ pub(super) fn result(
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Workspace context section must be a string"))
     })?;
-    anyhow::ensure!(
-        section == "overview" || section == "activeOutput" || COLLECTIONS.contains(&section),
-        "Unknown Workspace context section"
-    );
-    let mut data = serde_json::to_value(workspace_context_metadata(context))?;
-    data["boundRevision"] = json!(bound_revision);
-    data["stale"] = json!(context.revision != bound_revision);
-    data["section"] = json!(section);
+    let WorkspaceContextSnapshot {
+        schema,
+        workspace_key,
+        revision,
+        captured_at,
+        availability,
+        unavailable_reason,
+        active_path,
+        active_view,
+        visible_tabs,
+        buffers_complete,
+        selection,
+        buffers,
+        diagnostics,
+        test_failures,
+        active_output,
+    } = context;
+
+    let mut data = json!({
+        "schema": schema,
+        "workspaceKey": workspace_key,
+        "revision": revision,
+        "capturedAt": captured_at,
+        "availability": availability,
+        "activePath": active_path,
+        "activeView": active_view,
+        "buffersComplete": buffers_complete,
+        "selection": selection.as_ref().map(|value| copy_except(value, &["text"])),
+        "boundRevision": bound_revision,
+        "stale": *revision != bound_revision,
+        "section": section,
+        "sectionCounts": {
+            "diagnostics": diagnostics.len(),
+            "testFailures": test_failures.len(),
+            "visibleTabs": visible_tabs.len(),
+            "buffers": buffers.len(),
+            "activeOutput": active_output.as_ref().is_some_and(|value| !value.is_null()),
+        },
+    });
+    if let Some(reason) = unavailable_reason {
+        data["unavailableReason"] = json!(reason);
+    }
     if let Some(identity) = identity {
         data["workspaceIdentity"] = identity;
     }
-    let mut counts = serde_json::Map::new();
-    let mut selected = Value::Null;
-    for key in COLLECTIONS {
-        let values = data
-            .as_object_mut()
-            .unwrap()
-            .remove(key)
-            .unwrap_or_else(|| json!([]));
-        counts.insert(key.into(), json!(values.as_array().map_or(0, Vec::len)));
-        if section == key {
-            selected = values;
+
+    let output = active_output.as_deref().unwrap_or(&Value::Null);
+    match section {
+        "diagnostics" => return project_page(data, section, diagnostics, arguments, Value::clone),
+        "testFailures" => {
+            return project_page(data, section, test_failures, arguments, Value::clone)
         }
-    }
-    let output = data
-        .as_object_mut()
-        .unwrap()
-        .remove("activeOutput")
-        .unwrap_or(Value::Null);
-    counts.insert("activeOutput".into(), json!(!output.is_null()));
-    data["sectionCounts"] = Value::Object(counts);
-    if COLLECTIONS.contains(&section) {
-        data[section] = selected;
-        return capability_output_budget::array_page(data, section, arguments, 20, 1000);
-    }
-    if section == "activeOutput" {
-        if let Some(lines) = output.get("lines").and_then(Value::as_array) {
-            data["lines"] = json!(lines);
-            let mut metadata = output;
-            metadata.as_object_mut().unwrap().remove("lines");
-            data["activeOutput"] = metadata;
-            return capability_output_budget::array_page(data, "lines", arguments, 20, 1000);
+        "visibleTabs" => {
+            return project_page(data, section, visible_tabs, arguments, |path| json!(path));
         }
-        data["activeOutput"] = output;
-        return capability_output_budget::text_result(
-            data,
-            &[
-                capability_output_budget::TextField {
-                    pointer: "/activeOutput/stdout",
-                    window: "stdoutWindow",
-                    offset: "stdoutOffset",
-                    tail: true,
-                },
-                capability_output_budget::TextField {
-                    pointer: "/activeOutput/stderr",
-                    window: "stderrWindow",
-                    offset: "stderrOffset",
-                    tail: true,
-                },
-            ],
-            arguments,
-        );
+        "buffers" => {
+            return project_page(data, section, buffers, arguments, |buffer| {
+                copy_except(buffer, &["content"])
+            });
+        }
+        "activeOutput" => {
+            if let Some(lines) = output.get("lines").and_then(Value::as_array) {
+                data["activeOutput"] = copy_except(output, &["lines"]);
+                return project_page(data, "lines", lines, arguments, Value::clone);
+            }
+            data["activeOutput"] = capability_output_budget::command_output_metadata(output);
+            return capability_output_budget::borrowed_text_result(
+                data,
+                &[
+                    (
+                        capability_output_budget::TextField {
+                            pointer: "/activeOutput/stdout",
+                            window: "stdoutWindow",
+                            offset: "stdoutOffset",
+                            tail: true,
+                        },
+                        output["stdout"].as_str(),
+                    ),
+                    (
+                        capability_output_budget::TextField {
+                            pointer: "/activeOutput/stderr",
+                            window: "stderrWindow",
+                            offset: "stderrOffset",
+                            tail: true,
+                        },
+                        output["stderr"].as_str(),
+                    ),
+                ],
+                arguments,
+            );
+        }
+        "overview" => {}
+        _ => anyhow::bail!("Unknown Workspace context section"),
     }
-    // An overview carries output identity and status, avoiding another copy of
-    // the full task logs. The activeOutput section retains every source line.
-    if let Some(mut metadata) = output.as_object().cloned() {
-        if let Some(lines) = metadata.remove("lines") {
-            metadata.insert(
+    // Compute counts from the borrowed logs. Only their retained metadata
+    // needs an owned value in the overview response.
+    data["activeOutput"] = copy_except(output, &["lines", "stdout", "stderr"]);
+    if let Some(object) = data["activeOutput"].as_object_mut() {
+        if let Some(lines) = output.get("lines") {
+            object.insert(
                 "totalLines".into(),
                 json!(lines.as_array().map_or(0, Vec::len)),
             );
         }
-        for key in ["stdout", "stderr"] {
-            if let Some(text) = metadata.remove(key) {
-                metadata.insert(
-                    format!("{key}Chars"),
+        for (key, count_key) in [("stdout", "stdoutChars"), ("stderr", "stderrChars")] {
+            if let Some(text) = output.get(key) {
+                object.insert(
+                    count_key.into(),
                     json!(text.as_str().map_or(0, |text| text.chars().count())),
                 );
             }
         }
-        data["activeOutput"] = Value::Object(metadata);
-    } else {
-        data["activeOutput"] = output;
     }
     let data = redact_json_strings(data);
     anyhow::ensure!(
@@ -112,6 +138,40 @@ pub(super) fn result(
         "Workspace context metadata exceeds maxBytes; increase the byte budget"
     );
     Ok(data)
+}
+
+fn copy_except(value: &Value, excluded: &[&str]) -> Value {
+    if let Some(fields) = value.as_object() {
+        Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| !excluded.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    } else {
+        value.clone()
+    }
+}
+
+fn project_page<T>(
+    mut data: Value,
+    key: &str,
+    entries: &[T],
+    arguments: &Value,
+    project: impl Fn(&T) -> Value,
+) -> anyhow::Result<Value> {
+    let max_bytes = workspace_result_byte_limit(arguments)?;
+    let offset = capability_output_budget::offset(arguments, "offset")?.unwrap_or(0);
+    let limit = capability_output_budget::offset(arguments, "limit")?
+        .unwrap_or(20)
+        .clamp(1, 1000);
+    let start = offset.min(entries.len());
+    let end = start.saturating_add(limit).min(entries.len());
+    data[key] = Value::Array(entries[start..end].iter().map(project).collect());
+    data["offset"] = json!(offset);
+    data["total"] = json!(entries.len());
+    capability_output_budget::array_result(data, key, max_bytes)
 }
 
 pub(super) fn diagnostics(
@@ -138,9 +198,9 @@ mod tests {
             .collect();
         context.buffers =
             vec![json!({"path":"main.rs","content":"unsaved private text","dirty":true})];
-        context.active_output = Some(
+        context.active_output = Some(std::sync::Arc::new(
             json!({"taskId":"verify","status":"failed","stdout":"x".repeat(100_000),"stderr":"FINAL FAILURE"}),
-        );
+        ));
         context
     }
 
@@ -213,7 +273,9 @@ mod tests {
         let lines = (0..50)
             .map(|index| format!("line-{index}"))
             .collect::<Vec<_>>();
-        context.active_output = Some(json!({"id":"channel","label":"Output","lines":lines}));
+        context.active_output = Some(std::sync::Arc::new(
+            json!({"id":"channel","label":"Output","lines":lines}),
+        ));
         let page = result(
             &context,
             12,

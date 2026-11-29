@@ -171,6 +171,7 @@ fn panes_gyro_cannot_enforce_are_not_governable() {
 #[test]
 fn governed_pane_launch_args_route_approvals_through_gyro() {
     let bound = BoundProviderCapabilityContext {
+        model_id: None,
         session_id: "session".into(),
         turn_id: None,
         provider_id: "anthropic".into(),
@@ -183,6 +184,7 @@ fn governed_pane_launch_args_route_approvals_through_gyro() {
             &ProjectCapabilityPolicy::defaults("/tmp/workspace"),
             CapabilityRunMode::Normal,
         ),
+        root_policies: Default::default(),
         workspace_context: WorkspaceContextSnapshot::empty("/tmp/workspace").into(),
         workspace_check: WorkspaceCheckReport::placeholder("/tmp/workspace"),
     };

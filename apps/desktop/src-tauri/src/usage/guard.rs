@@ -1,4 +1,4 @@
-use crate::provider_context;
+use crate::{conversation_history::PromptHistory, provider_context};
 use gyro_core::provider_runtime::types::ProviderAdapterKind;
 use gyro_core::{GyroConfig, GyroPaths, SessionEvent, SessionEventKind, SessionStore, UsageOrigin};
 use uuid::Uuid;
@@ -137,13 +137,45 @@ pub(crate) fn usage_guard_block(
     }
 }
 
+pub(crate) fn should_compact_native_session(
+    store: &SessionStore,
+    session_id: Uuid,
+    percent: u32,
+    provider_id: &str,
+    model_id: Option<&str>,
+    catalog_window: Option<u64>,
+) -> anyhow::Result<bool> {
+    if percent == 0 {
+        return Ok(false);
+    }
+    let mut signals = Vec::new();
+    store.visit_recent_events_newest_first(session_id, |event| {
+        let signal = session_context_signal(event, true);
+        // A successful session rewrite clears both the earlier occupancy
+        // reading and the carried text. Its own text still counts.
+        let reset = signal.session_compaction;
+        signals.push(signal);
+        !reset
+    })?;
+    signals.reverse();
+    Ok(
+        gyro_core::provider_runtime::context::should_auto_compact_session(
+            percent,
+            provider_id,
+            model_id,
+            catalog_window,
+            &signals,
+        ),
+    )
+}
+
 pub(crate) fn should_compact_before_turn(
     percent: u32,
     adapter: ProviderAdapterKind,
     provider_id: &str,
     model_id: Option<&str>,
     catalog_window: Option<u64>,
-    events: &[SessionEvent],
+    history: &PromptHistory<'_>,
 ) -> bool {
     if percent == 0 {
         return false;
@@ -152,11 +184,11 @@ pub(crate) fn should_compact_before_turn(
         adapter,
         ProviderAdapterKind::OpenAiCompatible | ProviderAdapterKind::Ollama
     );
+    let events = history.events;
     if owned_transcript && !crate::conversation_history::has_reply_since_checkpoint(events) {
         return false;
     }
-    let transcript_characters =
-        owned_transcript.then(|| crate::conversation_history::carried_history_characters(events));
+    let transcript_characters = owned_transcript.then(|| history.characters());
     let signals = events
         .iter()
         .map(|event| session_context_signal(event, transcript_characters.is_none()))
@@ -239,7 +271,7 @@ fn session_context_signal(
 /// The auto-compact decision needs a size for the sessions whose provider never
 /// reports one. For messages, use the saved text and attachment metadata.
 /// Other events can carry tool results or compaction summaries in their payload.
-pub(crate) fn event_text_characters(event: &SessionEvent) -> u64 {
+fn event_text_characters(event: &SessionEvent) -> u64 {
     if matches!(
         event.kind,
         SessionEventKind::UserMessage | SessionEventKind::AssistantMessage
@@ -249,6 +281,26 @@ pub(crate) fn event_text_characters(event: &SessionEvent) -> u64 {
             collect_text_characters(attachments, None, &mut characters);
         }
         return characters;
+    }
+    // These records are written by Gyro for its own UI and accounting. They
+    // never consume provider context, even when the provider preserves a
+    // native session. Any measured usage is read separately from the payload.
+    if event.kind == SessionEventKind::SystemEvent
+        && matches!(
+            event
+                .payload
+                .get("kind")
+                .and_then(serde_json::Value::as_str),
+            Some(
+                "efficiency-receipt"
+                    | "provider-turn-tokens"
+                    | "provider-status"
+                    | "provider-diagnostics"
+                    | "provider-run"
+            )
+        )
+    {
+        return 0;
     }
     let mut characters = 0u64;
     collect_text_characters(&event.payload, None, &mut characters);
@@ -295,7 +347,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn owned_auto_compaction_uses_replayed_history_and_measured_usage() {
+    fn owned_auto_compaction_preserves_short_replay_after_high_measured_usage() {
         let session = Uuid::new_v4();
         let mut events = vec![
             SessionEvent::new(
@@ -326,7 +378,14 @@ mod tests {
             ),
         ];
         let needs_compaction = |adapter, events: &[SessionEvent]| {
-            should_compact_before_turn(85, adapter, "fixture", Some("model"), Some(512), events)
+            should_compact_before_turn(
+                85,
+                adapter,
+                "fixture",
+                Some("model"),
+                Some(512),
+                &PromptHistory::new(events),
+            )
         };
         for adapter in [
             ProviderAdapterKind::OpenAiCompatible,
@@ -341,10 +400,20 @@ mod tests {
             ProviderAdapterKind::OpenAiCompatible,
             ProviderAdapterKind::Ollama,
         ] {
+            assert!(!needs_compaction(adapter, &events));
+        }
+        assert!(needs_compaction(ProviderAdapterKind::KimiAcp, &events));
+
+        events[2].message = "pass".repeat(400);
+        for adapter in [
+            ProviderAdapterKind::OpenAiCompatible,
+            ProviderAdapterKind::Ollama,
+        ] {
+            // The same reading still matters when it has substantial
+            // conversation to compact.
             assert!(needs_compaction(adapter, &events));
         }
 
-        events[2].message = "pass".repeat(400);
         events[2].payload["contextUsage"] =
             json!({"inputTokens": 200, "outputTokens": 100, "modelContextWindow": 512});
         for adapter in [
@@ -398,7 +467,7 @@ mod tests {
             "fixture",
             Some("model"),
             Some(512),
-            &events,
+            &PromptHistory::new(&events),
         ));
         // The persisted timeline can repeat the answer for rendering. That
         // duplicate is not additional context carried by the native thread.
@@ -417,8 +486,86 @@ mod tests {
             "fixture",
             Some("model"),
             Some(512),
-            &[answer],
+            &PromptHistory::new(&[answer]),
         ));
+    }
+
+    #[test]
+    fn native_auto_compaction_ignores_local_bookkeeping_but_counts_context_evidence() {
+        let session = Uuid::new_v4();
+        let mut events = vec![
+            SessionEvent::new(
+                session,
+                SessionEventKind::UserMessage,
+                "Run the checks",
+                json!({}),
+            ),
+            SessionEvent::new(
+                session,
+                SessionEventKind::AssistantMessage,
+                "The checks passed.",
+                json!({}),
+            ),
+        ];
+        let bookkeeping = [
+            json!({"kind":"provider-status", "messagePreview":"a".repeat(400), "error":"The connection reset."}),
+            json!({"kind":"provider-run", "messagePreview":"b".repeat(400)}),
+            json!({"kind":"provider-diagnostics", "outputSummary":"c".repeat(400)}),
+            json!({"kind":"provider-turn-tokens", "usageObservations":["request usage"]}),
+            json!({"kind":"efficiency-receipt", "requestedReasoningEffort":"medium"}),
+        ];
+        for payload in bookkeeping.iter().cycle().take(160) {
+            events.push(SessionEvent::new(
+                session,
+                SessionEventKind::SystemEvent,
+                "",
+                payload.clone(),
+            ));
+        }
+        let window = 8_192;
+        let needs_compaction = |events: &[SessionEvent]| {
+            should_compact_before_turn(
+                85,
+                ProviderAdapterKind::KimiAcp,
+                "fixture",
+                Some("model"),
+                Some(window),
+                &PromptHistory::new(events),
+            )
+        };
+        // Reproduce the previous estimate on the same history. Those local
+        // records alone could trigger a provider call in a silent session.
+        let legacy = events
+            .iter()
+            .map(|event| {
+                let mut signal = session_context_signal(event, true);
+                if event.kind == SessionEventKind::SystemEvent {
+                    collect_text_characters(&event.payload, None, &mut signal.characters);
+                }
+                signal
+            })
+            .collect::<Vec<_>>();
+        assert!(provider_context::should_auto_compact_session(
+            85,
+            "fixture",
+            Some("model"),
+            Some(window),
+            &legacy
+        ));
+        assert!(!needs_compaction(&events));
+
+        events.push(SessionEvent::new(
+            session,
+            SessionEventKind::CommandOutput,
+            "Build output",
+            json!({"stdout":"failure at main.rs:12\n".repeat(1_500)}),
+        ));
+        assert!(needs_compaction(&events));
+        events.pop();
+
+        events.last_mut().unwrap().payload["contextUsage"] =
+            json!({"inputTokens":7_000, "modelContextWindow":window});
+        assert!(needs_compaction(&events));
     }
 
     #[test]
@@ -441,5 +588,76 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[test]
+    fn native_preflight_preserves_decisions_across_successful_and_failed_rewrites() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(
+                temp.path(),
+                gyro_core::SessionOrigin::Desktop,
+                "Native history",
+            )
+            .unwrap();
+        let append = |kind, payload| {
+            store
+                .append_event(session.id, kind, "fixture", payload)
+                .unwrap();
+        };
+        let assert_decision = |expected| {
+            let events = store.read_events(session.id).unwrap();
+            assert_eq!(
+                should_compact_before_turn(
+                    85,
+                    ProviderAdapterKind::KimiAcp,
+                    "kimi",
+                    Some("k3"),
+                    Some(8_192),
+                    &PromptHistory::new(&events)
+                ),
+                expected,
+            );
+            assert_eq!(
+                should_compact_native_session(
+                    &store,
+                    session.id,
+                    85,
+                    "kimi",
+                    Some("k3"),
+                    Some(8_192)
+                )
+                .unwrap(),
+                expected,
+            );
+        };
+        let rewrite = |status| {
+            append(
+                SessionEventKind::SystemEvent,
+                json!({"kind":"provider-activity", "activityKind":"context",
+                "activityId":"context-compaction-test", "status":status, "contextUsage":{"inputTokens":8_000}}),
+            );
+        };
+        assert_decision(false);
+        append(
+            SessionEventKind::AssistantMessage,
+            json!({"contextUsage":{"inputTokens":7_500}}),
+        );
+        assert_decision(true);
+        rewrite("failed");
+        assert_decision(true);
+        rewrite("done");
+        assert_decision(false);
+        append(
+            SessionEventKind::AssistantMessage,
+            json!({"providerId":"kimi", "modelId":"other", "contextUsage":{"inputTokens":8_000}}),
+        );
+        assert_decision(false);
+        append(
+            SessionEventKind::CommandOutput,
+            json!({"stdout":"detail café\n".repeat(2_500)}),
+        );
+        assert_decision(true);
     }
 }

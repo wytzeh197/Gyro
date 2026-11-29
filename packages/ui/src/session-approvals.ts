@@ -22,17 +22,17 @@ function turnId(event: SessionEvent) {
 }
 
 function latestNativeTurnEvents(events: SessionEvent[]) {
-  events = events.filter(Boolean);
-  const start = events.findLastIndex((event) => event.kind === "user-message");
+  const start = events.findLastIndex((event) => event?.kind === "user-message");
   if (start < 0 || payloadOf(events[start]!).historical === true) return [];
   const currentTurnId = turnId(events[start]!) ?? events[start]!.id;
-  return events
-    .slice(start)
-    .filter(
-      (event) =>
-        payloadOf(event).historical !== true &&
-        (!turnId(event) || turnId(event) === currentTurnId),
-    );
+  const currentTurn: SessionEvent[] = [];
+  for (let index = start; index < events.length; index++) {
+    const event = events[index];
+    if (!event || payloadOf(event).historical === true) continue;
+    const owner = turnId(event);
+    if (!owner || owner === currentTurnId) currentTurn.push(event);
+  }
+  return currentTurn;
 }
 
 /** Provider requests expire with the run that was interrupted. File proposals stay reviewable. */
@@ -77,9 +77,9 @@ export function reconcileInterruptedProviderApprovals(events: SessionEvent[]) {
 
 /** Navigation reflects the latest turn's reconciled approvals, never imported history. */
 export function pendingSessionApprovals(events: SessionEvent[]) {
-  return pendingSubagentApprovals(
-    reconcileInterruptedProviderApprovals(latestNativeTurnEvents(events)),
-  );
+  const turn = latestNativeTurnEvents(events);
+  if (!turn.some((event) => event.kind === "approval-requested")) return [];
+  return pendingSubagentApprovals(reconcileInterruptedProviderApprovals(turn));
 }
 
 export function sessionApprovalCounts(
