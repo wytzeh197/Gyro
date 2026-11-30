@@ -1,8 +1,34 @@
 {
   "schema": "gyro.model-catalog.v1",
-  "revision": "2026-11-23.1",
+  "revision": "2026-11-30.4",
   "enabled": true,
   "rolloutPercentage": 100,
+  "retirements": [
+    {
+      "providerId": "openai",
+      "modelIds": ["gpt-5.5"],
+      "scope": "codex-chatgpt",
+      "retiredAt": "2026-10-14",
+      "replacement": "gpt-6.2-sol",
+      "source": "https://learn.chatgpt.com/docs/models#deprecated-codex-models"
+    },
+    {
+      "providerId": "antigravity",
+      "modelIds": ["gemini-4-argon"],
+      "scope": "provider",
+      "retiredAt": "2026-12-01",
+      "replacement": "gemini-4-carbon",
+      "source": "https://antigravity.google/docs/models"
+    },
+    {
+      "providerId": "antigravity",
+      "modelIds": ["gemini-3.8-flash"],
+      "scope": "provider",
+      "retiredAt": "2026-12-01",
+      "replacement": "gemini-4-hydrogen",
+      "source": "https://antigravity.google/docs/models"
+    }
+  ],
   "models": [
     {
       "providerId": "openai",
@@ -59,12 +85,12 @@
       "providerId": "anthropic",
       "id": "claude-fable-5-2",
       "displayName": "Claude Fable 5.2",
-      "description": "Claude Code. Demanding reasoning and long-running agentic work.",
+      "description": "Claude Code. Demanding reasoning and long-running agentic work. Included on Max, Ultra, and Team Premium up to half the weekly limit. On Pro and Team Standard it bills to usage credits.",
       "minClientRevision": 1,
       "insertBefore": "claude-fable-5-1",
-      "contextWindowTokens": 200000,
+      "contextWindowTokens": 1000000,
       "supportedReasoningEfforts": ["low", "medium", "high", "xhigh", "max"],
-      "defaultReasoningEffort": "high"
+      "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "anthropic",
@@ -228,12 +254,12 @@
       "providerId": "openrouter",
       "id": "google/gemini-4-neon",
       "displayName": "Gemini 4 Neon",
-      "description": "OpenRouter API. Google's fast Gemini 4 model for coding and agentic work. Antigravity serves 512K on its own connection.",
+      "description": "OpenRouter API. Google's fast Gemini 4 model for coding and agentic work. Antigravity also serves 1M on its own connection.",
       "minClientRevision": 2,
       "insertBefore": "google/gemini-3.8-flash",
       "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"],
-      "defaultReasoningEffort": "high"
+      "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "openrouter",
@@ -266,7 +292,7 @@
       "insertBefore": "google/gemini-3.8-flash",
       "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"],
-      "defaultReasoningEffort": "high"
+      "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "openrouter",
@@ -312,21 +338,51 @@
       "providerId": "kimi",
       "id": "k3.1-pro",
       "displayName": "Kimi K3.1 Pro",
-      "description": "Kimi Code. Flagship of the K3.1 series. Up to 1M context on Pro and Allegretto; Plus and Moderato stay at 262,144. Thinking is required.",
+      "description": "Kimi Code. Flagship of the K3.1 series. Plus and above, or legacy Moderato and above. Context is 262,144 on Plus and Moderato, and 1,048,576 on Pro, Max, Ultra, and legacy Allegretto and above. Thinking is required.",
       "minClientRevision": 2,
       "insertBefore": "k3",
       "contextWindowTokens": 262144,
       "supportedReasoningEfforts": ["low", "high", "max"],
-      "defaultReasoningEffort": "max"
+      "defaultReasoningEffort": "high"
     },
     {
       "providerId": "kimi",
       "id": "k3.1-pro-highspeed",
       "displayName": "Kimi K3.1 Pro Highspeed",
-      "description": "Kimi Code. The same K3.1 Pro model, about 2-3x faster. Pro and Allegretto only, with a 1,048,576 context window.",
+      "description": "Kimi Code. The same K3.1 Pro model, about 2-3x faster. Pro, Max, and Ultra, and legacy Allegretto and above. Context is 1,048,576.",
       "minClientRevision": 2,
       "insertBefore": "k3",
       "contextWindowTokens": 1048576,
+      "supportedReasoningEfforts": ["low", "high", "max"],
+      "defaultReasoningEffort": "high"
+    },
+    {
+      "providerId": "kimi",
+      "id": "k3-256k",
+      "displayName": "Kimi K3 256K",
+      "description": "Kimi Code. Fixed 262,144 context version of K3. Plus and above, or legacy Moderato and above. Uses less quota than k3.",
+      "minClientRevision": 2,
+      "contextWindowTokens": 262144,
+      "supportedReasoningEfforts": ["low", "high", "max"],
+      "defaultReasoningEffort": "high"
+    },
+    {
+      "providerId": "kimi",
+      "id": "kimi-for-coding",
+      "displayName": "Kimi K2.8 Preview",
+      "description": "Kimi Code. K2.8 Preview for code completion and routine development. Plus and above, or legacy Moderato and above. Context is 1,048,576.",
+      "minClientRevision": 2,
+      "contextWindowTokens": 1048576,
+      "supportedReasoningEfforts": ["low", "high", "max"],
+      "defaultReasoningEffort": "max"
+    },
+    {
+      "providerId": "kimi",
+      "id": "kimi-for-coding-highspeed",
+      "displayName": "Kimi K2.7 Code Highspeed",
+      "description": "Kimi Code. K2.7 Code Highspeed, about 5-6x faster. Pro, Max, and Ultra, and legacy Allegretto and above. Context is 262,144.",
+      "minClientRevision": 2,
+      "contextWindowTokens": 262144,
       "supportedReasoningEfforts": ["low", "high", "max"],
       "defaultReasoningEffort": "max"
     },
@@ -365,27 +421,19 @@
       "providerId": "antigravity",
       "id": "gemini-4-neon",
       "displayName": "Gemini 4 Neon",
-      "description": "Antigravity CLI. Google's flagship coding model and the default for new Antigravity chats. Google AI Pro, Ultra and Enterprise.",
+      "description": "Antigravity CLI. Flagship coding model on paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise. Not on Free or Google AI Plus. Hydrogen is the default on those plans.",
       "minClientRevision": 1,
-      "contextWindowTokens": 512000,
+      "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"],
-      "defaultReasoningEffort": "high"
+      "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "antigravity",
       "id": "gemini-4-carbon",
       "displayName": "Gemini 4 Carbon",
-      "description": "Antigravity CLI. Deepest planning and reasoning. Google AI Ultra and Enterprise.",
+      "description": "Antigravity CLI. Deepest planning and reasoning. Paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise. Not on Free or Google AI Plus.",
       "minClientRevision": 1,
-      "supportedReasoningEfforts": ["low", "medium", "high"],
-      "defaultReasoningEffort": "medium"
-    },
-    {
-      "providerId": "antigravity",
-      "id": "gemini-4-argon",
-      "displayName": "Gemini 4 Argon",
-      "description": "Antigravity CLI. Balanced planner for longer tasks. Google AI Pro, Ultra and Enterprise.",
-      "minClientRevision": 1,
+      "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high"],
       "defaultReasoningEffort": "medium"
     },
@@ -393,45 +441,30 @@
       "providerId": "antigravity",
       "id": "gemini-4-hydrogen",
       "displayName": "Gemini 4 Hydrogen",
-      "description": "Antigravity CLI. Fast implementer for well-scoped edits. Available through Antigravity.",
+      "description": "Antigravity CLI. Fast implementer for everyday coding. Every plan, including Free and Google AI Plus, and the default on Free, Plus, and a standard Pro trial.",
       "minClientRevision": 1,
+      "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"],
-      "defaultReasoningEffort": "high"
+      "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "antigravity",
-      "id": "gemini-3.8-flash",
-      "displayName": "Gemini 3.8 Flash",
-      "description": "Antigravity CLI. Fast and light. Every Antigravity plan.",
+      "id": "gemini-4-argon",
+      "displayName": "Gemini 4 Argon",
+      "description": "Antigravity CLI. Balanced planner. Paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise until it leaves on November 30, 2026.",
       "minClientRevision": 1,
+      "contextWindowTokens": 1048576,
       "supportedReasoningEfforts": ["low", "medium", "high"],
       "defaultReasoningEffort": "medium"
     },
     {
       "providerId": "antigravity",
-      "id": "gemini-3.1-pro-preview",
-      "displayName": "Gemini 3.1 Pro",
-      "description": "Antigravity CLI. Previous-generation Pro model.",
+      "id": "gemini-3.8-flash",
+      "displayName": "Gemini 3.8 Flash",
+      "description": "Antigravity CLI. Previous-generation Flash model on every plan until it leaves on November 30, 2026.",
       "minClientRevision": 1,
-      "supportedReasoningEfforts": ["low", "high"],
-      "defaultReasoningEffort": "high"
-    },
-    {
-      "providerId": "antigravity",
-      "id": "claude-opus-5-5",
-      "displayName": "Claude Opus 5.5 (Thinking)",
-      "description": "Antigravity CLI. Anthropic's Opus through Antigravity. Enterprise needs administrator opt-in.",
-      "minClientRevision": 1,
-      "supportedReasoningEfforts": ["low", "medium", "high", "max"],
-      "defaultReasoningEffort": "medium"
-    },
-    {
-      "providerId": "antigravity",
-      "id": "claude-sonnet-5-5",
-      "displayName": "Claude Sonnet 5.5 (Thinking)",
-      "description": "Antigravity CLI. Anthropic's Sonnet through Antigravity. Enterprise needs administrator opt-in.",
-      "minClientRevision": 1,
-      "supportedReasoningEfforts": ["low", "medium", "high", "max"],
+      "contextWindowTokens": 1000000,
+      "supportedReasoningEfforts": ["low", "medium", "high"],
       "defaultReasoningEffort": "medium"
     }
   ]
