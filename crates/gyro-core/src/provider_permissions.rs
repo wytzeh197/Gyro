@@ -138,9 +138,9 @@ pub fn approve_for_me_path_is_sensitive(path: &str) -> bool {
         return true;
     }
     // Check `.config/gh` and `.config/gcloud` anywhere in the path.
-    segments.windows(2).any(|pair| {
-        pair[0] == ".config" && matches!(pair[1], "gh" | "gcloud" | "op" | "1password")
-    })
+    segments
+        .windows(2)
+        .any(|pair| pair[0] == ".config" && matches!(pair[1], "gh" | "gcloud" | "op" | "1password"))
 }
 
 /// Reading a file under Approve for Me only prompts when the target (or its
@@ -167,10 +167,7 @@ pub fn approve_for_me_path_read_requires_prompt(path: &str) -> bool {
 /// Workspace-aware read check: resolves relative paths against `workspace` and
 /// inspects symlink targets so a workspace symlink pointing to a sensitive file
 /// still prompts.
-pub fn approve_for_me_path_read_requires_prompt_in_workspace(
-    path: &str,
-    workspace: &Path,
-) -> bool {
+pub fn approve_for_me_path_read_requires_prompt_in_workspace(path: &str, workspace: &Path) -> bool {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return true;
@@ -229,11 +226,17 @@ fn canonicalize_with_existing_ancestor(path: &Path) -> Option<std::path::PathBuf
 
 fn path_is_inside_temp_dir(resolved: &Path) -> bool {
     let temp_dir = std::env::temp_dir();
-    let canon_temp = std::fs::canonicalize(&temp_dir).unwrap_or_else(|_| normalize_lexical(&temp_dir));
+    let canon_temp =
+        std::fs::canonicalize(&temp_dir).unwrap_or_else(|_| normalize_lexical(&temp_dir));
     if resolved.starts_with(&canon_temp) || resolved.starts_with(normalize_lexical(&temp_dir)) {
         return true;
     }
-    for prefix in ["/tmp", "/private/tmp", "/var/folders", "/private/var/folders"] {
+    for prefix in [
+        "/tmp",
+        "/private/tmp",
+        "/var/folders",
+        "/private/var/folders",
+    ] {
         if resolved.starts_with(Path::new(prefix)) {
             return true;
         }
@@ -262,7 +265,9 @@ fn resolve_absolute_or_home_path(trimmed: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let candidate = Path::new(trimmed);
-    candidate.is_absolute().then(|| normalize_lexical(candidate))
+    candidate
+        .is_absolute()
+        .then(|| normalize_lexical(candidate))
 }
 
 fn resolve_candidate_path(path: &str, workspace: &Path) -> Option<std::path::PathBuf> {
@@ -632,7 +637,10 @@ fn command_segment_requires_prompt(tokens: &[String], workspace: &Path, depth: u
     let args = &tokens[idx + 1..];
 
     // 0. Nested shell wrappers (`sh -c`, `bash -lc`, `eval`, `xargs`).
-    if matches!(prog.as_str(), "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh") {
+    if matches!(
+        prog.as_str(),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh"
+    ) {
         if let Some(pos) = args
             .iter()
             .position(|arg| matches!(arg.as_str(), "-c" | "-lc" | "-ic" | "-ec" | "-xc"))
@@ -750,7 +758,10 @@ fn command_segment_requires_prompt(tokens: &[String], workspace: &Path, depth: u
         match (sub.as_deref(), action.as_deref()) {
             (
                 Some("pr"),
-                Some("create" | "merge" | "edit" | "comment" | "close" | "reopen" | "review" | "ready"),
+                Some(
+                    "create" | "merge" | "edit" | "comment" | "close" | "reopen" | "review"
+                    | "ready",
+                ),
             )
             | (
                 Some("issue"),
@@ -1043,8 +1054,9 @@ pub fn approve_for_me_acp_request_requires_prompt(
         return false;
     }
     match kind {
-        "command" => extract_command_from_acp_tool_call(tool_call)
-            .map_or(true, |cmd| approve_for_me_command_requires_prompt(&cmd, workspace)),
+        "command" => extract_command_from_acp_tool_call(tool_call).map_or(true, |cmd| {
+            approve_for_me_command_requires_prompt(&cmd, workspace)
+        }),
         "file-change" => {
             let mut paths = Vec::new();
             collect_paths_from_value(tool_call, &mut paths);
@@ -1070,8 +1082,9 @@ pub fn approve_for_me_acp_request_requires_prompt(
                 .any(|key| v.get(*key).is_some())
             });
             if has_raw_cmd {
-                return extract_command_from_acp_tool_call(tool_call)
-                    .map_or(true, |cmd| approve_for_me_command_requires_prompt(&cmd, workspace));
+                return extract_command_from_acp_tool_call(tool_call).map_or(true, |cmd| {
+                    approve_for_me_command_requires_prompt(&cmd, workspace)
+                });
             }
             let title = tool_call
                 .get("title")
@@ -1139,7 +1152,9 @@ pub fn approve_for_me_claude_request_requires_prompt(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|cmd| !cmd.is_empty())
-            .map_or(true, |cmd| approve_for_me_command_requires_prompt(cmd, workspace)),
+            .map_or(true, |cmd| {
+                approve_for_me_command_requires_prompt(cmd, workspace)
+            }),
         "KillShell" => false,
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
             let mut paths = Vec::new();
@@ -1160,9 +1175,9 @@ pub fn approve_for_me_claude_request_requires_prompt(
         "Glob" | "Grep" | "LS" => {
             let mut paths = Vec::new();
             collect_paths_from_value(input, &mut paths);
-            paths.iter().any(|path| {
-                approve_for_me_path_read_requires_prompt_in_workspace(path, workspace)
-            })
+            paths
+                .iter()
+                .any(|path| approve_for_me_path_read_requires_prompt_in_workspace(path, workspace))
         }
         "WebFetch" | "WebSearch" => false,
         name if name.starts_with("mcp__gyro_capabilities__") => false,
@@ -1408,7 +1423,10 @@ mod tests {
         ));
 
         // Writes inside workspace or temp are allowed unless sensitive; writes outside prompt.
-        assert!(!approve_for_me_path_write_requires_prompt("src/main.rs", ws));
+        assert!(!approve_for_me_path_write_requires_prompt(
+            "src/main.rs",
+            ws
+        ));
         assert!(!approve_for_me_path_write_requires_prompt(
             "/Users/alice/projects/gyro/src/main.rs",
             ws
@@ -1693,8 +1711,7 @@ mod tests {
         let normal = ws.join("main.rs");
         std::fs::write(&normal, "fn main() {}\n").unwrap();
         assert!(!approve_for_me_path_read_requires_prompt_in_workspace(
-            "main.rs",
-            &ws
+            "main.rs", &ws
         ));
         assert!(!approve_for_me_path_write_requires_prompt("main.rs", &ws));
     }

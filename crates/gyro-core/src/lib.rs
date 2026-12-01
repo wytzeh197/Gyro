@@ -264,3 +264,6 @@ pub use worktrees::{
 };
 
 pub mod provider_runtime;
+
+#[cfg(test)]
+mod upgrade_bench;

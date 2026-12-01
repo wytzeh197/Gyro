@@ -231,12 +231,8 @@ pub(super) fn remote_identity(interactive: bool) -> Result<Option<String>> {
     match silent {
         Ok(value) => Ok(value),
         Err(error) if interactive && error.is::<InteractionRequired>() => {
-            match read_remote_with_command(
-                reader_command()?,
-                true,
-                true,
-                INTERACTIVE_READ_DEADLINE,
-            ) {
+            match read_remote_with_command(reader_command()?, true, true, INTERACTIVE_READ_DEADLINE)
+            {
                 Ok(value) => Ok(value),
                 Err(_) => bail!("{LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL}"),
             }
@@ -577,13 +573,9 @@ mod tests {
 
     #[test]
     fn remote_identity_reader_uses_remote_access_error_and_marks_denials() {
-        let error = read_remote_with_command(
-            shell("sleep 10"),
-            false,
-            false,
-            Duration::from_millis(30),
-        )
-        .unwrap_err();
+        let error =
+            read_remote_with_command(shell("sleep 10"), false, false, Duration::from_millis(30))
+                .unwrap_err();
         assert_eq!(error.to_string(), REMOTE_IDENTITY_ACCESS_DETAIL);
         assert!(!error.to_string().contains("send again"));
         assert!(!error.is::<InteractionRequired>());

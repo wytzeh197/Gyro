@@ -1502,6 +1502,64 @@ fn recover_openrouter_usage(
     read_openrouter_receipt(&url, key, id, cancellation, OPENROUTER_RECEIPT_TIMEOUT)
 }
 
+fn receipt_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RUNTIME: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
+        std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .max_blocking_threads(1)
+                .thread_name("gyro-usage-receipt")
+                .enable_all()
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+/// One TLS client per destination class. Building a reqwest client constructs
+/// a rustls config; receipts used to pay that on every lookup. The caller's
+/// deadline still bounds the request. Loopback stays off the system proxy.
+pub(crate) fn receipt_client(loopback: bool) -> Option<&'static reqwest::Client> {
+    static LOCAL: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    static REMOTE: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let slot = if loopback { &LOCAL } else { &REMOTE };
+    slot.get_or_init(|| {
+        let runtime = receipt_runtime()?;
+        let _entered = runtime.enter();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(OPENROUTER_RECEIPT_TIMEOUT)
+            .timeout(OPENROUTER_RECEIPT_TIMEOUT);
+        let builder = if loopback {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        builder.build().ok()
+    })
+    .as_ref()
+}
+
+#[cfg(test)]
+pub(crate) fn build_receipt_client(loopback: bool) -> Option<reqwest::Client> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(OPENROUTER_RECEIPT_TIMEOUT)
+        .timeout(OPENROUTER_RECEIPT_TIMEOUT);
+    let builder = if loopback {
+        builder.no_proxy()
+    } else {
+        builder
+    };
+    builder.build().ok()
+}
+
 fn read_openrouter_receipt(
     url: &Url,
     key: &str,
@@ -1515,31 +1573,8 @@ fn read_openrouter_receipt(
     // Reuse a bounded runtime pool: dropping a per-lookup runtime can wait
     // indefinitely for platform DNS. No reader/watchdog is spawned per receipt;
     // dropping the lookup future cancels its headers/body and closes the client.
-    static RUNTIME: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
-        std::sync::OnceLock::new();
-    let runtime = RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .max_blocking_threads(1)
-                .thread_name("gyro-usage-receipt")
-                .enable_all()
-                .build()
-                .ok()
-        })
-        .as_ref()?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .connect_timeout(timeout)
-        .timeout(timeout);
-    let builder = if openai_compat_host_is_loopback(url) {
-        builder.no_proxy()
-    } else {
-        builder
-    };
-    let client = builder.build().ok()?;
+    let runtime = receipt_runtime()?;
+    let client = receipt_client(openai_compat_host_is_loopback(url))?;
     runtime.block_on(async {
         let lookup = async {
             let mut request = client

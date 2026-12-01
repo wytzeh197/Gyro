@@ -1987,7 +1987,11 @@ fn acp_model_discovery(session: &Value) -> AcpModelDiscovery {
         })
         .and_then(|option| option.get("currentValue"))
         .and_then(Value::as_str)
-        .or_else(|| session.pointer("/models/currentModelId").and_then(Value::as_str))
+        .or_else(|| {
+            session
+                .pointer("/models/currentModelId")
+                .and_then(Value::as_str)
+        })
         .and_then(|id| {
             if models.iter().any(|model| model.id == id) {
                 return Some(id.to_string());
@@ -3011,9 +3015,11 @@ fn classify_approval(tool_call: &Value) -> KimiAcpApprovalKind {
             .any(|part| header.contains(part))
     {
         KimiAcpApprovalKind::Command
-    } else if ["write", "edit", "delete", "move", "patch", "replace", "create"]
-        .iter()
-        .any(|part| header.contains(part))
+    } else if [
+        "write", "edit", "delete", "move", "patch", "replace", "create",
+    ]
+    .iter()
+    .any(|part| header.contains(part))
     {
         KimiAcpApprovalKind::FileChange
     } else {
@@ -7074,7 +7080,10 @@ done
             Some("medium")
         );
         assert_eq!(discovery.models[2].id, "gemini-pro-orchestrator-neon");
-        assert_eq!(discovery.models[2].supported_reasoning_efforts, Some(vec![]));
+        assert_eq!(
+            discovery.models[2].supported_reasoning_efforts,
+            Some(vec![])
+        );
         assert_eq!(super::acp_effort_config_id(&session), "thought_level");
     }
 }

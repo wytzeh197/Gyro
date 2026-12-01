@@ -177,10 +177,9 @@ pub fn fallback_context_window(provider_id: &str, model_id: Option<&str>) -> Opt
             let base = strip_antigravity_effort_suffix(model_id);
             match base {
                 // agy 1.5.20 usage_update size on 2026-11-30.
-                "gemini-4-neon"
-                | "gemini-4-carbon"
-                | "gemini-4-argon"
-                | "gemini-4-hydrogen" => 1_048_576,
+                "gemini-4-neon" | "gemini-4-carbon" | "gemini-4-argon" | "gemini-4-hydrogen" => {
+                    1_048_576
+                }
                 "gemini-3.8-flash"
                 | "gemini-3.7-flash"
                 | "gemini-3.6-flash"
