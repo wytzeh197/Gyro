@@ -4,16 +4,23 @@
   overflow: auto;
   padding: 0 12px 20px;
 }
+:root[data-theme] .gyro-sidebar .gyro-cli-sidebar-list {
+  padding: var(--gyro-space-comfortable) 0 20px;
+  border-top: 1px solid var(--gyro-border-soft);
+}
 :root .gyro-cli-sidebar-list .gyro-cli-back {
-  margin: 0 0 20px;
-  padding-inline: 10px;
+  height: calc(32px * var(--gyro-ui-scale, 1));
+  min-height: 32px;
+  margin: 0 0 var(--gyro-space-comfortable);
+  padding: 0 var(--gyro-space-standard);
+  gap: var(--gyro-space-standard);
   color: var(--gyro-muted);
 }
 :root .gyro-cli-list-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 8px;
+  padding: 0 var(--gyro-space-standard) 6px;
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
   font-weight: 500;
@@ -24,29 +31,32 @@
 }
 :root .gyro-cli-sidebar-item {
   position: relative;
-  margin: 4px 0;
+  margin: 2px 0;
 }
 :root .gyro-cli-sidebar-select {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--gyro-space-standard);
   width: 100%;
-  min-height: 58px;
-  padding: 10px 36px 10px 12px;
-  border: 1px solid transparent;
-  border-radius: var(--gyro-radius-md);
+  min-height: 46px;
+  padding: 7px 34px 7px var(--gyro-space-standard);
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
   background: transparent;
+  box-shadow: none;
   color: var(--gyro-muted);
   font: inherit;
   text-align: left;
 }
-:root .gyro-cli-sidebar-select:is(:hover, .is-active) {
-  background: var(--gyro-control-hover);
+:root .gyro-cli-sidebar-select:hover {
+  background: var(--gyro-shell-row-hover, var(--gyro-control-hover));
   color: var(--gyro-text);
 }
-:root .gyro-cli-sidebar-select.is-active {
-  border-color: var(--gyro-border-soft);
-  box-shadow: inset 2px 0 0 var(--gyro-accent);
+:root .gyro-cli-sidebar-select.is-active,
+:root .gyro-cli-sidebar-select.is-active:hover {
+  background: var(--gyro-row-selected, var(--gyro-control-hover));
+  color: var(--gyro-text);
+  box-shadow: none;
 }
 :root .gyro-cli-sidebar-select > :is(svg, .gyro-provider-logo) {
   flex: 0 0 16px;
@@ -114,8 +124,8 @@
   outline-offset: -2px;
 }
 :root[data-density="compact"] .gyro-cli-sidebar-select {
-  min-height: 50px;
-  padding-block: 6px;
+  min-height: 40px;
+  padding-block: 5px;
 }
 
 /* Higher specificity keeps these rules independent of legacy terminal overrides. */
@@ -211,6 +221,10 @@
 }
 :root[data-theme] .gyro-terminal-workspace .gyro-xterm-host {
   padding: 16px 20px;
+}
+:root[data-theme] .gyro-terminal-workspace .gyro-xterm-host .xterm-viewport {
+  overflow-y: auto !important;
+  scrollbar-gutter: auto;
 }
 @media (hover: none) {
   :root .gyro-cli-sidebar-close,

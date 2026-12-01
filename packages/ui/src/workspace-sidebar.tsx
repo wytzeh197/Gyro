@@ -171,10 +171,12 @@ export type IconComponent = typeof MessageSquare;
     too, so Workspace keeps the switch on the same pixel with its panel hidden. */
 export function PrimarySurfaceSwitch({
   isIdeSidebar,
+  isCliSidebar = false,
   onSelectSessions,
   onSelectWorkspace,
 }: {
   isIdeSidebar: boolean;
+  isCliSidebar?: boolean;
   onSelectSessions: () => void;
   onSelectWorkspace: () => void;
 }) {
@@ -185,7 +187,13 @@ export function PrimarySurfaceSwitch({
       value={isIdeSidebar ? "workspace" : "sessions"}
     >
       <SidebarModeRow
-        icon={<MessageSquare size={15} strokeWidth={1.5} />}
+        icon={
+          isCliSidebar ? (
+            <Terminal size={15} strokeWidth={1.5} />
+          ) : (
+            <MessageSquare size={15} strokeWidth={1.5} />
+          )
+        }
         label="Sessions"
         isActive={!isIdeSidebar}
         onClick={onSelectSessions}
@@ -1970,6 +1978,7 @@ export function WorkspaceSidebarContent({
             </button>
           </div>
           <PrimarySurfaceSwitch
+            isCliSidebar={isCliSidebar}
             isIdeSidebar={isIdeSidebar}
             onSelectSessions={onSelectSessions}
             onSelectWorkspace={() => onSelectWorkspaceLayout("code")}

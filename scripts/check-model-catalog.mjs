@@ -12,6 +12,11 @@ import {
   MODEL_CATALOG_CLIENT_REVISION,
 } from "../packages/ui/src/remote-model-catalog.ts";
 import {
+  isRetirementActive,
+  retiredModelReplacement,
+  upcomingModelRetirement,
+} from "../packages/ui/src/model-retirements.ts";
+import {
   providerCatalog,
   providersForConfig,
 } from "../packages/ui/src/provider-catalog.ts";
@@ -561,19 +566,57 @@ assert.throws(() =>
           },
         ],
       }).find((p) => p.id === retirement.providerId);
-      assert.ok(!normalized.models.some((m) => m.id === id), id);
-      assert.notEqual(normalized.defaultModelId, id, id);
-      assert.notEqual(normalized.selectedModelId, id, id);
-      applyModelCatalog(
-        parseModelCatalog(
+      const retiredAt = retirement.retiredAt
+        ? Date.parse(`${retirement.retiredAt}T00:00:00Z`)
+        : 0;
+      if (!retirement.retiredAt || isRetirementActive(retirement)) {
+        assert.ok(!normalized.models.some((m) => m.id === id), id);
+        assert.notEqual(normalized.defaultModelId, id, id);
+        assert.notEqual(normalized.selectedModelId, id, id);
+        applyModelCatalog(
+          parseModelCatalog(
+            document([{ ...entry, providerId: retirement.providerId, id }]),
+          ),
+          0,
+        );
+        assert.ok(
+          !source.models.some((m) => m.id === id),
+          "A stale remote catalog must not resurrect " + id,
+        );
+      } else {
+        assert.ok(normalized.models.some((m) => m.id === id), id);
+        assert.equal(normalized.selectedModelId, id, id);
+        assert.deepEqual(
+          upcomingModelRetirement(
+            retirement.providerId,
+            id,
+            false,
+            retiredAt - 60_000,
+          ),
+          {
+            retiredAt: retirement.retiredAt,
+            replacement: retirement.replacement,
+          },
+        );
+        assert.equal(
+          retiredModelReplacement(retirement.providerId, id, false, retiredAt),
+          retirement.replacement,
+          `${id} retires on ${retirement.retiredAt}`,
+        );
+        const scheduled = parseModelCatalog(
           document([{ ...entry, providerId: retirement.providerId, id }]),
-        ),
-        0,
-      );
-      assert.ok(
-        !source.models.some((m) => m.id === id),
-        "A stale remote catalog must not resurrect " + id,
-      );
+        );
+        applyModelCatalog(scheduled, 0, retiredAt - 60_000);
+        assert.ok(
+          source.models.some((m) => m.id === id),
+          `${id} stays listed until ${retirement.retiredAt}`,
+        );
+        applyModelCatalog(scheduled, 0, retiredAt);
+        assert.ok(
+          !source.models.some((m) => m.id === id),
+          `${id} leaves on ${retirement.retiredAt}`,
+        );
+      }
       reset();
       if (retirement.scope === "codex-chatgpt") {
         const api = providersForConfig({
@@ -604,10 +647,98 @@ assert.throws(() =>
     }).find((p) => p.id === "openrouter").selectedModelId,
     "deepseek/deepseek-chat",
   );
-  assert.ok(
-    provider.models.some((m) => m.id === "gpt-5.5"),
+  assert.equal(
+    retiredModelReplacement(
+      "openai",
+      "gpt-5.5",
+      false,
+      Date.parse("2026-10-13T23:59:59Z"),
+    ),
+    undefined,
     "October 14 retirement must not remove October 13 access",
   );
+  assert.deepEqual(
+    upcomingModelRetirement(
+      "openai",
+      "gpt-5.5",
+      false,
+      Date.parse("2026-10-13T12:00:00Z"),
+    ),
+    { retiredAt: "2026-10-14", replacement: "gpt-6.2-sol" },
+  );
+  assert.equal(
+    retiredModelReplacement(
+      "openai",
+      "gpt-5.5",
+      false,
+      Date.parse("2026-10-14T00:00:00Z"),
+    ),
+    "gpt-6.2-sol",
+    "October 14 retirement activates automatically on the sunset date",
+  );
+  // Remote retirements can retire a bundled model without an app release,
+  // respect future dates, and roll back cleanly when removed or disabled.
+  {
+    const sunsetDoc = document([], {
+      revision: "retire.1",
+      retirements: [
+        {
+          providerId: "openai",
+          modelIds: ["gpt-5.6-luna"],
+          scope: "provider",
+          retiredAt: "2027-01-15",
+          replacement: "gpt-6.1-sol",
+        },
+      ],
+    });
+    applyModelCatalog(
+      parseModelCatalog(sunsetDoc),
+      0,
+      Date.parse("2027-01-14T12:00:00Z"),
+    );
+    assert.ok(
+      provider.models.some((m) => m.id === "gpt-5.6-luna"),
+      "Future remote retirement stays available until its sunset date",
+    );
+    applyModelCatalog(
+      parseModelCatalog(sunsetDoc),
+      0,
+      Date.parse("2027-01-15T00:00:00Z"),
+    );
+    assert.ok(
+      !provider.models.some((m) => m.id === "gpt-5.6-luna"),
+      "Remote retirement removes a bundled model on its sunset date",
+    );
+    // Rolling back restores the bundled model immediately.
+    reset();
+    assert.ok(provider.models.some((m) => m.id === "gpt-5.6-luna"));
+  }
+  // Antigravity remote catalog refuses non-Gemini models (Claude/GPT/default).
+  {
+    const agy = providerCatalog.find((p) => p.id === "antigravity");
+    applyModelCatalog(
+      parseModelCatalog(
+        document([
+          {
+            ...entry,
+            providerId: "antigravity",
+            id: "claude-opus-5-5",
+            displayName: "Claude Opus 5.5",
+          },
+          {
+            ...entry,
+            providerId: "antigravity",
+            id: "gemini-4-neon",
+            displayName: "Gemini 4 Neon",
+          },
+        ]),
+      ),
+      0,
+    );
+    assert.ok(!agy.models.some((m) => m.id === "claude-opus-5-5"));
+    assert.ok(agy.models.some((m) => m.id === "gemini-4-neon"));
+    reset();
+  }
   const native = readRepoSource(
     new URL(
       "../apps/desktop/src-tauri/src/providers/retry.rs",
@@ -767,7 +898,10 @@ assert.equal(
       "utf8",
     ),
   );
-  applyModelCatalog(published, 0);
+  // November 30 is the day Google still listed Argon and 3.8 Flash.
+  // Their December 1 retirement is checked below, so this snapshot
+  // does not depend on the calendar day the script runs.
+  applyModelCatalog(published, 0, Date.parse("2026-11-30T12:00:00Z"));
   const rows = providerCatalog.flatMap((provider) =>
     provider.models.map((model) => ({
       providerId: provider.id,
@@ -859,41 +993,39 @@ assert.equal(
       ],
     },
     {
-      // Antigravity publishes 512K for Neon and no window for the other
-      // Gemini 4 models; OpenRouter's 1M must not be shown there.
+      // agy 1.5.20 reports usage_update size 1048576 for Gemini 4.
+      // Gemini 3.8 Flash stays at the earlier 1000000 baseline.
       name: "Gemini 4 Neon",
       rows: [
-        ["antigravity", "gemini-4-neon", "cli", 512_000],
+        ["antigravity", "gemini-4-neon", "cli", 1_048_576],
         ["openrouter", "google/gemini-4-neon", "api", 1_048_576],
       ],
     },
     {
       name: "Gemini 4 Carbon",
       rows: [
-        ["antigravity", "gemini-4-carbon", "cli", null],
+        ["antigravity", "gemini-4-carbon", "cli", 1_048_576],
         ["openrouter", "google/gemini-4-carbon", "api", 1_048_576],
       ],
     },
     {
       name: "Gemini 4 Argon",
       rows: [
-        ["antigravity", "gemini-4-argon", "cli", null],
+        ["antigravity", "gemini-4-argon", "cli", 1_048_576],
         ["openrouter", "google/gemini-4-argon", "api", 1_048_576],
       ],
     },
     {
       name: "Gemini 4 Hydrogen",
       rows: [
-        ["antigravity", "gemini-4-hydrogen", "cli", null],
+        ["antigravity", "gemini-4-hydrogen", "cli", 1_048_576],
         ["openrouter", "google/gemini-4-hydrogen", "api", 1_048_576],
       ],
     },
     {
-      // Google publishes no window for Antigravity's Flash; OpenRouter's
-      // 1M must not be shown there.
       name: "Gemini 3.8 Flash",
       rows: [
-        ["antigravity", "gemini-3.8-flash", "cli", null],
+        ["antigravity", "gemini-3.8-flash", "cli", 1_000_000],
         ["openrouter", "google/gemini-3.8-flash", "api", 1_048_576],
       ],
     },
@@ -947,6 +1079,17 @@ assert.equal(
     rows.some((row) => row.providerId === "xai" && row.id === "grok-4.3"),
     false,
     "Grok 4.3 is not a Grok Build CLI model",
+  );
+  applyModelCatalog(published, 0, Date.parse("2026-12-01T00:00:00Z"));
+  const antigravity = providerCatalog.find((p) => p.id === "antigravity");
+  assert.ok(!antigravity.models.some((model) => model.id === "gemini-4-argon"));
+  assert.ok(!antigravity.models.some((model) => model.id === "gemini-3.8-flash"));
+  assert.ok(antigravity.models.some((model) => model.id === "gemini-4-carbon"));
+  assert.ok(antigravity.models.some((model) => model.id === "gemini-4-hydrogen"));
+  const openrouter = providerCatalog.find((p) => p.id === "openrouter");
+  assert.ok(openrouter.models.some((model) => model.id === "google/gemini-4-argon"));
+  assert.ok(
+    openrouter.models.some((model) => model.id === "google/gemini-3.8-flash"),
   );
 }
 

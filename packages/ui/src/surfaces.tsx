@@ -202,6 +202,7 @@ import {
   isChatQuestionDismissed,
   setChatQuestionDismissed,
   subscribeChatQuestionDismissals,
+  isCommitQuestionDecision,
   latestChatQuestions,
   parseChatAnswers,
 } from "./chat-questions";
@@ -295,6 +296,7 @@ import {
   type RenderScheduleIndex,
 } from "./scheduled-work.ts";
 import {
+  SettingsChoice,
   SettingsGroup,
   SettingsEmptyState,
   SettingsMore,
@@ -990,6 +992,9 @@ type AppChromeProps = {
   };
   onProviderReadinessAction?: () => void;
   workspaceSidebarHidden?: boolean;
+  /** Focused chat companion, toggled from the hidden-sidebar title strip. */
+  companionDockOpen?: boolean;
+  onToggleCompanionDock?: () => void;
   workspaceSidebarWidth?: number;
   /** Saved width of the Sessions sidebar outside the code view. */
   chatSidebarWidth?: number;
@@ -1462,6 +1467,12 @@ const settingsSearchEntries: SettingsSearchEntry[] = [
     section: "permissions",
     label: "Permissions",
     detail: "Agent approvals and workspace protection",
+  },
+  {
+    section: "permissions",
+    label: "Default access mode",
+    detail: "Choose the default permission mode for new chats",
+    keywords: "ask approval approve for me full access default mode permissions",
   },
   {
     section: "permissions",
@@ -2068,6 +2079,8 @@ export function AppChrome({
   providerReadinessNotice,
   onProviderReadinessAction,
   workspaceSidebarHidden,
+  companionDockOpen = false,
+  onToggleCompanionDock,
   workspaceSidebarWidth,
   chatSidebarWidth,
   onSelectSession: selectLocalSession,
@@ -2787,6 +2800,27 @@ export function AppChrome({
         onSelectView={onSelectIdeView}
         onShowSidebar={() => setIsSidebarHidden(false)}
       />
+      {isSidebarHidden &&
+      !isCompactNavigationOpen &&
+      activeDestination === "workspace" &&
+      activeWorkspaceLayout === "thread" &&
+      onToggleCompanionDock ? (
+        <button
+          aria-label={companionDockOpen ? "Hide companion" : "Show companion"}
+          aria-pressed={companionDockOpen}
+          className="gyro-titlebar-side-panel"
+          data-tour={companionDockOpen ? undefined : "panel.launcher"}
+          onClick={onToggleCompanionDock}
+          title={companionDockOpen ? "Hide companion" : "Show companion"}
+          type="button"
+        >
+          {companionDockOpen ? (
+            <PanelRight aria-hidden="true" size={16} strokeWidth={1.5} />
+          ) : (
+            <PanelRightClosed aria-hidden="true" size={16} strokeWidth={1.5} />
+          )}
+        </button>
+      ) : null}
       {isSidebarHidden && !isCompactNavigationOpen ? (
         <div className="gyro-sidebar-restore-cluster">
           <div className="gyro-sidebar-window-actions">
@@ -18794,6 +18828,7 @@ export type SettingsSurfaceProps = {
   onMenuBarVisibilityChange?: (visible: boolean) => void;
   onSectionChange?: (section: SettingsSectionId) => void;
   onConfigChange?: (config: GyroConfig) => void;
+  onDefaultApprovalModeChange?: (mode: import("./types").ApprovalMode) => void;
   onEfficiencyChange?: (
     value: import("./types").EfficiencyConfig,
   ) => Promise<void>;
@@ -19153,6 +19188,7 @@ export function SettingsSurface({
   onMenuBarVisibilityChange,
   onSectionChange,
   onConfigChange,
+  onDefaultApprovalModeChange,
   onEfficiencyChange,
   onEfficiencyRoute,
   onCheckForUpdates,
@@ -20443,20 +20479,62 @@ export function SettingsSurface({
             </SettingsSection>
           ) : null}
 
-          {activeSection === "permissions" ? (
+          {activeSection === "permissions" ? (() => {
+            const defaultApprovalMode = approvalModeForConfig(config);
+            const defaultApprovalDetail =
+              defaultApprovalMode === "direct"
+                ? "New chats start in Full Access with unrestricted file and network access. Plan, Council, Goal, and unattended runs stay bounded."
+                : defaultApprovalMode === "auto"
+                  ? "New chats start in Approve for Me. Routine work runs without prompts; switching mode in a chat only overrides that chat."
+                  : defaultApprovalMode === "custom"
+                    ? "Using custom command and file-edit approval switches below. Switching mode in a chat only overrides that chat."
+                    : "New chats start in Ask for Approval. Switching mode in a chat’s composer only overrides that chat.";
+            const applyDefaultApprovalMode = (value: string) => {
+              if (value !== "gated" && value !== "auto" && value !== "direct") return;
+              if (onDefaultApprovalModeChange) {
+                onDefaultApprovalModeChange(value);
+                return;
+              }
+              onConfigChange?.({
+                ...config,
+                requireCommandApproval: value === "gated",
+                requireFileEditApproval: value === "gated",
+                fullAccess: value === "direct",
+              });
+            };
+            return (
             <SettingsSection
               icon={LockKeyhole}
               title="Permissions"
-              description="Choose when Gyro asks before running commands or editing files."
+              description="Choose the default access mode for new chats and when Gyro asks before running commands or editing files."
             >
               <SettingsGroup id="agent-approvals" label="Agent approvals">
+                <SettingsRow
+                  label="Default access mode"
+                  detail={defaultApprovalDetail}
+                >
+                  <SettingsChoice
+                    aria-label="Default access mode"
+                    disabled={!onDefaultApprovalModeChange && !onConfigChange}
+                    value={defaultApprovalMode}
+                    onValueChange={applyDefaultApprovalMode}
+                    options={[
+                      { value: "gated", label: APPROVAL_MODE_LABELS.gated },
+                      { value: "auto", label: APPROVAL_MODE_LABELS.auto },
+                      { value: "direct", label: APPROVAL_MODE_LABELS.direct },
+                      ...(defaultApprovalMode === "custom"
+                        ? [{ value: "custom", label: "Custom", disabled: true }]
+                        : []),
+                    ]}
+                  />
+                </SettingsRow>
                 <SettingsRow
                   label="Ask before running commands"
                   detail="Ask before the configured provider runs commands."
                 >
                   <SettingsSwitch
                     label="Require command approval"
-                    checked={config.requireCommandApproval}
+                    checked={!config.fullAccess && config.requireCommandApproval}
                     onChange={(checked) =>
                       onConfigChange?.({
                         ...config,
@@ -20472,7 +20550,7 @@ export function SettingsSurface({
                 >
                   <SettingsSwitch
                     label="Require file edit approval"
-                    checked={config.requireFileEditApproval}
+                    checked={!config.fullAccess && config.requireFileEditApproval}
                     onChange={(checked) =>
                       onConfigChange?.({
                         ...config,
@@ -20562,7 +20640,8 @@ export function SettingsSurface({
                 </SettingsGroup>
               }
             </SettingsSection>
-          ) : null}
+            );
+          })() : null}
 
           {activeSection === "updates" ? (
             <SettingsSection
@@ -20921,9 +21000,13 @@ export function SettingsPanel({ config }: SettingsPanelProps) {
           <ShieldCheck size={15} />
           <span>Approvals</span>
           <strong>
-            {config.requireCommandApproval && config.requireFileEditApproval
-              ? "required"
-              : "custom"}
+            {config.fullAccess
+              ? APPROVAL_MODE_LABELS.direct
+              : config.requireCommandApproval && config.requireFileEditApproval
+                ? "required"
+                : !config.requireCommandApproval && !config.requireFileEditApproval
+                  ? APPROVAL_MODE_LABELS.auto
+                  : "custom"}
           </strong>
         </div>
         <div>
@@ -22146,48 +22229,49 @@ function approvalModeForConfig(config: GyroConfig) {
  * `grok.rs`, `antigravity_cli.rs`, and the capability broker.
  */
 function providerApprovalDetails(providerId: ProviderId | undefined) {
-  const gyroTools =
-    "Gyro runs bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts. HTTPS commands, deletes, and Git commits still ask.";
+  const stillAsks =
+    "Sensitive files, writes outside the project, pushes/publishes, and system commands still ask.";
+  const gyroTools = `Gyro runs workspace file and local Git ops, bounded and HTTPS commands, tasks, tests, terminals, web fetch, and browser checks without prompts. ${stillAsks}`;
   switch (providerId) {
     case "openai":
       return {
         gated: "Ask before commands and file edits in this workspace",
-        auto: "Codex works in the workspace sandbox without prompts. Commands that leave the sandbox are blocked; edits outside it still ask.",
+        auto: `Codex works in the workspace sandbox with network access and auto-approves routine work. ${stillAsks}`,
       };
     case "anthropic":
       return {
         gated: "Ask before commands and file edits in this workspace",
-        auto: "Claude's auto mode runs routine work without prompts. Anything outside it still asks.",
+        auto: `Claude runs routine edits, commands, web access, and non-sensitive reads without prompts. ${stillAsks}`,
       };
     case "xai":
       return {
         gated: "Ask before Grok's commands and file edits",
-        auto: "Grok runs routine work in the workspace sandbox without prompts. Anything outside it still asks.",
+        auto: `Grok runs routine work in the workspace sandbox without prompts. ${stillAsks}`,
       };
     case "kimi":
       return {
         gated: "Ask before Kimi's commands and file edits",
-        auto: "Kimi's auto mode runs safe operations without prompts. Anything it escalates still asks.",
+        auto: `Kimi runs routine edits, commands, and reads without prompts. ${stillAsks}`,
       };
     case "gemini":
       return {
         gated: "Ask before Gemini's commands and file edits",
-        auto: "Gemini works in its sandbox, and Gyro approves its tool requests without prompts.",
+        auto: `Gemini works in its sandbox, and Gyro auto-approves routine requests without prompts. ${stillAsks}`,
       };
     case "cursor":
       return {
         gated: "Ask before Cursor's commands and file edits",
-        auto: "Cursor works in its sandbox without prompts. Anything that needs to leave the sandbox still asks.",
+        auto: `Cursor works in its sandbox and auto-approves routine work without prompts. ${stillAsks}`,
       };
     case "antigravity":
       return {
         gated: "Ask before Antigravity's commands and file edits",
-        auto: "Antigravity runs routine edits and safe commands in Google's sandbox without prompts. Anything it escalates still asks.",
+        auto: `Antigravity runs routine edits, commands, and reads in Google's sandbox without prompts. ${stillAsks}`,
       };
     case "opencode":
       return {
         gated: "Ask before OpenCode's commands and file edits",
-        auto: "OpenCode edits and reads the project without prompts. Shell commands, web access, and paths outside the project still ask.",
+        auto: `OpenCode runs project edits, reads, web access, and routine shell commands without prompts. ${stillAsks}`,
       };
     default:
       // Ollama, DeepSeek, Mistral, OpenRouter, and custom providers have no
@@ -26840,7 +26924,7 @@ type AssistantResponseBlock =
   | { kind: "quote"; lines: string[] }
   | { kind: "commands"; items: string[] }
   | AssistantResponseHeading
-  | { kind: "list"; items: string[] }
+  | { kind: "list"; items: string[]; depth?: number }
   | { kind: "ordered-list"; items: string[]; start: number }
   | {
       align: AssistantResponseTableAlign[];
@@ -26888,7 +26972,8 @@ export function AssistantResponse({
   const artifacts = useMemo(
     () =>
       chatArtifactsFromEvent(event).filter(
-        (artifact) => artifact.kind !== "completion",
+        (artifact) =>
+          artifact.kind !== "completion" && !isCommitQuestionDecision(artifact),
       ),
     [event],
   );
@@ -27318,7 +27403,11 @@ function AssistantResponseBlockView({
       : block.items;
     if (items.length === 0) return null;
     return (
-      <ul>
+      <ul
+        className={
+          block.depth ? `is-nested is-depth-${block.depth}` : undefined
+        }
+      >
         {items.map((item, index) => (
           <li key={`${item}-${index}`}>
             {inline(item)}
@@ -27553,6 +27642,7 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
   const blocks: AssistantResponseBlock[] = [];
   const paragraphLines: string[] = [];
   const listItems: string[] = [];
+  let listDepth = 0;
   const orderedListItems: string[] = [];
   let orderedListStart = 1;
   const commandItems: string[] = [];
@@ -27574,8 +27664,13 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
     if (listItems.length === 0) {
       return;
     }
-    blocks.push({ kind: "list", items: [...listItems] });
+    blocks.push(
+      listDepth > 0
+        ? { kind: "list", items: [...listItems], depth: listDepth }
+        : { kind: "list", items: [...listItems] },
+    );
     listItems.length = 0;
+    listDepth = 0;
   };
   const flushOrderedList = () => {
     if (orderedListItems.length === 0) {
@@ -27667,9 +27762,19 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
 
     const bullet = trimmed.match(/^[-*]\s+(.+)$/);
     if (bullet) {
+      const leadingSpaces = (line.match(/^(\s*)/)?.[1] ?? "").replace(
+        /\t/g,
+        "  ",
+      ).length;
+      const nextDepth =
+        leadingSpaces >= 2 ? (leadingSpaces >= 5 ? 2 : 1) : 0;
       flushParagraph();
       flushOrderedList();
       flushCommands();
+      if (listItems.length > 0 && listDepth !== nextDepth) {
+        flushList();
+      }
+      listDepth = nextDepth;
       listItems.push(bullet[1] ?? "");
       continue;
     }

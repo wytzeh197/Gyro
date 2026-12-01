@@ -104,7 +104,7 @@ const call: V3Invoke = async (r) => {
   if (r.operation === "view")
     return {
       contractVersion: "3.0.0",
-      policyVersion: "2026-11-07-v2",
+      policyVersion: "2026-11-30-v3",
       configured: params.get("state") !== "unconfigured",
       connected,
       accountId: connected ? id : null,

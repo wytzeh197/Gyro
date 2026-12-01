@@ -1,7 +1,7 @@
 /** Renderer-side verification of the actual v3 wire, not entitlement authority. */
 export type V3Invoke = (request: Record<string, unknown>) => Promise<any>;
 export const SETTINGS_CONTRACT = "3.0.0";
-export const SETTINGS_POLICY = "2026-11-07-v2";
+export const SETTINGS_POLICY = "2026-11-30-v3";
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function ensure(value: unknown): asserts value {

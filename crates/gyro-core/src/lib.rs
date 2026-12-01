@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod account;
 pub mod acp_session;
 pub mod acp_usage;
@@ -145,10 +147,11 @@ pub use github::{
 };
 pub use harness::{
     decode_provider_resume_cursor, harness_payload_value, sanitize_harness_text,
-    validate_harness_payload_value, validate_mutation_approval_policy,
-    validate_provider_resume_cursor_value, ApprovalRequestPayload, DiffProposalPayload,
-    FileEditProposalPayload, HarnessRunStatus, ProviderDiagnosticsPayload,
-    ProviderResumeCursorPayload, ProviderRunPayload, TerminalRequestPayload, HARNESS_SCHEMA_V1,
+    sanitize_provider_response_text, validate_harness_payload_value,
+    validate_mutation_approval_policy, validate_provider_resume_cursor_value,
+    ApprovalRequestPayload, DiffProposalPayload, FileEditProposalPayload, HarnessRunStatus,
+    ProviderDiagnosticsPayload, ProviderResumeCursorPayload, ProviderRunPayload,
+    TerminalRequestPayload, HARNESS_SCHEMA_V1,
 };
 pub use ipc::{
     app_not_running_message, request_app_automate, request_desktop_provider_capability,
@@ -211,8 +214,13 @@ pub use provider_install::{
     install_command, install_guide, install_hint, ProviderInstallGuide, PROVIDER_INSTALL_GUIDES,
 };
 pub use provider_permissions::{
-    acp_permission_args, approval_posture, approve_for_me_keeps_escalations,
-    claude_permission_mode, codex_execution_policy, grok_session_meta, ApprovalPosture,
+    acp_permission_args, approval_posture, approve_for_me_acp_request_requires_prompt,
+    approve_for_me_argv_requires_prompt, approve_for_me_claude_request_requires_prompt,
+    approve_for_me_command_requires_prompt, approve_for_me_keeps_escalations,
+    approve_for_me_path_is_sensitive, approve_for_me_path_read_requires_prompt,
+    approve_for_me_path_read_requires_prompt_in_workspace,
+    approve_for_me_path_write_requires_prompt, claude_permission_mode, codex_execution_policy,
+    grok_session_meta, ApprovalPosture,
 };
 pub use provider_registry::{
     execution_kind_for, health_kind_for, is_custom_provider_id, is_openai_compatible_provider,

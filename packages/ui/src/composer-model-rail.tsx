@@ -140,6 +140,7 @@ function matchingModels(
 
 /** Whose account a CLI provider signs in with, in the words its sign-in page uses. */
 const SIGN_IN_ACCOUNTS: Record<string, string> = {
+  antigravity: "Google",
   anthropic: "Claude",
   cursor: "Cursor",
   gemini: "Google",

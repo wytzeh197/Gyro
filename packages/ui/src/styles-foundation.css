@@ -21,13 +21,13 @@
      free of cream casts. Accent hues belong to actions and semantic states. */
   --gyro-user-main: #ffffff;
   --gyro-user-secondary: #ffffff;
-  --gyro-app: #121213;
-  --gyro-sidebar: #0c0c0d;
-  --gyro-sidebar-soft: #242427;
+  --gyro-app: #19191b;
+  --gyro-sidebar: #111112;
+  --gyro-sidebar-soft: #2a2a2c;
   --gyro-pane: var(--gyro-app);
-  --gyro-surface: #19191b;
-  --gyro-surface-raised: #222226;
-  --gyro-surface-soft: #1f1f22;
+  --gyro-surface: #202022;
+  --gyro-surface-raised: #28282a;
+  --gyro-surface-soft: #252526;
   /* Lines are translucent ink, not grey paint: one hairline reads the same
      on the canvas, a card, or the frosted sidebar, so tonal steps can stay
      small without seams turning into stripes. */
@@ -77,7 +77,7 @@
   --gyro-primary-hover: #e5e5ea;
   --gyro-user-bubble: var(--gyro-surface-soft);
   --gyro-user-bubble-text: var(--gyro-text);
-  --gyro-code-bg: #09090a;
+  --gyro-code-bg: #0d0d0e;
   --gyro-code-text: #ededf0;
   --gyro-segment-bg: var(--gyro-sidebar);
   --gyro-segment-active: var(--gyro-control-hover);
@@ -99,8 +99,8 @@
   --gyro-switch-on-track: var(--gyro-ink-bg);
   --gyro-switch-on-thumb: var(--gyro-ink-text);
   /* The System preference thumbnail must show both palettes at once. */
-  --gyro-theme-preview-dark-canvas: #121213;
-  --gyro-theme-preview-dark-content: #26262a;
+  --gyro-theme-preview-dark-canvas: #19191b;
+  --gyro-theme-preview-dark-content: #2c2c30;
   --gyro-theme-preview-light-canvas: #f9f8f7;
   --gyro-theme-preview-light-content: #e6e5e3;
   --gyro-sidebar-mode-track: var(--gyro-sidebar);
@@ -124,7 +124,7 @@
   --gyro-window: var(--gyro-app);
   --gyro-workbench-line: rgba(255, 255, 255, 0.1);
   --gyro-control-bg: var(--gyro-surface-soft);
-  --gyro-control-hover: #2c2c31;
+  --gyro-control-hover: #313133;
   /* Design-system token set (docs/design/system.md). Values equal what Gyro
      rendered before Phase 1; the Phase 5 theme engine derives them from the
      seed instead, without renaming any of them. */
@@ -804,8 +804,8 @@
   --gyro-provider-xai: #1c2027;
   --gyro-provider-gemini: #1e5ed8;
   --gyro-provider-cursor: #1c2027;
-  --gyro-theme-preview-dark-canvas: #121213;
-  --gyro-theme-preview-dark-content: #26262a;
+  --gyro-theme-preview-dark-canvas: #19191b;
+  --gyro-theme-preview-dark-content: #2c2c30;
   --gyro-theme-preview-light-canvas: #f7f7f7;
   --gyro-theme-preview-light-content: #e5e5e5;
   --gyro-provider-opencode: #1f1f1f;

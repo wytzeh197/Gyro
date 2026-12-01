@@ -246,6 +246,18 @@ endpoint on 23 October matches all 11 curated windows on both `context_length`
 and `top_provider.context_length`. Antigravity, Cursor, and OpenCode still
 have no fixed window.
 
+## Retiring and decommissioning models
+
+The model catalog adapts automatically when models go out of commission across three layers:
+
+1. **Date-aware bundled retirements (`packages/ui/src/model-retirements.json`)**:
+   Each retirement entry carries an optional UTC `retiredAt` (`YYYY-MM-DD`) date and `replacement`. A scheduled future retirement leaves the model available until that date and automatically hides it and migrates saved selections on/after `retiredAt`.
+2. **Remote catalog retirements (`catalog/model-catalog.json` `retirements[]`, client revision 4+)**:
+   `gyro.model-catalog.v1` accepts an optional top-level `retirements` array validated identically by the picker and native runner. Publishing a retirement entry reaches running clients within a minute, immediately removing even bundled models from the picker, migrating selections to `replacement`, and blocking retired API requests before dispatch. Rolling back or disabling the catalog restores bundled models immediately.
+3. **Live provider inventory reconciliation**:
+   - **Google Antigravity (`agy acp`)**: `discover_google_models_command` reads `configOptions[id="model"]` and collapses effort-suffixed `models.availableModels` entries into clean base models with inferred `supportedReasoningEfforts` and `defaultReasoningEffort`. When live discovery succeeds, models `agy` no longer advertises (decommissioned or unavailable on the signed-in plan) drop out of the picker automatically, while catalog metadata (1M context baseline, descriptions) is preserved.
+   - **Codex CLI (`~/.codex/models_cache.json`) and OpenAI-compatible APIs (`GET /models`)**: `refresh_model_context_windows` reports `available: true | false` when a provider returns a populated live inventory. Absent catalog models drop out of the picker without wiping manual user-added models or emptying a provider.
+
 ## Provider retirement audit (2026-10-13)
 
 `packages/ui/src/model-retirements.json` supplies the same confirmed retirement

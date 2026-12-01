@@ -495,14 +495,17 @@ pub fn run_kimi_acp_chat(
                 KimiAcpApprovalKind::FileChange => "file-change",
                 KimiAcpApprovalKind::Other => "permissions",
             };
-            // Grok `auto`, Kimi `--yolo`, Cursor's sandbox and OpenCode's
-            // Approve for Me rules already let the safe set through. A request
-            // that still arrives is outside that set, so Approve for Me shows
-            // a card instead of allowing it silently. Full Access does not ask.
-            let escalation = approval_posture == crate::ApprovalPosture::ApproveForMe
-                && crate::approve_for_me_keeps_escalations(&request.provider_id);
-            let auto_allow = if escalation {
-                false
+            // Under Approve for Me, routine / in-workspace / non-sensitive read
+            // requests are auto-approved; only high-risk actions (sensitive
+            // files, writes outside workspace, external pushes/publishes, or
+            // destructive/system commands) show an approval card. Full Access
+            // never prompts.
+            let auto_allow = if approval_posture == crate::ApprovalPosture::ApproveForMe {
+                !crate::approve_for_me_acp_request_requires_prompt(
+                    approval_type,
+                    &approval.tool_call,
+                    &workspace,
+                )
             } else {
                 match approval.kind {
                     KimiAcpApprovalKind::Command => !require_command_approval,
@@ -571,11 +574,18 @@ pub fn run_kimi_acp_chat(
             error
         }
     })?;
-    let activities = activities
+    let mut activities = activities
         .lock()
         .map_err(|_| anyhow::anyhow!("{provider_label} activity state is unavailable"))?
         .clone();
-    let response = crate::sanitize_harness_text(&output.response);
+    // Settle any reasoning or tool activity still marked "running" once the
+    // ACP turn has cleanly ended so completed turns never persist stuck spinners.
+    for activity in &mut activities {
+        if activity.status == "running" {
+            activity.status = "done".into();
+        }
+    }
+    let response = crate::sanitize_provider_response_text(&output.response);
     Ok(ProviderRunnerOutput {
         accounted_usage: Some(output.usage_observation.tokens),
         activities,

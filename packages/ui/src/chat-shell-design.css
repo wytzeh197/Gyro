@@ -6,7 +6,7 @@
     var(--gyro-surface-under) 68%,
     black
   );
-  --gyro-chat-rim: 6px;
+  --gyro-chat-rim: 10px;
   --gyro-chat-canvas-radius: calc(var(--gyro-radius-md) * 1.3);
   --gyro-shell-open-radius: 0 var(--gyro-chat-canvas-radius) var(--gyro-chat-canvas-radius) 0;
 }
@@ -40,7 +40,7 @@
 
 /* Keep the same separation with native material, including the system's
    reduced-transparency preference, without adding a second sidebar layer. */
-:root[data-native-material="sidebar"][data-theme="light"]
+:root[data-native-material="sidebar"][data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-sidebar-material: color-mix(
     in srgb,
@@ -181,15 +181,18 @@
   background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
 }
 
-/* Reserve a small left rim below navigation without moving macOS traffic lights. */
+/* Reserve the top window titlebar strip and left rim when navigation is hidden
+   so native traffic lights and restore controls sit cleanly above the cards. */
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout).is-sidebar-hidden
   > .gyro-main {
+  padding-top: var(--gyro-window-header-height);
   padding-left: var(--gyro-chat-rim);
 }
 
 @media (max-width: 780px) {
   :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) > .gyro-main {
+    padding-top: var(--gyro-window-header-height);
     padding-left: var(--gyro-chat-rim);
   }
 }
@@ -316,6 +319,99 @@
   min-height: 0;
   align-items: center;
   padding-block: 0;
+}
+
+/* Restore controls sit in the top surround strip above the inset cards, so no
+   inline hairline is needed between them and the pane title below. */
+:root[data-theme]
+  .gyro-app-shell.is-thread-layout
+  > .gyro-sidebar-restore-cluster::after {
+  content: none;
+}
+
+/* Companion toggle shares the traffic-light row, at the window's right edge,
+   above the conversation header. Hidden until the sidebar is collapsed. */
+.gyro-titlebar-side-panel {
+  display: none;
+}
+
+:root[data-theme]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout
+  > .gyro-titlebar-side-panel {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--gyro-radius-md);
+  box-shadow: none;
+  color: var(--gyro-muted);
+  display: inline-flex;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  pointer-events: auto;
+  position: fixed;
+  right: var(--gyro-traffic-light-inset-x);
+  top: calc(
+    var(--gyro-traffic-light-inset-y) + (var(--gyro-traffic-light-size) / 2) -
+      14px
+  );
+  width: 28px;
+  z-index: 130;
+}
+
+:root[data-theme]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout
+  > .gyro-titlebar-side-panel:hover {
+  background: transparent;
+  color: var(--gyro-text);
+}
+
+:root[data-theme]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout
+  > .gyro-titlebar-side-panel:focus-visible {
+  outline: 2px solid var(--gyro-focus-ring);
+  outline-offset: -2px;
+}
+
+:root[data-theme="light"]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout
+  > .gyro-titlebar-side-panel {
+  color: var(--gyro-text-secondary);
+}
+
+:root[data-theme="light"]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout
+  > .gyro-titlebar-side-panel:hover {
+  color: var(--gyro-text);
+}
+
+/* One toggle. The card header's copy stays for the open sidebar and for
+   unfocused split panes. */
+:root[data-theme]
+  .gyro-app-shell.is-sidebar-hidden.is-thread-layout:has(
+    > .gyro-titlebar-side-panel
+  )
+  :is(
+    .gyro-chat-grid-slot.is-current-pane:not(.is-hidden-by-maximize),
+    .gyro-chat-grid-empty
+  )
+  .gyro-chat-surface-controls
+  > button[aria-label="Show companion"] {
+  display: none;
+}
+
+@media (max-width: 780px) {
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-compact-navigation-toolbar {
+    height: var(--gyro-window-header-height);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-compact-navigation-toolbar::after {
+    content: none;
+  }
 }
 
 /* Workspace's exposed editor strip and rail share the same window baseline. */

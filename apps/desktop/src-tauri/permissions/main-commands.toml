@@ -210,6 +210,7 @@ commands.allow = [
   "set_automation_status",
   "get_chat_full_access_scope",
   "set_chat_full_access",
+  "set_chat_access_mode",
   "stat_workspace_file",
   "classify_dropped_path",
   "summarize_file_changes",

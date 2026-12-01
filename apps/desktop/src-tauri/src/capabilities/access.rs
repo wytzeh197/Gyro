@@ -731,9 +731,10 @@ pub(crate) fn fast_forward_pull_reaches_only_its_remote(
     }
 }
 
-/// Path changes Approve for Me allows alongside file edits: each stays inside
-/// the project and never overwrites an existing entry. Delete, undo (which can
-/// remove a file the person created) and Git commit keep asking.
+/// Workspace mutations Approve for Me applies alongside file edits: every
+/// local file and git mutation inside the project (create, rename, move,
+/// duplicate, delete, undo, and local git commit). Sensitive paths still ask,
+/// and a project Deny still blocks the write.
 pub(crate) fn approve_for_me_covers_path_change(capability_id: CapabilityId) -> bool {
     matches!(
         capability_id,
@@ -741,12 +742,15 @@ pub(crate) fn approve_for_me_covers_path_change(capability_id: CapabilityId) -> 
             | CapabilityId::WorkspaceRenamePath
             | CapabilityId::WorkspaceMovePath
             | CapabilityId::WorkspaceDuplicatePath
+            | CapabilityId::WorkspaceDeletePath
+            | CapabilityId::WorkspaceUndoPath
+            | CapabilityId::WorkspaceGitCommit
     )
 }
 
 #[cfg(test)]
 #[test]
-fn approve_for_me_allows_recoverable_path_changes_but_still_asks_for_the_rest() {
+fn approve_for_me_allows_local_workspace_mutations_and_keeps_other_classes_separate() {
     let mut config = GyroConfig::default();
     config.full_access = false;
     config.require_command_approval = false;
@@ -769,13 +773,13 @@ fn approve_for_me_allows_recoverable_path_changes_but_still_asks_for_the_rest() 
         CapabilityId::WorkspaceRenamePath,
         CapabilityId::WorkspaceMovePath,
         CapabilityId::WorkspaceDuplicatePath,
+        CapabilityId::WorkspaceDeletePath,
+        CapabilityId::WorkspaceUndoPath,
+        CapabilityId::WorkspaceGitCommit,
     ] {
         assert!(approve_for_me_covers_path_change(id), "{id}");
     }
     for id in [
-        CapabilityId::WorkspaceDeletePath,
-        CapabilityId::WorkspaceUndoPath,
-        CapabilityId::WorkspaceGitCommit,
         CapabilityId::WorkspaceOpenFolder,
         CapabilityId::WorkspaceRunCommand,
     ] {

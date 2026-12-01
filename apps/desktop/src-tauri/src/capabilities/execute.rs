@@ -14,9 +14,9 @@ use crate::{
             capability_argument_string, capability_argument_strings, capability_argument_u64,
             capability_denied_permission, capability_full_access_enabled, capability_git_diff_path,
             capability_grant_scope, capability_permission_classes, capability_positive_position,
-            capability_uses_language_server, fast_forward_pull_reaches_only_its_remote,
-            narrower_capability_access, parse_fast_forward_pull, remember_model_browser_resource,
-            require_model_browser_resource, unknown_workspace_task_message, FastForwardPull,
+            capability_uses_language_server, narrower_capability_access,
+            remember_model_browser_resource, require_model_browser_resource,
+            unknown_workspace_task_message,
         },
         approval::{
             capability_event, capability_event_with_evidence, claim_model_terminal,
@@ -38,10 +38,7 @@ use crate::{
     delegated_agents, efficiency,
     git::{
         branches as git_branch_service,
-        commands::{
-            git_checked_out_branch, git_diff_blocking, git_push_blocking, git_remote_url,
-            git_upstream_remote,
-        },
+        commands::{git_diff_blocking, git_push_blocking},
         commit_capability as git_commit_capability, history_capability as git_history_capability,
         status_cache as git_status_cache,
         status_cache::git_status_impl,
@@ -1519,6 +1516,15 @@ fn execute_provider_capability(
 /// card. The pull may name its upstream remote and that branch, and its HTTPS
 /// destinations must be exactly the remote's host. Any other command, host,
 /// ref, or flag still asks. A missing remote fails closed and asks.
+#[cfg(test)]
+use crate::{
+    capabilities::access::{
+        fast_forward_pull_reaches_only_its_remote, parse_fast_forward_pull, FastForwardPull,
+    },
+    git::commands::{git_checked_out_branch, git_remote_url, git_upstream_remote},
+};
+
+#[cfg(test)]
 fn routine_fast_forward_pull(workspace: &Path, arguments: &serde_json::Value) -> bool {
     let Ok(hosts) = super::command_network::destinations(arguments) else {
         return false;
@@ -1573,6 +1579,18 @@ fn routine_fast_forward_pull(workspace: &Path, arguments: &serde_json::Value) ->
     fast_forward_pull_reaches_only_its_remote(&hosts, &url)
 }
 
+/// Whether a `gyro_workspace_run_command` invocation hits Approve for Me's
+/// high-risk prompt list (external pushes/publishes, sudo/system changes,
+/// destructive commands outside the workspace, or sensitive file arguments).
+/// Fails closed if `program` cannot be read.
+fn workspace_command_requires_prompt(workspace: &Path, arguments: &serde_json::Value) -> bool {
+    let Ok(program) = capability_argument_string(arguments, "program") else {
+        return true;
+    };
+    let args = capability_argument_strings(arguments, "args").unwrap_or_default();
+    gyro_core::approve_for_me_argv_requires_prompt(program, &args, workspace)
+}
+
 /// Resolve `TerminalExecute` access across Ask for Approval, Approve for Me,
 /// and Full Access uniformly for every provider.
 fn terminal_execute_access(
@@ -1580,8 +1598,7 @@ fn terminal_execute_access(
     capability_id: CapabilityId,
     require_command_approval: bool,
     full_access_active: bool,
-    network: bool,
-    routine_pull: bool,
+    high_risk_command: bool,
 ) -> CapabilityAccess {
     if access == CapabilityAccess::Deny {
         return CapabilityAccess::Deny;
@@ -1601,7 +1618,7 @@ fn terminal_execute_access(
         CapabilityId::WorkspaceRunCommand => {
             if full_access_active {
                 CapabilityAccess::Allow
-            } else if require_command_approval || (network && !routine_pull) {
+            } else if require_command_approval || high_risk_command {
                 CapabilityAccess::Ask
             } else {
                 CapabilityAccess::Allow
@@ -1719,7 +1736,6 @@ fn access_for_invocation(
             config.require_command_approval,
             full_access_active,
             false,
-            false,
         );
     }
     if request.capability_id == CapabilityId::WorkspaceRunCommand {
@@ -1733,27 +1749,23 @@ fn access_for_invocation(
                 "Request HTTPS access with a standalone Workspace command.".into(),
             ));
         }
-        // A project grant cannot skip an explicitly requested one-call network
-        // decision. Approve for Me still asks for HTTPS except a fast-forward
-        // pull of the current branch from its configured remote, and only when
-        // every declared host is that remote's own host. Full Access authorizes
-        // unrestricted commands and network without a prompt.
-        let routine_pull = !config.require_command_approval
-            && network
-            && routine_fast_forward_pull(&bound.workspace, &request.arguments);
+        // Under Approve for Me, routine offline and declared HTTPS commands
+        // run without prompts; high-risk commands (pushes, publishes, sudo,
+        // sensitive files, destructive commands outside workspace) still ask.
+        let high_risk_command = !full_access_active
+            && !config.require_command_approval
+            && workspace_command_requires_prompt(&bound.workspace, &request.arguments);
         access = terminal_execute_access(
             access,
             request.capability_id,
             config.require_command_approval,
             full_access_active,
-            network,
-            routine_pull,
+            high_risk_command,
         );
     }
-    // Approve for Me already applies in-project file edits for every
-    // provider, so the recoverable path changes that go with them (create,
-    // rename, move, duplicate) do not ask either. A project Deny still
-    // wins, and delete, undo and Git commit keep their card.
+    // Approve for Me applies all local in-project file and git mutations
+    // (create, rename, move, duplicate, delete, undo, local git commit)
+    // without prompts. Sensitive paths still ask and project Deny still wins.
     if access == CapabilityAccess::Ask
         && class == CapabilityClass::WorkspaceWrite
         && approve_for_me_covers_path_change(request.capability_id)
@@ -1768,6 +1780,19 @@ fn access_for_invocation(
     {
         access = CapabilityAccess::Allow;
     }
+    let approve_for_me = gyro_core::approval_posture(
+        config.full_access,
+        config.require_command_approval,
+        config.require_file_edit_approval,
+    ) == gyro_core::ApprovalPosture::ApproveForMe;
+    // Approve for Me opens workspace folders without a prompt (unless denied).
+    if access == CapabilityAccess::Ask
+        && bound.policy.mode == CapabilityRunMode::Normal
+        && class == CapabilityClass::WorkspaceOpen
+        && approve_for_me
+    {
+        access = CapabilityAccess::Allow;
+    }
     // Live editor text is not part of ordinary Workspace reads. Even Full
     // Access requires a fresh decision before disclosing an unsaved buffer.
     if request.capability_id == CapabilityId::WorkspaceReadEditor
@@ -1775,21 +1800,15 @@ fn access_for_invocation(
     {
         access = CapabilityAccess::Ask;
     }
-    // Page operations have an origin scope. Native preview actions have
-    // a call scope, and WebFetch uses an origin outside the embedded browser.
+    // Under Approve for Me, Gyro Browser, WebFetch, and native preview checks
+    // all run without site/call prompts unless the project denies them.
     if access == CapabilityAccess::Ask
         && bound.policy.mode == CapabilityRunMode::Normal
         && matches!(
             class,
             CapabilityClass::BrowserNavigate | CapabilityClass::BrowserInspect
         )
-        && scope_kind == "origin"
-        && request.capability_id != CapabilityId::WebFetch
-        && gyro_core::approval_posture(
-            config.full_access,
-            config.require_command_approval,
-            config.require_file_edit_approval,
-        ) == gyro_core::ApprovalPosture::ApproveForMe
+        && approve_for_me
     {
         access = CapabilityAccess::Allow;
     }
@@ -2564,26 +2583,26 @@ mod tests {
         ] {
             // Project Deny always wins outside Full Access.
             assert_eq!(
-                terminal_execute_access(CapabilityAccess::Deny, id, false, false, false, false),
+                terminal_execute_access(CapabilityAccess::Deny, id, false, false, false),
                 CapabilityAccess::Deny
             );
             // Ask for Approval prompts even when the project allows TerminalExecute.
             assert_eq!(
-                terminal_execute_access(CapabilityAccess::Allow, id, true, false, false, false),
+                terminal_execute_access(CapabilityAccess::Allow, id, true, false, false),
                 CapabilityAccess::Ask
             );
-            // Approve for Me runs bounded commands, tasks, tests, and terminals without prompts.
+            // Approve for Me runs routine commands (offline and HTTPS), tasks, tests, and terminals without prompts.
             assert_eq!(
-                terminal_execute_access(CapabilityAccess::Ask, id, false, false, false, false),
+                terminal_execute_access(CapabilityAccess::Ask, id, false, false, false),
                 CapabilityAccess::Allow
             );
-            // Full Access runs without prompts, including with network destinations.
+            // Full Access runs without prompts, even for high-risk commands.
             assert_eq!(
-                terminal_execute_access(CapabilityAccess::Allow, id, false, true, true, false),
+                terminal_execute_access(CapabilityAccess::Allow, id, false, true, true),
                 CapabilityAccess::Allow
             );
         }
-        // Under Approve for Me, HTTPS commands ask except a routine fast-forward pull.
+        // Under Approve for Me, high-risk commands (e.g. git push, sudo) still ask.
         assert_eq!(
             terminal_execute_access(
                 CapabilityAccess::Ask,
@@ -2591,20 +2610,8 @@ mod tests {
                 false,
                 false,
                 true,
-                false
             ),
             CapabilityAccess::Ask
-        );
-        assert_eq!(
-            terminal_execute_access(
-                CapabilityAccess::Ask,
-                CapabilityId::WorkspaceRunCommand,
-                false,
-                false,
-                true,
-                true
-            ),
-            CapabilityAccess::Allow
         );
     }
 }

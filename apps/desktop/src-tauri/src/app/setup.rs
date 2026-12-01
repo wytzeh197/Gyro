@@ -455,6 +455,7 @@ pub fn run() {
             crate::app::config::save_config,
             crate::chat_permissions::get_chat_full_access_scope,
             crate::chat_permissions::set_chat_full_access,
+            crate::chat_permissions::set_chat_access_mode,
             crate::app::config::recover_config,
             crate::capabilities::commands::save_project_capability_policy,
             crate::workspace::paths::search_workspace,

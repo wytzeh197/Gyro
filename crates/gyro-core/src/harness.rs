@@ -408,6 +408,14 @@ pub fn sanitize_harness_text(value: &str) -> String {
         + "..."
 }
 
+/// Sanitize a full provider response without applying the short metadata cap
+/// used by [`sanitize_harness_text`]. Control markers such as `GYRO_ARTIFACTS:`
+/// and long replies routinely exceed 4,000 chars; truncating them corrupts JSON
+/// payloads and discards closing prose after the marker.
+pub fn sanitize_provider_response_text(value: &str) -> String {
+    redact_secrets(&value.replace('\0', ""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,5 +518,17 @@ mod tests {
         assert!(validate_mutation_approval_policy("command-request", true).is_ok());
         assert!(validate_mutation_approval_policy("terminal-request", false).is_err());
         assert!(validate_mutation_approval_policy("provider-run", false).is_ok());
+    }
+
+    #[test]
+    fn preserves_long_provider_responses_while_redacting() {
+        let body = "a".repeat(MAX_HARNESS_TEXT_CHARS + 2_500);
+        let input = format!("{body}\0 token=sk-abcdefghijklmnopqrstuvwxyz123456\nClosing reply.");
+        let sanitized = sanitize_provider_response_text(&input);
+        assert!(sanitized.starts_with(&body));
+        assert!(sanitized.ends_with("\nClosing reply."));
+        assert!(!sanitized.contains('\0'));
+        assert!(sanitized.contains("[REDACTED]"));
+        assert!(!sanitized.contains("abcdefghijklmnopqrstuvwxyz"));
     }
 }

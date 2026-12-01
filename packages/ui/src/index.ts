@@ -205,6 +205,7 @@ export type {
   DebugSessionState,
   FileDecoration,
   IdeAiToolCall,
+  ApprovalMode,
   GyroConfig,
   GyroAccountOidcConfig,
   GyroAccountSession,

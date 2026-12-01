@@ -232,6 +232,7 @@ import {
   type ChatAttachmentPickerKind,
 } from "./chat-attachment-picker";
 import { createChatFileActions } from "./chat-file-actions";
+import { useChatAccessMode } from "./use-chat-access-mode";
 import { resolveChatPaneClose } from "./chat-pane-close";
 import {
   createChatRetryDispatcher,
@@ -1030,20 +1031,6 @@ export function App() {
     useState<SavedProject>();
   const [sendingSessionIds, setSendingSessionIds] = useState<string[]>([]);
   const [stoppingSessionIds, setStoppingSessionIds] = useState<string[]>([]);
-  const [chatFullAccess, setChatFullAccess] = useState<Record<string, Session>>({});
-  const hasChatFullAccess = useCallback((session?: Session) => {
-    const grant = session && chatFullAccess[session.id];
-    return Boolean(grant && session &&
-      grant.providerId === session.providerId &&
-      grant.workspacePath === session.workspacePath &&
-      grant.workspaceIdentity?.revision === session.workspaceIdentity?.revision);
-  }, [chatFullAccess]);
-  const configForChat = (session?: Session, chatKey = session?.id ?? activeDraftKey): GyroConfig => {
-    const chatConfig = chatCouncilPresets.configWithChatCouncilPresets(config, chatKey);
-    return hasChatFullAccess(session)
-      ? { ...chatConfig, fullAccess: true, requireCommandApproval: false, requireFileEditApproval: false }
-      : chatConfig;
-  };
   const automaticBackup = useAutomaticChatBackup(
     cloudConnection.snapshot,
     cloudConnection.actions,
@@ -2973,6 +2960,23 @@ export function App() {
     },
     [notify],
   );
+
+  const chatAccess = useChatAccessMode({
+    configRef,
+    persistConfig,
+    askConfirmation,
+    notify,
+  });
+  const configForChat = (
+    session?: Session,
+    chatKey = session?.id ?? activeDraftKey,
+  ): GyroConfig => {
+    const chatConfig = chatCouncilPresets.configWithChatCouncilPresets(
+      config,
+      chatKey,
+    );
+    return chatAccess.configWithChatAccess(chatConfig, session, chatKey);
+  };
 
   const refreshSessions = useCallback(async () => {
     if (!isTauriRuntime()) {
@@ -6233,11 +6237,12 @@ export function App() {
    * the end of a turn is a reading pass over work that already landed. Keeping
    * a file records that it was read; it applies and reverts nothing.
    */
+  const activeChatAccessConfig = configForChat(activeSession, activeDraftKey);
   const isFileReviewEnabled =
     Boolean(config.changeSummariesEnabled) &&
-    !config.fullAccess &&
-    config.requireCommandApproval &&
-    config.requireFileEditApproval;
+    !activeChatAccessConfig.fullAccess &&
+    activeChatAccessConfig.requireCommandApproval &&
+    activeChatAccessConfig.requireFileEditApproval;
   const [fileReviewSummariesBySession, setFileReviewSummariesBySession] =
     useState<Record<string, Record<string, FileReviewSummary[]>>>({});
   const [fileReviewPendingTurnIds, setFileReviewPendingTurnIds] = useState<
@@ -10262,51 +10267,6 @@ export function App() {
         return;
       }
       const permissionSessionId = attachmentTarget ? attachmentTarget.sessionId : activeSessionId;
-      const changeFullAccess = async (enabled: boolean) => {
-        const session = sessions.find((entry) => entry.id === permissionSessionId);
-        if (!session || !isTauriRuntime()) {
-          if (enabled) notify("terminal", "Open a chat first", "Full Access applies to one saved chat.");
-          return false;
-        }
-        try {
-          type ChatBinding = {
-            provider: string;
-            workspace: string;
-            workspaceRevision: number;
-          };
-          let confirmedBinding: ChatBinding | undefined;
-          if (enabled) {
-            const { binding, providerLabel } = await invoke<{
-              binding: ChatBinding;
-              providerLabel: string;
-            }>("get_chat_full_access_scope", { sessionId: session.id });
-            const confirmed = await askConfirmation({
-              title: "Enable Full Access for this chat?",
-              message: `${providerLabel} can run commands, edit files outside the workspace, and use the network without the usual approvals. This applies to this chat until you quit Gyro.`,
-              detail: { label: "Workspace", value: binding.workspace },
-              confirmLabel: "Enable Full Access",
-              tone: "permission",
-            });
-            if (!confirmed) return false;
-            confirmedBinding = binding;
-          }
-          const granted = await invoke<boolean>("set_chat_full_access", {
-            sessionId: session.id,
-            enabled,
-            confirmedBinding,
-          });
-          setChatFullAccess((current) => {
-            const next = { ...current };
-            if (granted) next[session.id] = session;
-            else delete next[session.id];
-            return next;
-          });
-          return granted === enabled;
-        } catch (error) {
-          notify("command-failed", "Permissions could not be changed", String(error));
-          return false;
-        }
-      };
       const setComposerWorkspaceMode = (
         nextMode: WorkbenchState["workspaceMode"],
       ) => {
@@ -10702,24 +10662,30 @@ export function App() {
           openSettingsSection("permissions");
           break;
         case "set-approval-gated":
-        case "set-approval-auto": {
-          const ask = action === "set-approval-gated";
-          void (async () => {
-            const session = sessions.find((entry) => entry.id === permissionSessionId);
-            const revokeFull = hasChatFullAccess(session);
-            await persistConfig({
-              ...configRef.current,
-              requireCommandApproval: ask,
-              requireFileEditApproval: ask,
-              fullAccess: false,
-            });
-            if (revokeFull) await changeFullAccess(false);
-          })();
+        case "set-approval-auto":
+        case "set-approval-direct": {
+          const mode =
+            action === "set-approval-direct"
+              ? "direct"
+              : action === "set-approval-auto"
+                ? "auto"
+                : "gated";
+          const session = sessions.find(
+            (entry) => entry.id === permissionSessionId,
+          );
+          const draftModel = chatDraftModels[draftKey];
+          const draftProviderId =
+            draftModel?.providerId ?? configRef.current.selectedProviderId;
+          const draftProvider = providersForConfig(configRef.current).find(
+            (item) => item.id === draftProviderId,
+          );
+          void chatAccess.setChatAccessMode(mode, session, draftKey, {
+            providerId: draftProviderId,
+            providerLabel: draftProvider?.displayName,
+            workspacePath: attachmentTarget?.workspacePath ?? currentWorkspacePath,
+          });
           break;
         }
-        case "set-approval-direct":
-          void changeFullAccess(true);
-          break;
         case "select-model":
         case "open-providers":
           dispatchWorkbench({
@@ -10948,7 +10914,8 @@ export function App() {
       setSessionSending,
       setEventsForSession,
       activeSession?.providerId,
-      hasChatFullAccess,
+      chatAccess,
+      chatDraftModels,
       sessions,
       workbench.ide.taskDefinitions,
       workbench.workspaceMode,
@@ -11272,15 +11239,16 @@ export function App() {
           );
           return outcome;
         }
-        const requireCommandApproval =
-          overrideContext?.requireCommandApproval ??
-          config.requireCommandApproval;
-        const requireFileEditApproval =
-          overrideContext?.requireFileEditApproval ??
-          config.requireFileEditApproval;
-        const fullAccess =
-          !overrideContext?.retryTurnId && !overrideContext?.queuedDelivery &&
-          (overrideContext?.fullAccess ?? hasChatFullAccess(targetSession));
+        const {
+          requireCommandApproval,
+          requireFileEditApproval,
+          fullAccess,
+        } = chatAccess.resolveTurnAccess(
+          config,
+          targetSession,
+          targetSession?.id ?? activeDraftKey,
+          overrideContext,
+        );
         // A chat belongs to the project of the pane it was typed in. The global
         // workspace can move (Code layout, sidebar) while an already-focused
         // draft keeps its own project, so never let it pick the project here.
@@ -11637,6 +11605,7 @@ export function App() {
             });
           }
           delete draftWorkspaceModes.current[activeDraftKey];
+          chatAccess.adoptDraftAccessKey(activeDraftKey, session.id);
           setChatDraftModels((current) => {
             if (!(activeDraftKey in current)) {
               return current;
@@ -11890,6 +11859,10 @@ export function App() {
             }
             await waitForChatConfigSave(configSaveQueueRef.current, () =>
               persistConfig(configRef.current, { notifySuccess: false }),
+            );
+            await chatAccess.adoptDraftAccessForSession(
+              session.id,
+              persistedSession,
             );
             preparation.start();
             const advisorQuestion = !isCouncilTurn
@@ -12649,7 +12622,7 @@ export function App() {
     },
     [
       activeDraftKey,
-      hasChatFullAccess,
+      chatAccess,
       activeSessionGoal,
       activeSessionPlan,
       changeChatMode,
@@ -18700,6 +18673,23 @@ export function App() {
         }
       }}
       workspaceSidebarHidden={workbench.preferences.workspaceSidebarHidden}
+      companionDockOpen={
+        activeChatCompanionPanel(companion, companionFocusPaneId) !== undefined
+      }
+      onToggleCompanionDock={() => {
+        if (activeChatCompanionPanel(companion, companionFocusPaneId)) {
+          dispatchCompanion({
+            type: "close-dock",
+            paneId: companionFocusPaneId,
+          });
+          return;
+        }
+        closeLegacyRail();
+        dispatchCompanion({
+          type: "reopen-dock",
+          paneId: companionFocusPaneId,
+        });
+      }}
       workspaceSidebarWidth={workbench.preferences.workspaceSidebarWidth}
       chatSidebarWidth={workbench.preferences.chatSidebarWidth}
       workspacePreparation={workspacePreparation}
@@ -19546,6 +19536,9 @@ export function App() {
             })
           }
           onConfigChange={handleConfigChange}
+          onDefaultApprovalModeChange={(mode) =>
+            void chatAccess.changeDefaultApprovalMode(mode)
+          }
           onEfficiencyRoute={async (phase, escalate) => {
             if (!activeSessionId)
               throw new Error("Select a chat before applying a phase route.");

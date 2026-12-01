@@ -1,4 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+const MIN_CANVAS_ZOOM = 0.25;
+const MAX_CANVAS_ZOOM = 4;
+
+function clampCanvasZoom(value: number) {
+  const next = Math.round(value * 100) / 100;
+  return Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, next));
+}
 import { ArtifactContentRenderer } from "./artifacts/artifact-renderer";
 import type {
   ArtifactCanvasFormat,
@@ -12,6 +20,7 @@ import {
   FileText,
   History,
   Layers,
+  Minus,
   Plus,
   RotateCcw,
   Trash2,
@@ -62,6 +71,9 @@ export function ChatCanvas({
   const [newTitle, setNewTitle] = useState("");
   const [newFormat, setNewFormat] = useState<ArtifactCanvasFormat>("markdown");
   const [newContent, setNewContent] = useState("");
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   const artifact =
     artifacts.find((item) => item.id === selectedId) ?? artifacts.at(-1);
@@ -77,7 +89,26 @@ export function ChatCanvas({
     setHistoryOpen(false);
     setRevisions([]);
     setStatusError(undefined);
+    zoomRef.current = 1;
+    setZoom(1);
   }, [artifact?.id, sessionId]);
+
+  useEffect(() => {
+    const node = bodyRef.current;
+    if (!node) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      if (!node.classList.contains("is-zoomable")) return;
+      event.preventDefault();
+      const next = clampCanvasZoom(
+        zoomRef.current * (event.deltaY > 0 ? 0.92 : 1.08),
+      );
+      zoomRef.current = next;
+      setZoom(next);
+    };
+    node.addEventListener("wheel", onWheel, { passive: false });
+    return () => node.removeEventListener("wheel", onWheel);
+  }, [artifact?.id]);
 
   useEffect(() => {
     if (!historyOpen || !artifactsRuntime || !sessionId || !artifact?.stored) {
@@ -205,6 +236,16 @@ export function ChatCanvas({
   const supportsPreviewToggle =
     artifact?.kind === "canvas" &&
     (artifact.format === "html" || artifact.format === "markdown");
+  const showZoom =
+    artifact?.kind === "canvas" &&
+    (artifact.format === "markdown" || artifact.format === "html") &&
+    !codeIds[artifact.id];
+
+  const changeZoom = (next: number) => {
+    const clamped = clampCanvasZoom(next);
+    zoomRef.current = clamped;
+    setZoom(clamped);
+  };
 
   return (
     <section className="gyro-canvas" aria-label="Canvas">
@@ -359,6 +400,34 @@ export function ChatCanvas({
                 </button>
               </div>
             ) : null}
+            {showZoom ? (
+              <div className="gyro-canvas-zoom" role="group" aria-label="Canvas zoom">
+                <button
+                  aria-label="Zoom out"
+                  title="Zoom out"
+                  type="button"
+                  onClick={() => changeZoom(zoom / 1.25)}
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <button
+                  aria-label={`Reset zoom, currently ${Math.round(zoom * 100)} percent`}
+                  title="Actual size"
+                  type="button"
+                  onClick={() => changeZoom(1)}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  aria-label="Zoom in"
+                  title="Zoom in"
+                  type="button"
+                  onClick={() => changeZoom(zoom * 1.25)}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
             {canMutateDurable ? (
               <button
                 aria-label="New artifact"
@@ -485,8 +554,13 @@ export function ChatCanvas({
           ) : null}
 
           <div
-            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown") && !codeIds[artifact.id] ? " is-preview" : ""}`}
+            ref={bodyRef}
+            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown") && !codeIds[artifact.id] ? " is-preview" : ""}${artifact.kind === "diagram" ? " is-diagram" : ""}${showZoom ? " is-zoomable" : ""}`}
           >
+            <div
+              className="gyro-canvas-scale"
+              style={showZoom ? { zoom } : undefined}
+            >
             {artifact.kind === "canvas" &&
             (artifact.format === "html" || artifact.format === "markdown") &&
             !codeIds[artifact.id] ? (
@@ -527,6 +601,7 @@ export function ChatCanvas({
                 viewMode="preview"
               />
             )}
+            </div>
           </div>
 
           <form

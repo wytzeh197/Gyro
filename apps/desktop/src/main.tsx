@@ -42,7 +42,7 @@ const themeColor = applyAppearancePreferences(document.documentElement, storedAp
 syncNativeAppearance(storedAppearance.theme ?? initialTheme);
 document
   .querySelector('meta[name="theme-color"]')
-  ?.setAttribute("content", themeColor ?? (initialTheme === "light" ? "#f9f8f7" : "#121213"));
+  ?.setAttribute("content", themeColor ?? (initialTheme === "light" ? "#f9f8f7" : "#19191b"));
 
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },

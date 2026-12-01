@@ -1883,12 +1883,21 @@
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
   .gyro-chat-grid {
+  box-sizing: border-box;
+  border: 1px solid var(--gyro-border-soft);
   border-radius: var(--gyro-chat-canvas-radius);
-  background: var(--gyro-border-soft);
+  background: var(--gyro-app);
   /* Composite isolated split panes through one opaque mask. Rounded overflow
      alone can punch transparent pixels through the lower canvas corners. */
   -webkit-mask-image: linear-gradient(white, white);
   mask-image: linear-gradient(white, white);
+}
+
+:root[data-theme]
+  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
+  .gyro-chat-grid.has-multiple-panes {
+  background: var(--gyro-border-soft);
+  background-clip: padding-box;
 }
 
 :root[data-theme]
@@ -2114,10 +2123,9 @@
   box-sizing: border-box;
   height: var(--gyro-chat-header-height);
   min-height: var(--gyro-chat-header-height);
-  /* 1px top balances the 1px bottom hairline, so title and actions centre on
-     the native traffic lights (y 23), level with the sidebar window row. */
-  padding-block: var(--gyro-chat-header-hairline-width)
-    var(--gyro-window-header-bottom-inset);
+  /* 1px top balances the 1px bottom hairline so title and actions stay
+     vertically centred inside the inset header without crowding the rim. */
+  padding-block: var(--gyro-chat-header-hairline-width) 0;
   border-bottom: 1px solid var(--gyro-border-soft);
   box-shadow: none;
 }
@@ -2221,7 +2229,7 @@
 :root[data-theme="light"]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
   .gyro-chat-grid {
-  box-shadow: 0 0 0 1px var(--gyro-border);
+  border-color: var(--gyro-border);
 }
 
 :root[data-theme="light"]
@@ -2258,23 +2266,21 @@
     --gyro-chat-header-overlap: calc(
       var(--gyro-chat-header-height) / 2 + var(--gyro-chat-space-1)
     );
-    --gyro-transcript-fade-midpoint-opacity: 55%;
     margin-top: calc(-1 * var(--gyro-chat-header-overlap));
   }
 
   :root[data-theme] .gyro-chat-surface.is-thread .gyro-chat-transcript {
-    --gyro-edge-fade-size: calc(22px * var(--gyro-ui-scale, 1));
+    --gyro-edge-fade-size: calc(36px * var(--gyro-ui-scale, 1));
     --gyro-transcript-top-fade: calc(
       var(--gyro-edge-fade-top) + var(--gyro-chat-header-overlap)
     );
     --gyro-transcript-mask: linear-gradient(
       to bottom,
-      transparent,
-      color-mix(
-        in srgb,
-        black var(--gyro-transcript-fade-midpoint-opacity),
-        transparent
-      ) calc(var(--gyro-transcript-top-fade) / 2),
+      transparent 0,
+      transparent calc(var(--gyro-chat-header-overlap) * 0.7),
+      color-mix(in srgb, black 10%, transparent) var(--gyro-chat-header-overlap),
+      color-mix(in srgb, black 55%, transparent)
+        calc(var(--gyro-chat-header-overlap) + var(--gyro-edge-fade-top) * 0.45),
       black var(--gyro-transcript-top-fade),
       black calc(100% - var(--gyro-edge-fade-bottom)),
       transparent
@@ -6510,7 +6516,9 @@
   gap: var(--gyro-chat-space-2);
   margin: 0;
   padding: 0;
-  padding-inline-start: var(--gyro-chat-space-4);
+  padding-inline-start: calc(
+    var(--gyro-chat-space-4) + var(--gyro-chat-space-1)
+  );
   list-style: disc outside;
 }
 
@@ -6519,6 +6527,18 @@
     var(--gyro-chat-space-4) + var(--gyro-chat-space-2)
   );
   list-style-type: decimal;
+}
+
+.gyro-response-body ul.is-depth-1 {
+  padding-inline-start: calc(
+    var(--gyro-chat-space-4) * 2 + var(--gyro-chat-space-2)
+  );
+}
+
+.gyro-response-body ul.is-depth-2 {
+  padding-inline-start: calc(
+    var(--gyro-chat-space-4) * 3 + var(--gyro-chat-space-2)
+  );
 }
 
 .gyro-response-body li {
@@ -15727,12 +15747,21 @@ button.gyro-response-changed-files:hover {
   width: var(--gyro-chat-header-control-size);
 }
 
+/* When the sidebar is hidden, window controls sit in the top surround strip
+   above the inset cards, so the window-origin pane keeps its normal left inset. */
+:root[data-theme]
+  .gyro-app-shell.is-thread-layout.is-sidebar-hidden
+  .gyro-chat-surface.is-thread:not(.is-tiled)
+  > .gyro-chat-thread-topbar {
+  padding-left: calc(var(--gyro-chat-space-1) * 3.5);
+}
+
 :root[data-theme]
   .gyro-app-shell.is-thread-layout.is-sidebar-hidden
   .gyro-chat-grid-slot.is-window-origin
-  > .gyro-chat-surface
+  > .gyro-chat-surface.is-tiled
   > .gyro-chat-thread-topbar {
-  padding-left: var(--gyro-chat-header-navigation-inset);
+  padding-left: var(--gyro-chat-block-gap);
 }
 
 :root
@@ -15797,10 +15826,17 @@ button.gyro-response-changed-files:hover {
 @media (max-width: 780px) {
   :root[data-theme]
     .gyro-app-shell.is-thread-layout
-    .gyro-chat-grid-slot.is-window-origin
-    > .gyro-chat-surface
+    .gyro-chat-surface.is-thread:not(.is-tiled)
     > .gyro-chat-thread-topbar {
-    padding-left: var(--gyro-chat-header-navigation-inset);
+    padding-left: calc(var(--gyro-chat-space-1) * 3.5);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    .gyro-chat-grid-slot.is-window-origin
+    > .gyro-chat-surface.is-tiled
+    > .gyro-chat-thread-topbar {
+    padding-left: var(--gyro-chat-block-gap);
   }
 }
 :root[data-theme]
@@ -15844,8 +15880,7 @@ button.gyro-response-changed-files:hover {
 :root[data-theme] .gyro-app-shell.is-thread-layout .gyro-chat-thread-topbar {
   padding-right: var(--gyro-space-standard);
   /* Re-assert the shared alignment over later thread-topbar padding resets. */
-  padding-block: var(--gyro-chat-header-hairline-width)
-    var(--gyro-window-header-bottom-inset);
+  padding-block: var(--gyro-chat-header-hairline-width) 0;
 }
 
 /* The transcript's scroll fade supplies the transition into the session chrome. */
@@ -15872,12 +15907,29 @@ button.gyro-response-changed-files:hover {
   justify-content: flex-end;
 }
 
-/* Keep the fallback drag region on the rim so the draft controls receive clicks. */
+/* Keep the fallback drag region on the rim so the draft controls receive clicks,
+   and expand it to the full top titlebar strip when the sidebar is hidden. */
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
   .gyro-main:has(.gyro-chat-workspace)
   > .gyro-main-titlebar-drag-region {
   height: var(--gyro-chat-rim);
+}
+
+:root[data-theme]
+  .gyro-app-shell.is-thread-layout.is-sidebar-hidden
+  .gyro-main:has(.gyro-chat-workspace)
+  > .gyro-main-titlebar-drag-region {
+  height: var(--gyro-window-header-height);
+}
+
+@media (max-width: 780px) {
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    .gyro-main:has(.gyro-chat-workspace)
+    > .gyro-main-titlebar-drag-region {
+    height: var(--gyro-window-header-height);
+  }
 }
 
 :root[data-theme]
@@ -18416,6 +18468,39 @@ button.gyro-response-changed-files:hover {
   display: flex;
   padding: 0;
   overflow: hidden;
+}
+.gyro-canvas-body.is-diagram {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.gyro-canvas-body.is-zoomable {
+  overflow: auto;
+}
+.gyro-canvas-zoom {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--gyro-chat-space-1) * 0.5);
+}
+.gyro-canvas-zoom button:nth-child(2) {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+}
+.gyro-canvas-body.is-preview > .gyro-canvas-scale {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 100%;
+}
+.gyro-canvas-body.is-diagram > .gyro-canvas-scale {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
 }
 .gyro-canvas-preview {
   display: flex;

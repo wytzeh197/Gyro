@@ -20,12 +20,12 @@ body,
 :root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
   -webkit-backdrop-filter: blur(32px) saturate(0);
   backdrop-filter: blur(32px) saturate(0);
-  background: color-mix(in srgb, var(--gyro-sidebar, #0c0c0d) 72%, transparent);
+  background: color-mix(in srgb, var(--gyro-sidebar, #111112) 90%, transparent);
   border-radius: 0;
 }
 
 :root[data-native-material="sidebar"] .gyro-early-shell-main {
-  background: var(--gyro-app, #121213);
+  background: var(--gyro-app, #19191b);
   border-radius: 14px 0 0 14px;
 }
 
@@ -43,7 +43,7 @@ body,
   :root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: var(--gyro-sidebar, #0c0c0d);
+    background: var(--gyro-sidebar, #111112);
   }
 
   :root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-sidebar {
@@ -92,7 +92,7 @@ html[data-theme="light"] .gyro-root-error {
 }
 
 .gyro-early-shell {
-  background: var(--gyro-app, #121213);
+  background: var(--gyro-app, #19191b);
   color: var(--gyro-text, #f7f7f8);
   display: grid;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -108,7 +108,7 @@ html[data-theme="light"] .gyro-early-shell {
 }
 
 .gyro-early-shell-sidebar {
-  background: var(--gyro-sidebar, #0c0c0d);
+  background: var(--gyro-sidebar, #111112);
   border-right: 1px solid var(--gyro-border, rgba(255, 255, 255, 0.14));
   display: flex;
   flex-direction: column;
@@ -148,7 +148,7 @@ html[data-theme="light"] .gyro-early-shell-brand {
 }
 
 .gyro-early-shell-nav span.is-active {
-  background: var(--gyro-sidebar-soft, #242427);
+  background: var(--gyro-sidebar-soft, #2a2a2c);
   color: var(--gyro-text, #f7f7f8);
 }
 

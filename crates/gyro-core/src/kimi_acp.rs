@@ -1055,12 +1055,12 @@ where
         connection
     };
     let mut response = String::new();
-    let (session_id, resumed, reopened_as_fresh, offered_models) = if pooled {
+    let (session_id, resumed, reopened_as_fresh, offered_models, effort_config_id) = if pooled {
         let session_id = connection
             .bound_session_id
             .clone()
             .ok_or_else(|| anyhow!("{} warm session has no id", request.provider_label))?;
-        (session_id, true, false, Vec::new())
+        (session_id, true, false, Vec::new(), "thinking".to_string())
     } else {
         let mut client_capabilities = json!({
             "fs": {"readTextFile": true, "writeTextFile": true},
@@ -1205,7 +1205,7 @@ where
                 "session/set_config_option",
                 json!({
                     "sessionId": session_id,
-                    "configId": "thinking",
+                    "configId": effort_config_id,
                     "value": request.reasoning_effort,
                 }),
             )?;
@@ -1610,7 +1610,7 @@ fn open_acp_session<Delta, Activity, Approval, WriteFile>(
     on_activity: &mut Activity,
     on_approval: &mut Approval,
     on_write_file: &mut WriteFile,
-) -> Result<(String, bool, bool, Vec<String>)>
+) -> Result<(String, bool, bool, Vec<String>, String)>
 where
     Delta: FnMut(&str),
     Activity: FnMut(&KimiAcpActivity),
@@ -1618,7 +1618,7 @@ where
     WriteFile: FnMut(&Path, &str, Option<&str>) -> Result<()>,
 {
     let Some(resume_session_id) = request.resume_session_id.as_deref() else {
-        let (session_id, offered_models) = create_acp_session(
+        let (session_id, offered_models, effort_config_id) = create_acp_session(
             connection,
             request,
             response,
@@ -1627,7 +1627,7 @@ where
             on_approval,
             on_write_file,
         )?;
-        return Ok((session_id, false, false, offered_models));
+        return Ok((session_id, false, false, offered_models, effort_config_id));
     };
 
     let (supports_resume, supports_load) = acp_session_reopen_methods(initialize);
@@ -1670,6 +1670,7 @@ where
                     true,
                     false,
                     acp_offered_model_ids(&result),
+                    acp_effort_config_id(&result),
                 ));
             }
             Err(error) => {
@@ -1690,7 +1691,7 @@ where
 
     // Reopen unavailable — start a fresh ACP session and let the caller inject
     // Gyro's transcript so the second message still has context.
-    let (session_id, offered_models) = create_acp_session(
+    let (session_id, offered_models, effort_config_id) = create_acp_session(
         connection,
         request,
         response,
@@ -1699,7 +1700,7 @@ where
         on_approval,
         on_write_file,
     )?;
-    Ok((session_id, false, true, offered_models))
+    Ok((session_id, false, true, offered_models, effort_config_id))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1711,7 +1712,7 @@ fn create_acp_session<Delta, Activity, Approval, WriteFile>(
     on_activity: &mut Activity,
     on_approval: &mut Approval,
     on_write_file: &mut WriteFile,
-) -> Result<(String, Vec<String>)>
+) -> Result<(String, Vec<String>, String)>
 where
     Delta: FnMut(&str),
     Activity: FnMut(&KimiAcpActivity),
@@ -1739,7 +1740,11 @@ where
         .filter(|id| !id.trim().is_empty())
         .map(str::to_string)
         .ok_or_else(|| anyhow!("{} ACP did not return a session id", request.provider_label))?;
-    Ok((session_id, acp_offered_model_ids(&result)))
+    Ok((
+        session_id,
+        acp_offered_model_ids(&result),
+        acp_effort_config_id(&result),
+    ))
 }
 
 /// The model ids this agent says it will accept, as `session/new` listed them.
@@ -1753,6 +1758,10 @@ pub struct AcpModel {
     pub id: String,
     pub display_name: String,
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supported_reasoning_efforts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -1762,45 +1771,74 @@ pub struct AcpModelDiscovery {
     pub current_model_id: Option<String>,
 }
 
-/// Read both ACP model inventory shapes; metadata never grants model access.
-fn acp_model_discovery(session: &Value) -> AcpModelDiscovery {
-    let mut models = Vec::<AcpModel>::new();
-    let mut append = |option: &Value| {
-        let Some(id) = option
-            .get("modelId")
-            .or_else(|| option.get("value"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))
-        else {
-            return;
-        };
-        if models.len() >= 500 || models.iter().any(|model| model.id == id) {
-            return;
+const ACP_EFFORT_ORDER: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+fn split_acp_effort_suffix(id: &str) -> Option<(&str, &str)> {
+    for effort in ["xhigh", "medium", "high", "low", "max", "ultra"] {
+        if let Some(base) = id
+            .strip_suffix(effort)
+            .and_then(|rest| rest.strip_suffix('-'))
+        {
+            if !base.is_empty() {
+                return Some((base, effort));
+            }
         }
-        let label = option
-            .get("name")
-            .or_else(|| option.get("label"))
-            .and_then(Value::as_str)
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or(id);
-        models.push(AcpModel {
-            id: id.into(),
-            display_name: redact_secrets(&label.chars().take(160).collect::<String>()),
-            description: option
-                .get("description")
-                .and_then(Value::as_str)
-                .map(|text| redact_secrets(&text.chars().take(500).collect::<String>())),
-        });
-    };
-    for option in session
-        .pointer("/models/availableModels")
+    }
+    None
+}
+
+fn acp_effort_config_id(session: &Value) -> String {
+    session
+        .get("configOptions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        append(option);
-    }
+        .find_map(|option| {
+            let id = option.get("id").and_then(Value::as_str)?;
+            let category = option.get("category").and_then(Value::as_str).unwrap_or("");
+            (matches!(id, "thought_level" | "thinking" | "reasoning_effort")
+                || matches!(category, "thought_level" | "thinking" | "reasoning_effort"))
+            .then(|| id.to_string())
+        })
+        .unwrap_or_else(|| "thinking".to_string())
+}
+
+fn extract_acp_model_option(option: &Value) -> Option<AcpModel> {
+    let id = option
+        .get("modelId")
+        .or_else(|| option.get("value"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control))?;
+    let label = option
+        .get("name")
+        .or_else(|| option.get("label"))
+        .and_then(Value::as_str)
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or(id);
+    Some(AcpModel {
+        id: id.into(),
+        display_name: redact_secrets(&label.chars().take(160).collect::<String>()),
+        description: option
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|text| redact_secrets(&text.chars().take(500).collect::<String>())),
+        supported_reasoning_efforts: None,
+        default_reasoning_effort: None,
+    })
+}
+
+fn collect_acp_config_models(session: &Value) -> Vec<AcpModel> {
+    let mut models = Vec::<AcpModel>::new();
+    let mut push = |option: &Value| {
+        let Some(model) = extract_acp_model_option(option) else {
+            return;
+        };
+        if models.len() >= 500 || models.iter().any(|existing| existing.id == model.id) {
+            return;
+        }
+        models.push(model);
+    };
     for config in session
         .get("configOptions")
         .and_then(Value::as_array)
@@ -1818,31 +1856,147 @@ fn acp_model_discovery(session: &Value) -> AcpModelDiscovery {
             .flatten()
         {
             if let Some(group) = option.get("options").and_then(Value::as_array) {
-                for option in group {
-                    append(option);
+                for nested in group {
+                    push(nested);
                 }
             } else {
-                append(option);
+                push(option);
             }
         }
     }
-    let current_model_id = session
-        .pointer("/models/currentModelId")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            session
-                .get("configOptions")
-                .and_then(Value::as_array)
-                .and_then(|options| {
-                    options
-                        .iter()
-                        .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
+    models
+}
+
+fn collect_acp_available_models(session: &Value) -> Vec<AcpModel> {
+    let mut models = Vec::<AcpModel>::new();
+    for option in session
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(model) = extract_acp_model_option(option) else {
+            continue;
+        };
+        if models.len() >= 500 || models.iter().any(|existing| existing.id == model.id) {
+            continue;
+        }
+        models.push(model);
+    }
+    models
+}
+
+/// Read both ACP model inventory shapes; metadata never grants model access.
+///
+/// When an ACP agent exposes structured `configOptions[id="model"]` (such as
+/// Antigravity 1.5+), those are the canonical base models, while
+/// `models.availableModels` lists per-effort variants (`gemini-4-neon-high`,
+/// `gemini-4-neon-xhigh`, …) in default-first order. Collapse those variants
+/// into `supported_reasoning_efforts` + `default_reasoning_effort` instead of
+/// duplicating every model four times in the picker.
+fn acp_model_discovery(session: &Value) -> AcpModelDiscovery {
+    let config_models = collect_acp_config_models(session);
+    let available_models = collect_acp_available_models(session);
+
+    let mut models = if !config_models.is_empty() {
+        let mut by_base_efforts: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for variant in &available_models {
+            if let Some((base, effort)) = split_acp_effort_suffix(&variant.id) {
+                let entry = by_base_efforts.entry(base.to_string()).or_default();
+                if !entry.iter().any(|seen| seen == effort) {
+                    entry.push(effort.to_string());
+                }
+            }
+        }
+        let current_config_model = session
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options
+                    .iter()
+                    .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
+            })
+            .and_then(|option| option.get("currentValue"))
+            .and_then(Value::as_str);
+        let current_thought_level = session
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options.iter().find(|option| {
+                    matches!(
+                        option.get("id").and_then(Value::as_str),
+                        Some("thought_level" | "thinking" | "reasoning_effort")
+                    )
                 })
-                .and_then(|option| option.get("currentValue"))
-                .and_then(Value::as_str)
+            })
+            .and_then(|option| option.get("currentValue"))
+            .and_then(Value::as_str)
+            .filter(|level| ACP_EFFORT_ORDER.contains(level));
+        config_models
+            .into_iter()
+            .map(|mut model| {
+                if let Some(exact) = available_models.iter().find(|item| item.id == model.id) {
+                    model.display_name = exact.display_name.clone();
+                    if model.description.is_none() {
+                        model.description = exact.description.clone();
+                    }
+                }
+                if let Some(raw_efforts) = by_base_efforts.get(&model.id) {
+                    let first_effort = raw_efforts.first().cloned();
+                    let ordered: Vec<String> = ACP_EFFORT_ORDER
+                        .iter()
+                        .filter(|effort| raw_efforts.iter().any(|seen| seen == *effort))
+                        .map(|effort| (*effort).to_string())
+                        .collect();
+                    if !ordered.is_empty() {
+                        let default_effort = if current_config_model == Some(model.id.as_str()) {
+                            current_thought_level
+                                .filter(|level| ordered.iter().any(|seen| seen == *level))
+                                .map(str::to_string)
+                                .or(first_effort)
+                        } else {
+                            first_effort
+                        };
+                        model.supported_reasoning_efforts = Some(ordered);
+                        model.default_reasoning_effort = default_effort;
+                    }
+                } else if !available_models.is_empty()
+                    && available_models.iter().any(|item| item.id == model.id)
+                {
+                    // Advertised as a single fixed-budget entry (e.g., Orchestrator).
+                    model.supported_reasoning_efforts = Some(Vec::new());
+                }
+                model
+            })
+            .collect()
+    } else {
+        available_models
+    };
+    if models.is_empty() {
+        models = collect_acp_available_models(session);
+    }
+
+    let current_model_id = session
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option.get("id").and_then(Value::as_str) == Some("model"))
         })
-        .filter(|id| models.iter().any(|model| model.id == *id))
-        .map(str::to_string);
+        .and_then(|option| option.get("currentValue"))
+        .and_then(Value::as_str)
+        .or_else(|| session.pointer("/models/currentModelId").and_then(Value::as_str))
+        .and_then(|id| {
+            if models.iter().any(|model| model.id == id) {
+                return Some(id.to_string());
+            }
+            split_acp_effort_suffix(id)
+                .map(|(base, _)| base)
+                .filter(|base| models.iter().any(|model| model.id == *base))
+                .map(str::to_string)
+        });
     AcpModelDiscovery {
         models,
         current_model_id,
@@ -1850,11 +2004,16 @@ fn acp_model_discovery(session: &Value) -> AcpModelDiscovery {
 }
 
 fn acp_offered_model_ids(session: &Value) -> Vec<String> {
-    acp_model_discovery(session)
-        .models
+    let mut ids = Vec::new();
+    for model in collect_acp_config_models(session)
         .into_iter()
-        .map(|model| model.id)
-        .collect()
+        .chain(collect_acp_available_models(session))
+    {
+        if !ids.contains(&model.id) {
+            ids.push(model.id);
+        }
+    }
+    ids
 }
 
 /// Name a selected model the way the agent names it.
@@ -2038,6 +2197,7 @@ where
     // `agent_thought_chunk` deltas that never reach the reply text. Hold them
     // here so each published snapshot is the thought so far, not one fragment.
     let mut thought = String::new();
+    let mut thought_burst = 0usize;
     loop {
         let message = connection.receive()?;
         // ACP is bidirectional: an incoming request may reuse our outgoing ID.
@@ -2100,11 +2260,12 @@ where
                     // tool activities. They already belong to native history;
                     // rendering them as this turn duplicates saved replies and
                     // can cause later continuation prompts to resend old work.
-                    handle_session_update(
+                    handle_session_update_with_burst(
                         &params,
                         &connection.provider_label,
                         response,
                         &mut thought,
+                        &mut thought_burst,
                         on_delta,
                         on_activity,
                     );
@@ -2296,6 +2457,7 @@ fn thought_tail(thought: &str) -> String {
     tail
 }
 
+#[cfg(test)]
 fn handle_session_update<Delta, Activity>(
     params: &Value,
     provider_label: &str,
@@ -2307,11 +2469,66 @@ fn handle_session_update<Delta, Activity>(
     Delta: FnMut(&str),
     Activity: FnMut(&KimiAcpActivity),
 {
+    let mut burst = 0usize;
+    handle_session_update_with_burst(
+        params,
+        provider_label,
+        response,
+        thought,
+        &mut burst,
+        on_delta,
+        on_activity,
+    );
+}
+
+fn finish_thought_burst<Activity>(
+    provider_label: &str,
+    thought: &mut String,
+    thought_burst: &mut usize,
+    on_activity: &mut Activity,
+) where
+    Activity: FnMut(&KimiAcpActivity),
+{
+    if thought.is_empty() {
+        return;
+    }
+    if thought.len() >= THOUGHT_STEP_BYTES {
+        on_activity(&KimiAcpActivity {
+            id: format!(
+                "{}-thought-{}",
+                acp_activity_id_slug(provider_label),
+                *thought_burst
+            ),
+            kind: "reasoning".to_string(),
+            label: thought_tail(thought),
+            detail: None,
+            file_counts: None,
+            status: "done".to_string(),
+            context_usage: None,
+        });
+    }
+    thought.clear();
+    *thought_burst += 1;
+}
+
+fn handle_session_update_with_burst<Delta, Activity>(
+    params: &Value,
+    provider_label: &str,
+    response: &mut String,
+    thought: &mut String,
+    thought_burst: &mut usize,
+    on_delta: &mut Delta,
+    on_activity: &mut Activity,
+) where
+    Delta: FnMut(&str),
+    Activity: FnMut(&KimiAcpActivity),
+{
     let Some(update) = params.get("update") else {
         return;
     };
     match update.get("sessionUpdate").and_then(Value::as_str) {
         Some("agent_message_chunk") => {
+            finish_thought_burst(provider_label, thought, thought_burst, on_activity);
             if let Some(text) = update
                 .get("content")
                 .and_then(|content| content.get("text"))
@@ -2324,9 +2541,9 @@ fn handle_session_update<Delta, Activity>(
         Some("agent_thought_chunk") => {
             // Reasoning never becomes reply text, so without this arm a
             // provider's thinking is dropped and the rail can only say
-            // "Thinking". Publish the thought so far as a reasoning activity;
-            // one row per THOUGHT_STEP_BYTES keeps the store proportional to
-            // the thought rather than to the token stream.
+            // "Thinking". Publish the thought so far as one upserted reasoning
+            // activity per thinking burst so long reasoning does not flood the
+            // session log with hundreds of duplicate "running" rows.
             if let Some(text) = update
                 .get("content")
                 .and_then(|content| content.get("text"))
@@ -2339,7 +2556,7 @@ fn handle_session_update<Delta, Activity>(
                         id: format!(
                             "{}-thought-{}",
                             acp_activity_id_slug(provider_label),
-                            thought.len()
+                            *thought_burst
                         ),
                         kind: "reasoning".to_string(),
                         label: thought_tail(thought),
@@ -2352,6 +2569,7 @@ fn handle_session_update<Delta, Activity>(
             }
         }
         Some("tool_call") | Some("tool_call_update") => {
+            finish_thought_burst(provider_label, thought, thought_burst, on_activity);
             // Grok, Gemini, and Kimi share this ACP path. Prefer a real title,
             // then a kind-derived verb + path/query, and only fall back to
             // "{provider} tool" when nothing more specific is available.
@@ -2743,30 +2961,59 @@ fn acp_raw_input_string(value: &Value, keys: &[&str]) -> Option<String> {
 }
 
 fn classify_approval(tool_call: &Value) -> KimiAcpApprovalKind {
-    let combined = format!(
+    let kind = tool_call
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(kind.as_str(), "execute" | "command" | "shell" | "terminal") {
+        return KimiAcpApprovalKind::Command;
+    }
+    if matches!(kind.as_str(), "edit" | "write" | "delete" | "move") {
+        return KimiAcpApprovalKind::FileChange;
+    }
+    if matches!(kind.as_str(), "read" | "search" | "fetch" | "think") {
+        return KimiAcpApprovalKind::Other;
+    }
+    let header = format!(
         "{} {} {}",
+        kind,
         tool_call
-            .get("kind")
+            .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default(),
         tool_call
             .get("title")
             .and_then(Value::as_str)
             .unwrap_or_default(),
-        tool_call
-            .get("rawInput")
-            .map(Value::to_string)
-            .unwrap_or_default(),
     )
     .to_ascii_lowercase();
-    if ["bash", "shell", "terminal", "command", "execute"]
+    let raw_input_has_command = tool_call.get("rawInput").is_some_and(|input| {
+        [
+            "command",
+            "Command",
+            "CommandLine",
+            "commandLine",
+            "command_line",
+            "cmd",
+            "Cmd",
+            "script",
+            "Script",
+            "argv",
+            "Argv",
+        ]
         .iter()
-        .any(|part| combined.contains(part))
+        .any(|key| input.get(*key).is_some())
+    });
+    if raw_input_has_command
+        || ["bash", "shell", "terminal", "command", "execute"]
+            .iter()
+            .any(|part| header.contains(part))
     {
         KimiAcpApprovalKind::Command
-    } else if ["write", "edit", "delete", "move", "file"]
+    } else if ["write", "edit", "delete", "move", "patch", "replace", "create"]
         .iter()
-        .any(|part| combined.contains(part))
+        .any(|part| header.contains(part))
     {
         KimiAcpApprovalKind::FileChange
     } else {
@@ -5574,6 +5821,44 @@ done
             classify_approval(&json!({"title": "Edit file", "rawInput": {"path": "src/lib.rs"}})),
             KimiAcpApprovalKind::FileChange
         );
+        // Antigravity wraps Gyro MCP tools as kind="other" with a human-readable
+        // `toolSummary` in `rawInput`. "List workspace files" must not be
+        // misclassified as a file write just because the summary says "files".
+        assert_eq!(
+            classify_approval(&json!({
+                "kind": "other",
+                "name": "mcp_gyro_capabilities_gyro_workspace_list",
+                "title": "Run mcp_gyro_capabilities_gyro_workspace_list",
+                "rawInput": {"depth": 2, "toolSummary": "List workspace files"}
+            })),
+            KimiAcpApprovalKind::Other
+        );
+        assert_eq!(
+            classify_approval(&json!({
+                "kind": "other",
+                "name": "mcp_gyro_capabilities_gyro_workspace_get_context",
+                "title": "Run mcp_gyro_capabilities_gyro_workspace_get_context",
+                "rawInput": {"toolSummary": "Get workspace context"}
+            })),
+            KimiAcpApprovalKind::Other
+        );
+        assert_eq!(
+            classify_approval(&json!({
+                "kind": "other",
+                "name": "mcp_gyro_capabilities_gyro_workspace_edit",
+                "title": "Run mcp_gyro_capabilities_gyro_workspace_edit",
+                "rawInput": {"path": "src/lib.rs"}
+            })),
+            KimiAcpApprovalKind::FileChange
+        );
+        assert_eq!(
+            classify_approval(&json!({
+                "kind": "other",
+                "title": "Run command",
+                "rawInput": {"CommandLine": "pnpm typecheck"}
+            })),
+            KimiAcpApprovalKind::Command
+        );
     }
 
     #[cfg(unix)]
@@ -5892,6 +6177,46 @@ done
         assert_eq!(tail.chars().count(), THOUGHT_LABEL_CHARS + 1);
         assert!(tail.starts_with('…'));
         assert_eq!(tail, format!("…{}", "思考".repeat(THOUGHT_LABEL_CHARS / 2)));
+    }
+
+    #[test]
+    fn thought_bursts_reuse_one_id_and_settle_before_tool_or_reply() {
+        let mut response = String::new();
+        let mut thought = String::new();
+        let mut burst = 0usize;
+        let mut activities = Vec::new();
+        let chunk = "a".repeat(super::THOUGHT_STEP_BYTES);
+
+        for _ in 0..3 {
+            super::handle_session_update_with_burst(
+                &json!({"update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": chunk}}}),
+                "Gemini",
+                &mut response,
+                &mut thought,
+                &mut burst,
+                &mut |_| {},
+                &mut |activity| activities.push(activity.clone()),
+            );
+        }
+        assert_eq!(activities.len(), 3);
+        assert!(activities
+            .iter()
+            .all(|a| a.id == "gemini-thought-0" && a.status == "running"));
+
+        // Starting a reply settles burst 0 and advances the burst counter.
+        super::handle_session_update_with_burst(
+            &json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}}}),
+            "Gemini",
+            &mut response,
+            &mut thought,
+            &mut burst,
+            &mut |_| {},
+            &mut |activity| activities.push(activity.clone()),
+        );
+        assert_eq!(activities.last().unwrap().id, "gemini-thought-0");
+        assert_eq!(activities.last().unwrap().status, "done");
+        assert_eq!(burst, 1);
+        assert_eq!(response, "Done.");
     }
 
     #[test]
@@ -6679,5 +7004,77 @@ done
         .unwrap_err()
         .to_string();
         assert!(error.contains("cancelled"));
+    }
+
+    #[test]
+    fn antigravity_acp_discovery_collapses_effort_variants_and_detects_thought_level_option() {
+        let session = json!({
+            "sessionId": "agy-session",
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)" },
+                    { "modelId": "gemini-4-neon-xhigh", "name": "Gemini 4 Neon (XHigh)" },
+                    { "modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)" },
+                    { "modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)" },
+                    { "modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)" },
+                    { "modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)" },
+                    { "modelId": "gemini-4-carbon-low", "name": "Gemini 4 Carbon (Low)" },
+                    { "modelId": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "gemini-4-neon",
+                    "options": [
+                        { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+                        { "value": "gemini-4-carbon", "name": "Gemini 4 Carbon" },
+                        { "value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)" }
+                    ]
+                },
+                {
+                    "id": "thought_level",
+                    "category": "thought_level",
+                    "currentValue": "high",
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "medium", "name": "Medium" },
+                        { "value": "high", "name": "High" },
+                        { "value": "xhigh", "name": "Extra" }
+                    ]
+                }
+            ]
+        });
+        let discovery = super::acp_model_discovery(&session);
+        assert_eq!(discovery.current_model_id.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(discovery.models.len(), 3);
+        assert_eq!(discovery.models[0].id, "gemini-4-neon");
+        assert_eq!(
+            discovery.models[0].supported_reasoning_efforts,
+            Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into()
+            ])
+        );
+        assert_eq!(
+            discovery.models[0].default_reasoning_effort.as_deref(),
+            Some("high")
+        );
+        assert_eq!(discovery.models[1].id, "gemini-4-carbon");
+        assert_eq!(
+            discovery.models[1].supported_reasoning_efforts,
+            Some(vec!["low".into(), "medium".into(), "high".into()])
+        );
+        assert_eq!(
+            discovery.models[1].default_reasoning_effort.as_deref(),
+            Some("medium")
+        );
+        assert_eq!(discovery.models[2].id, "gemini-pro-orchestrator-neon");
+        assert_eq!(discovery.models[2].supported_reasoning_efforts, Some(vec![]));
+        assert_eq!(super::acp_effort_config_id(&session), "thought_level");
     }
 }

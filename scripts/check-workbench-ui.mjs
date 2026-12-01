@@ -599,6 +599,8 @@ expect(
 const appSource = [
   readRepoFile("apps/desktop/src/provider-login-profile.ts"),
   readRepoFile("apps/desktop/src/App.tsx"),
+  readRepoFile("apps/desktop/src/chat-access-mode.ts"),
+  readRepoFile("apps/desktop/src/use-chat-access-mode.ts"),
   readRepoFile("apps/desktop/src/use-terminal-launch.ts"),
   readRepoFile("apps/desktop/src/use-workbench-appearance.ts"),
   readRepoFile("apps/desktop/src/use-workbench-navigation.ts"),
@@ -7979,6 +7981,17 @@ expect(
     !sourceIncludes(surfaceSource, "Claude settings") &&
     sourceIncludes(surfaceSource, "Ask before running commands") &&
     sourceIncludes(surfaceSource, "Ask before editing files") &&
+    sourceIncludes(surfaceSource, "Default access mode") &&
+    sourceIncludes(surfaceSource, "onDefaultApprovalModeChange") &&
+    sourceIncludes(appSource, "changeDefaultApprovalMode") &&
+    sourceIncludes(
+      readRepoFile("apps/desktop/src-tauri/src/chat_permissions.rs"),
+      "pub(crate) async fn set_chat_access_mode",
+    ) &&
+    sourceIncludes(
+      readRepoFile("apps/desktop/src-tauri/permissions/main-commands.toml"),
+      '"set_chat_access_mode"',
+    ) &&
     sourceIncludes(surfaceSource, "approvalChipClassName") &&
     sourceIncludes(surfaceSource, 'approvalMode === "direct"') &&
     sourceIncludes(surfaceSource, 'approvalMode === "auto"') &&
@@ -8465,7 +8478,7 @@ expect(
     styleSource.includes(
       "--gyro-motion: calc(130ms * var(--gyro-motion-factor, 1))",
     ) &&
-    styleSource.includes("--gyro-app: #121213") &&
+    styleSource.includes("--gyro-app: #19191b") &&
     styleSource.includes("--gyro-pane: var(--gyro-app)") &&
     styleSource.includes("--gyro-hero-composer: var(--gyro-surface)") &&
     styleSource.includes("--gyro-user-main: #ffffff") &&
@@ -8797,10 +8810,10 @@ expect(
 expect(
   monacoEditorSource.includes("createMonacoTheme(mode)") &&
     readRepoFile("packages/ui/src/editor/themes/workspace-colors.ts").includes(
-      '"editor.background": "#0f0f10"',
+      '"editor.background": "#151517"',
     ) &&
     readRepoFile("packages/ui/src/editor/themes/workspace-colors.ts").includes(
-      '"editor.lineHighlightBackground": "#18181b"',
+      '"editor.lineHighlightBackground": "#1e1e22"',
     ) &&
     appSource.includes(
       "stickyScroll: { enabled: !limited, maxLineCount: 3 }",
@@ -9172,8 +9185,7 @@ expect(
         // CLI default aliases resolve the actual model at runtime. They must
         // not advertise a made-up catalog context window.
         (provider.id === "cursor" && model.id === "cursor-default") ||
-        (provider.id === "opencode" && model.id === "opencode-default") ||
-        (provider.id === "antigravity" && model.id === "antigravity-default")
+        (provider.id === "opencode" && model.id === "opencode-default")
           ? model.contextWindowTokens === undefined
           : (model.contextWindowTokens ?? 0) > 0,
       ),

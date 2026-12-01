@@ -81,6 +81,8 @@ export class Database {
         {
           not_found: 404,
           insufficient_hours: 402,
+          subscription_required: 403,
+          concurrency_limit: 429,
           disabled: 503,
           conflict: 409,
           invalid_state: 409,

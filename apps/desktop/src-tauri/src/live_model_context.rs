@@ -17,6 +17,8 @@ pub(crate) struct ModelContextWindow {
     pub context_window_tokens: Option<u64>,
     pub source: String,
     pub checked_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -32,6 +34,8 @@ struct Entry {
 struct Cache {
     entries: HashMap<(String, String), Entry>,
     queries: HashMap<(String, Option<String>), (Instant, HashSet<String>)>,
+    /// Authoritative live model slugs observed from the provider's own inventory.
+    inventories: HashMap<(String, Option<String>), (Instant, HashSet<String>)>,
 }
 
 fn cache() -> &'static RwLock<Cache> {
@@ -124,6 +128,7 @@ pub(crate) fn invalidate(provider: &str) {
     if let Ok(mut state) = cache().write() {
         state.entries.retain(|(id, _), _| id != provider);
         state.queries.retain(|(id, _), _| id != provider);
+        state.inventories.retain(|(id, _), _| id != provider);
     }
 }
 
@@ -179,17 +184,39 @@ fn local_openai_windows(raw: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
-fn read_local_openai_windows() -> Vec<(String, u64)> {
+fn local_openai_listed_slugs(raw: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    value
+        .get("models")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let slug = model.get("slug")?.as_str()?.trim();
+            if slug.is_empty() {
+                return None;
+            }
+            if model.get("visibility").and_then(|v| v.as_str()) == Some("hide") {
+                return None;
+            }
+            Some(slug.to_string())
+        })
+        .collect()
+}
+
+fn read_local_openai_cache() -> (Vec<(String, u64)>, Vec<String>) {
     let home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".codex"))
         });
     let Some(path) = home.map(|home| home.join("models_cache.json")) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Ok(metadata) = std::fs::metadata(&path) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     if !metadata
         .modified()
@@ -197,10 +224,10 @@ fn read_local_openai_windows() -> Vec<(String, u64)> {
         .and_then(|at| at.elapsed().ok())
         .is_some_and(|age| age < Duration::from_secs(86_400))
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let Ok(file) = std::fs::File::open(path) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut raw = String::new();
     if file
@@ -209,9 +236,9 @@ fn read_local_openai_windows() -> Vec<(String, u64)> {
         .is_err()
         || raw.len() > 4 * 1024 * 1024
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    local_openai_windows(&raw)
+    (local_openai_windows(&raw), local_openai_listed_slugs(&raw))
 }
 
 /// Limits for every requested model, including an explicit unknown result.
@@ -261,10 +288,24 @@ fn refresh(
             });
     if needs_query {
         let mut windows = Vec::new();
+        let mut live_inventory: Option<HashSet<String>> = None;
         let mut source = "provider";
         if provider_id == "openai" {
-            windows = read_local_openai_windows();
+            let (local_windows, listed_slugs) = read_local_openai_cache();
+            windows = local_windows;
             source = "local";
+            // Codex's local cache governs CLI sign-in, not direct API-key accounts.
+            let uses_api_key = provider.is_some_and(|p| {
+                !p.api_key_ref.trim().is_empty() && !p.api_key_ref.starts_with("provider-cli:")
+            });
+            if !uses_api_key && !listed_slugs.is_empty() {
+                live_inventory = Some(
+                    listed_slugs
+                        .into_iter()
+                        .map(|slug| slug.to_ascii_lowercase())
+                        .collect(),
+                );
+            }
         } else if provider_id == "ollama" {
             if let Ok(discovery) = gyro_core::discover_ollama_models(
                 provider.and_then(|provider| provider.base_url.as_deref()),
@@ -300,6 +341,15 @@ fn refresh(
                     if let Ok(discovery) =
                         gyro_core::openai_compat_list_model_metadata(base, &credential, model_ids)
                     {
+                        if !discovery.models.is_empty() {
+                            live_inventory = Some(
+                                discovery
+                                    .models
+                                    .iter()
+                                    .map(|model| model.id.to_ascii_lowercase())
+                                    .collect(),
+                            );
+                        }
                         windows = discovery
                             .models
                             .into_iter()
@@ -324,6 +374,19 @@ fn refresh(
                     );
                 }
             }
+            state
+                .inventories
+                .retain(|_, (at, _)| at.elapsed() < METADATA_TTL);
+            if let Some(inventory) = live_inventory {
+                if model_ids
+                    .iter()
+                    .any(|id| inventory.contains(&id.to_ascii_lowercase()))
+                {
+                    state
+                        .inventories
+                        .insert(query_key.clone(), (Instant::now(), inventory));
+                }
+            }
             // Negative results are cached too; unavailable metadata cannot trigger a request storm.
             state
                 .queries
@@ -334,12 +397,22 @@ fn refresh(
                 .map(|(_, ids)| ids.clone())
                 .unwrap_or_default();
             queried.extend(model_ids.iter().cloned());
-            state.queries.insert(query_key, (Instant::now(), queried));
+            state.queries.insert(query_key.clone(), (Instant::now(), queried));
         }
     }
     let state = cache()
         .read()
         .map_err(|_| "model context cache unavailable")?;
+    let active_inventory = state
+        .inventories
+        .get(&query_key)
+        .filter(|(at, ids)| {
+            at.elapsed() < METADATA_TTL
+                && model_ids
+                    .iter()
+                    .any(|id| ids.contains(&id.to_ascii_lowercase()))
+        })
+        .map(|(_, ids)| ids);
     Ok(model_ids
         .iter()
         .map(|model| {
@@ -365,6 +438,8 @@ fn refresh(
                     .unwrap_or_else(|| {
                         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
                     }),
+                available: active_inventory
+                    .map(|ids| ids.contains(&model.to_ascii_lowercase())),
             }
         })
         .collect())
@@ -446,5 +521,9 @@ mod tests {
             windows,
             vec![("gpt-a".into(), 500_000), ("gpt-b".into(), 272_000)]
         );
+        let listed = local_openai_listed_slugs(
+            r#"{"models":[{"slug":"gpt-6.2-sol","visibility":"list"},{"slug":"gpt-reserve","visibility":"hide"},{"slug":"gpt-6.1-sol"}]}"#,
+        );
+        assert_eq!(listed, vec!["gpt-6.2-sol", "gpt-6.1-sol"]);
     }
 }

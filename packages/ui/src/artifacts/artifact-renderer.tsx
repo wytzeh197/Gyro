@@ -1,6 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CanvasPreview } from "../canvas-preview-view";
-import { Copy, Check, ArrowUp, ArrowDown, Globe2, FileText } from "../icons";
+import {
+  Copy,
+  Check,
+  ArrowUp,
+  ArrowDown,
+  Globe2,
+  FileText,
+  Minus,
+  Plus,
+  ScanLine,
+} from "../icons";
 import type { ArtifactCanvasFormat } from "./types";
 
 type ParsedTable = {
@@ -450,6 +460,14 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
   );
 }
 
+const MIN_DIAGRAM_ZOOM = 0.2;
+const MAX_DIAGRAM_ZOOM = 6;
+
+function clampDiagramZoom(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  return Math.min(MAX_DIAGRAM_ZOOM, Math.max(MIN_DIAGRAM_ZOOM, value));
+}
+
 /** Layered SVG diagram layout for structured node/edge artifacts. */
 function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
   const layout = useMemo(() => {
@@ -532,13 +550,168 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
     return { width, height, nodeW, nodeH, positions };
   }, [diagram]);
 
+  const stageRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef({ scale: 1, x: 24, y: 24 });
+  const [view, setView] = useState(viewRef.current);
+  const adjusted = useRef(false);
+  const drag = useRef<{
+    px: number;
+    py: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const commit = (next: { scale: number; x: number; y: number }) => {
+    viewRef.current = next;
+    setView(next);
+  };
+
+  const fit = () => {
+    const stage = stageRef.current;
+    if (!stage || stage.clientWidth < 80 || stage.clientHeight < 80) return;
+    const margin = 48;
+    const scale = clampDiagramZoom(
+      Math.min(
+        (stage.clientWidth - margin) / layout.width,
+        (stage.clientHeight - margin) / layout.height,
+      ),
+    );
+    commit({
+      scale,
+      x: (stage.clientWidth - layout.width * scale) / 2,
+      y: (stage.clientHeight - layout.height * scale) / 2,
+    });
+  };
+
+  const zoomBy = (factor: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    adjusted.current = true;
+    const current = viewRef.current;
+    const scale = clampDiagramZoom(current.scale * factor);
+    const cx = stage.clientWidth / 2;
+    const cy = stage.clientHeight / 2;
+    const ratio = scale / current.scale;
+    commit({
+      scale,
+      x: cx - (cx - current.x) * ratio,
+      y: cy - (cy - current.y) * ratio,
+    });
+  };
+
+  const actualSize = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    adjusted.current = true;
+    commit({
+      scale: 1,
+      x: (stage.clientWidth - layout.width) / 2,
+      y: (stage.clientHeight - layout.height) / 2,
+    });
+  };
+
+  useLayoutEffect(() => {
+    adjusted.current = false;
+    fit();
+  }, [layout.height, layout.width]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(() => {
+      if (!adjusted.current) fit();
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [layout.height, layout.width]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      adjusted.current = true;
+      const rect = stage.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const current = viewRef.current;
+      const scale = clampDiagramZoom(
+        current.scale * (event.deltaY > 0 ? 0.9 : 1.1),
+      );
+      const ratio = scale / current.scale;
+      commit({
+        scale,
+        x: px - (px - current.x) * ratio,
+        y: py - (py - current.y) * ratio,
+      });
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, []);
+
   return (
-    <div className="gyro-artifact-diagram-stage">
+    <div
+      ref={stageRef}
+      className="gyro-artifact-diagram-stage"
+      tabIndex={0}
+      role="application"
+      aria-label="Diagram. Scroll to zoom, drag to pan."
+      onKeyDown={(event) => {
+        if (event.key === "+" || event.key === "=") {
+          event.preventDefault();
+          zoomBy(1.25);
+        } else if (event.key === "-" || event.key === "_") {
+          event.preventDefault();
+          zoomBy(0.8);
+        } else if (event.key === "0") {
+          event.preventDefault();
+          adjusted.current = false;
+          fit();
+        } else if (event.key === "1") {
+          event.preventDefault();
+          actualSize();
+        }
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        if ((event.target as HTMLElement).closest("button")) return;
+        const current = viewRef.current;
+        drag.current = {
+          px: event.clientX,
+          py: event.clientY,
+          x: current.x,
+          y: current.y,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const active = drag.current;
+        if (!active) return;
+        adjusted.current = true;
+        commit({
+          scale: viewRef.current.scale,
+          x: active.x + event.clientX - active.px,
+          y: active.y + event.clientY - active.py,
+        });
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
+    >
       <svg
         className="gyro-artifact-diagram-svg"
+        width={layout.width}
+        height={layout.height}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
         role="img"
         aria-label="Diagram visualization"
+        style={{
+          transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+          transformOrigin: "0 0",
+        }}
       >
         <defs>
           <marker
@@ -606,6 +779,49 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
           </g>
         ))}
       </svg>
+      <div
+        className="gyro-artifact-diagram-controls"
+        role="group"
+        aria-label="Diagram zoom"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <button
+          aria-label="Zoom out"
+          title="Zoom out"
+          type="button"
+          onClick={() => zoomBy(0.8)}
+        >
+          <Minus size={14} aria-hidden="true" />
+        </button>
+        <button
+          className="is-percent"
+          aria-label={`Actual size, currently ${Math.round(view.scale * 100)} percent`}
+          title="Actual size"
+          type="button"
+          onClick={actualSize}
+        >
+          {Math.round(view.scale * 100)}%
+        </button>
+        <button
+          aria-label="Zoom in"
+          title="Zoom in"
+          type="button"
+          onClick={() => zoomBy(1.25)}
+        >
+          <Plus size={14} aria-hidden="true" />
+        </button>
+        <button
+          aria-label="Fit diagram"
+          title="Fit"
+          type="button"
+          onClick={() => {
+            adjusted.current = false;
+            fit();
+          }}
+        >
+          <ScanLine size={14} aria-hidden="true" />
+        </button>
+      </div>
     </div>
   );
 }

@@ -74,6 +74,15 @@ try {
       "utf8",
     ),
   );
+  sql(
+    readFileSync(
+      new URL(
+        "../supabase/migrations/20261130000000_cloud_agents_subscriptions.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
   assert.equal(
     sql(
       "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='cloud_agents' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity;",
@@ -185,6 +194,12 @@ try {
     "f",
   );
   topup(concurrent, 90, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+  call("grant_period", concurrent, null, {
+    seconds: 0,
+    max_concurrent_runs: 4,
+    reference: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    expires_at: new Date(Date.now() + 86400_000).toISOString(),
+  });
   const reserve = (id) =>
     new Promise((resolve, reject) => {
       const proc = spawn(join(bin, "psql"), psql, {
@@ -212,6 +227,42 @@ try {
     1,
   );
   assert.equal(call("balance", concurrent).reserved_seconds, 60);
+
+  // Two-bucket burn order (period burns first, spills into topup) & Cloud concurrency cap (1)
+  call("grant_period", other, null, {
+    seconds: 40,
+    max_concurrent_runs: 1,
+    reference: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    expires_at: new Date(Date.now() + 86400_000).toISOString(),
+  });
+  topup(other, 100, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+  const subRun1 = "88888888-8888-4888-8888-888888888888";
+  const subRun2 = "99999999-9999-4999-8999-999999999999";
+  const r1 = call("reserve", other, subRun1, config(subRun1));
+  assert.equal(r1.status, "queued");
+  assert.equal(r1.reserved_period_seconds, 40);
+  assert.equal(r1.reserved_topup_seconds, 20);
+  assert.equal(
+    call("reserve", other, subRun2, config(subRun2)).error,
+    "concurrency_limit",
+  );
+  call("activate", other, subRun1);
+  sql(
+    `update cloud_agents.cloud_runs set activated_at = now() - interval '50 seconds' where id='${subRun1}';`,
+  );
+  call("settle", other, subRun1, { segment: 1, status: "done" });
+  const afterBurn = call("balance", other);
+  assert.equal(afterBurn.period_seconds, 0, "period bucket burns first");
+  assert.ok(
+    afterBurn.topup_seconds <= 90 && afterBurn.topup_seconds >= 85,
+    "topup bucket absorbs only spillover",
+  );
+  call("revoke_topup", other, null, {
+    seconds: 100,
+    reference: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+  });
+  assert.equal(call("balance", other).topup_seconds, 0);
+
   sql("update cloud_agents.control set enabled=false;");
   assert.equal(call("control", owner).enabled, false);
   assert.equal(

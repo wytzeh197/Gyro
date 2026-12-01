@@ -1,7 +1,7 @@
 {
   "format": "gyro-cloud-wire-inventory-v3",
   "contractVersion": "3.0.0",
-  "policyVersion": "2026-11-07-v2",
+  "policyVersion": "2026-11-30-v3",
   "status": "unaccepted-disabled",
   "coverage": "wire constants, routes, plan values and selected request/content schemas; response behavior covered by integration fixtures",
   "routes": [
@@ -16,6 +16,7 @@
     "DELETE /v3/account",
     "GET /v3/usage",
     "GET /v3/wallet",
+    "GET /v3/agent-balance",
     "POST /v3/uploads",
     "GET /v3/uploads/:id",
     "PUT /v3/uploads/:id/chunks/:index",
@@ -42,7 +43,10 @@
     "DELETE /v3/phone/self",
     "GET /v3/phone/devices",
     "DELETE /v3/phone/devices/:id",
-    "POST /v3/phone/publish"
+    "POST /v3/phone/publish",
+    "POST /v3/phone/commands",
+    "GET /v3/phone/commands",
+    "POST /v3/phone/commands/:id/ack"
   ],
   "envelope": {
     "success": [
@@ -70,14 +74,14 @@
   "plans": {
     "cloud": {
       "id": "cloud",
-      "priceMinor": 1900,
+      "priceMinor": 1500,
       "currency": "USD",
       "priceUnit": "minor",
       "taxAdded": true,
-      "devices": 2,
-      "storageBytes": 5000000000,
-      "uploadBytes": 40000000000,
-      "downloadBytes": 80000000000,
+      "devices": 3,
+      "storageBytes": 10000000000,
+      "uploadBytes": 80000000000,
+      "downloadBytes": 160000000000,
       "aiMicros": 0,
       "uploads": 1,
       "jobs": 0,
@@ -85,7 +89,30 @@
       "chunksPerMinute": 120,
       "operationsPerPeriod": 100000,
       "contextBytes": 65536,
-      "outputTokens": 2048
+      "outputTokens": 2048,
+      "includedAgentSeconds": 36000,
+      "maxConcurrentRuns": 1
+    },
+    "pro": {
+      "id": "pro",
+      "priceMinor": 3900,
+      "currency": "USD",
+      "priceUnit": "minor",
+      "taxAdded": true,
+      "devices": 5,
+      "storageBytes": 25000000000,
+      "uploadBytes": 200000000000,
+      "downloadBytes": 400000000000,
+      "aiMicros": 0,
+      "uploads": 2,
+      "jobs": 0,
+      "metadataPerMinute": 120,
+      "chunksPerMinute": 240,
+      "operationsPerPeriod": 300000,
+      "contextBytes": 262144,
+      "outputTokens": 4096,
+      "includedAgentSeconds": 360000,
+      "maxConcurrentRuns": 4
     },
     "plus": {
       "id": "plus",
@@ -104,7 +131,9 @@
       "chunksPerMinute": 240,
       "operationsPerPeriod": 300000,
       "contextBytes": 262144,
-      "outputTokens": 4096
+      "outputTokens": 4096,
+      "includedAgentSeconds": 0,
+      "maxConcurrentRuns": 0
     },
     "max": {
       "id": "max",
@@ -123,7 +152,19 @@
       "chunksPerMinute": 240,
       "operationsPerPeriod": 300000,
       "contextBytes": 262144,
-      "outputTokens": 4096
+      "outputTokens": 4096,
+      "includedAgentSeconds": 0,
+      "maxConcurrentRuns": 0
+    }
+  },
+  "topupPacks": {
+    "topup_25h": {
+      "id": "topup_25h",
+      "priceMinor": 1000,
+      "currency": "USD",
+      "priceUnit": "minor",
+      "taxAdded": true,
+      "seconds": 90000
     }
   },
   "serviceLimits": {
@@ -131,6 +172,7 @@
     "reset": "calendar-month-utc",
     "recoveryOperations": {
       "cloud": 10000,
+      "pro": 30000,
       "plus": 30000,
       "max": 30000
     },

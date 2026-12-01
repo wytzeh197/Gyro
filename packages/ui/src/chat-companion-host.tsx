@@ -11,6 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { chatPaneTranscriptMinimum } from "./chat-companion";
+import { focusVisibleCompanionOpener } from "./use-companion-motion";
 
 type CompanionLayout = {
   width: string;
@@ -150,11 +151,7 @@ export function ChatCompanionPaneScope({
     // Restore the opener only after that cover is gone.
     if (!focusRequest || covered) return;
     if (focusRequest.source?.isConnected) {
-      focusRequest.source
-        .querySelector<HTMLElement>(
-          '.gyro-chat-surface-controls button[aria-label="Show companion"]',
-        )
-        ?.focus({ preventScroll: true });
+      focusVisibleCompanionOpener(focusRequest.source);
     }
     setFocusRequest(undefined);
   }, [focusRequest, covered]);

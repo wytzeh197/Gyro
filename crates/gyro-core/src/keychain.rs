@@ -182,6 +182,19 @@ fn secure_write(account: &str, value: &str) -> Result<()> {
 /// Preserve the existing device identity. A denied Keychain read must never
 /// create a replacement identity and silently invalidate trusted pairings.
 pub fn remote_device_identity(generate: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]> {
+    remote_device_identity_with_interaction(generate, false)
+}
+
+/// Same as `remote_device_identity`, but allows the macOS Keychain prompt when
+/// triggered by an explicit user action in Remote access settings.
+pub fn remote_device_identity_interactive(generate: impl FnOnce() -> [u8; 32]) -> Result<[u8; 32]> {
+    remote_device_identity_with_interaction(generate, true)
+}
+
+fn remote_device_identity_with_interaction(
+    generate: impl FnOnce() -> [u8; 32],
+    interactive: bool,
+) -> Result<[u8; 32]> {
     use base64::Engine;
     const ACCOUNT: &str = "remote-device:dev.gyro.desktop";
     fn decode(value: &str) -> Result<[u8; 32]> {
@@ -196,9 +209,9 @@ pub fn remote_device_identity(generate: impl FnOnce() -> [u8; 32]) -> Result<[u8
     let encoded = local_secrets::secure_transaction(ACCOUNT, |plain| {
         let value = if let Some(value) = plain {
             value.to_owned()
-        } else if let Some(value) = macos_read::get(ACCOUNT)? {
+        } else if let Some(value) = macos_read::get_remote_device_identity(interactive)? {
             return Ok(value);
-        } else if let Some(value) = macos_read::remote_identity()? {
+        } else if let Some(value) = macos_read::remote_identity(interactive)? {
             value
         } else {
             base64::engine::general_purpose::STANDARD.encode(generate())
@@ -209,8 +222,11 @@ pub fn remote_device_identity(generate: impl FnOnce() -> [u8; 32]) -> Result<[u8
         Ok(value)
     })?;
     #[cfg(any(not(target_os = "macos"), test))]
-    let encoded = local_secrets::get_or_insert_with(ACCOUNT, || {
-        Ok(base64::engine::general_purpose::STANDARD.encode(generate()))
-    })?;
+    let encoded = {
+        let _ = interactive;
+        local_secrets::get_or_insert_with(ACCOUNT, || {
+            Ok(base64::engine::general_purpose::STANDARD.encode(generate()))
+        })?
+    };
     decode(&encoded)
 }

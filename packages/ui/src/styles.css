@@ -10648,7 +10648,8 @@ body {
 }
 
 .gyro-xterm-host .xterm-viewport {
-  overflow-y: scroll;
+  overflow-y: auto !important;
+  scrollbar-gutter: auto;
 }
 
 .gyro-terminal-reconnect {

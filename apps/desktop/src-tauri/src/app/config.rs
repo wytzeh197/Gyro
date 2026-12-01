@@ -153,7 +153,8 @@ pub(crate) async fn save_config(app: tauri::AppHandle, config: GyroConfig) -> Re
         let changed = GyroConfig::update(&paths, |persisted| {
             let updated = merge_renderer_config(config, persisted);
             let changed = updated.require_command_approval != persisted.require_command_approval
-                || updated.require_file_edit_approval != persisted.require_file_edit_approval;
+                || updated.require_file_edit_approval != persisted.require_file_edit_approval
+                || updated.full_access != persisted.full_access;
             *persisted = updated;
             Ok(changed)
         })
@@ -182,7 +183,7 @@ pub(crate) fn merge_renderer_config(
     // resuming a paused Gyro and erasing every budget.
     incoming.usage_guard = persisted.usage_guard.clone();
     incoming.efficiency = persisted.efficiency.clone();
-    incoming.reset_saved_full_access();
+    incoming.normalize_access_mode();
     incoming
 }
 

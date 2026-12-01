@@ -7,8 +7,9 @@
 //! delegation remains available through the same approval channel.
 //!
 //! OpenCode has no sandbox and no posture flag, so the agent's own rules carry
-//! Approve for Me: edits and reads inside the project run natively, while
-//! shell, web and paths outside the project still ask. Ask for Approval and
+//! Approve for Me: project edits, reads (except `.env*`), web fetch/search, and
+//! routine shell commands run natively, while high-risk shell commands and
+//! paths outside the project ask Gyro's approval callback. Ask for Approval and
 //! Full Access keep every tool on ask; Full Access is answered by the callback.
 
 use crate::ApprovalPosture;
@@ -44,6 +45,52 @@ fn permission(plan: bool, posture: ApprovalPosture) -> Value {
             "read": secrets_denied("ask")
         });
     }
+    // Routine shell commands run without prompts; high-risk system,
+    // shell-indirection, and external-publish commands escalate to Gyro's
+    // approval callback. Last match wins in OpenCode, so `*` comes first.
+    let mut bash_rules = serde_json::Map::new();
+    bash_rules.insert("*".into(), json!("allow"));
+    for pattern in [
+        "sudo *",
+        "doas *",
+        "su *",
+        "sh -c*",
+        "bash -c*",
+        "zsh -c*",
+        "eval *",
+        "git push*",
+        "git send-email*",
+        "git config --global*",
+        "git config --system*",
+        "gh pr *",
+        "gh issue *",
+        "gh release *",
+        "gh workflow run*",
+        "gh run rerun*",
+        "gh api *",
+        "npm publish*",
+        "pnpm publish*",
+        "yarn publish*",
+        "cargo publish*",
+        "cargo yank*",
+        "twine upload*",
+        "poetry publish*",
+        "uv publish*",
+        "docker push*",
+        "podman push*",
+        "diskutil *",
+        "launchctl *",
+        "defaults write*",
+        "defaults delete*",
+        "chown *",
+        "chmod * /etc*",
+        "rm -rf /*",
+        "rm -rf ~*",
+        "rm -fr /*",
+        "rm -fr ~*",
+    ] {
+        bash_rules.insert(pattern.into(), json!("ask"));
+    }
     json!({
         "*": "ask",
         "edit": "allow",
@@ -56,19 +103,10 @@ fn permission(plan: bool, posture: ApprovalPosture) -> Value {
         // Gyro's own tools (MCP server `gyro_capabilities`) follow the
         // project's capability policy on Gyro's side, as before.
         "gyro_capabilities_*": "allow",
-        // Exact read-only commands only: a wildcard would also match a chained
-        // command such as `git status; rm -rf .`.
-        "bash": {
-            "*": "ask",
-            "git status": "allow",
-            "git diff": "allow",
-            "git log": "allow",
-            "pwd": "allow",
-            "ls": "allow"
-        },
+        "bash": Value::Object(bash_rules),
         "external_directory": "ask",
-        "webfetch": "ask",
-        "websearch": "ask",
+        "webfetch": "allow",
+        "websearch": "allow",
         "doom_loop": "ask",
         "task": "deny"
     })
@@ -182,27 +220,30 @@ mod tests {
     }
 
     #[test]
-    fn approve_for_me_runs_project_work_and_still_asks_for_shell_and_web() {
+    fn approve_for_me_runs_project_work_and_still_asks_for_risky_shell_and_external() {
         let config =
             configuration(None, "gyro-test", false, ApprovalPosture::ApproveForMe).unwrap();
         let rules = &config["agent"]["gyro-test"]["permission"];
         assert_eq!(rules["edit"], "allow");
         assert_eq!(rules["read"]["*"], "allow");
         assert_eq!(rules["read"]["*.env"], "deny");
-        assert_eq!(rules["bash"]["*"], "ask");
-        assert_eq!(rules["bash"]["git status"], "allow");
-        assert!(rules["bash"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .all(|pattern| pattern == "*" || !pattern.contains('*')));
-        for tool in ["external_directory", "webfetch", "websearch", "*"] {
+        assert_eq!(rules["bash"]["*"], "allow");
+        assert_eq!(rules["bash"]["sudo *"], "ask");
+        assert_eq!(rules["bash"]["git push*"], "ask");
+        assert_eq!(rules["bash"]["npm publish*"], "ask");
+        assert_eq!(rules["webfetch"], "allow");
+        assert_eq!(rules["websearch"], "allow");
+        for tool in ["external_directory", "*"] {
             assert_eq!(rules[tool], "ask", "{tool}");
         }
         assert_eq!(rules["task"], "deny");
         assert_eq!(rules["gyro_capabilities_*"], "allow");
         // Last match wins in OpenCode, so the catch-all has to come first.
         assert_eq!(rules.as_object().unwrap().keys().next().unwrap(), "*");
+        assert_eq!(
+            rules["bash"].as_object().unwrap().keys().next().unwrap(),
+            "*"
+        );
 
         // Ask and Full Access keep every native tool on ask.
         for posture in [ApprovalPosture::Ask, ApprovalPosture::FullAccess] {

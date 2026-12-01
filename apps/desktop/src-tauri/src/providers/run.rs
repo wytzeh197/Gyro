@@ -23,8 +23,8 @@ use crate::{
         },
         markers::{
             completed_chat_artifacts, completed_plan_updates, derive_session_summary,
-            strip_hidden_control_markers, suggested_title_for_turn, ChatArtifactExtraction,
-            SessionTitleExtraction,
+            promote_commit_question_decision, strip_hidden_control_markers,
+            suggested_title_for_turn, ChatArtifactExtraction, SessionTitleExtraction,
         },
         process::provider_adapter_for,
         retry::run_provider_chat_with_retry,
@@ -234,7 +234,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         .cloned();
     if let Some(control) = control {
         *control.request.lock().map_err(to_string)? = Some(request.clone());
-        if control.live_full_access.get().is_some() {
+        if control.live_access.get().is_some() {
             crate::chat_permissions::enforce_native_mode(&control, &load_config_blocking()?)?;
             if control.cancellation.is_cancelled() {
                 return Err(crate::providers::streaming::provider_stop_message(
@@ -431,7 +431,10 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     }
     let mut plan_payloads =
         completed_plan_updates(&runner_output.activities, control_markers.plan_updates);
-    let questions = control_markers.questions;
+    let mut artifact_items =
+        completed_chat_artifacts(&runner_output.activities, control_markers.artifacts);
+    let mut questions = control_markers.questions;
+    promote_commit_question_decision(&mut artifact_items, &mut questions);
     let goal_update = control_markers.goal_update.and_then(|update| {
         request
             .goal
@@ -452,7 +455,8 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     let artifact_extraction = ChatArtifactExtraction {
         // Intermediate previews remain attached to the final reply; emitting
         // one no longer closes the turn or discards it when the answer arrives.
-        items: completed_chat_artifacts(&runner_output.activities, control_markers.artifacts),
+        // A commit ask sent as a decision artifact is already a question above.
+        items: artifact_items,
         message: control_markers.message,
     };
     let resume_cursor_value = runner_output

@@ -132,10 +132,11 @@ pub(crate) struct ProviderRunControl {
     pub(crate) timing: Mutex<timing::Handle>,
     pub(crate) process_owner: Mutex<Option<gyro_core::process_guard::ProcessOwner>>,
     pub(crate) used_unrestricted_process: AtomicBool,
-    pub(crate) parent_access: Option<Arc<AtomicBool>>,
+    pub(crate) parent_access: Option<Arc<crate::chat_permissions::LiveChatAccess>>,
     /// Only ordinary chat turns receive this authority. Delegates share their
-    /// actual parent turn's switch, including subsequent grants and revocation.
-    pub(crate) live_full_access: std::sync::OnceLock<Arc<AtomicBool>>,
+    /// actual parent turn's access state, including subsequent grants, mode
+    /// switches, and revocation.
+    pub(crate) live_access: std::sync::OnceLock<Arc<crate::chat_permissions::LiveChatAccess>>,
     pub(crate) request: Mutex<Option<ProviderChatRequest>>,
     pub(crate) usage_offset: Mutex<Option<UsageTokens>>,
     pub(crate) spend_guard: Mutex<Option<provider_spend_guard::TurnSpendGuard>>,
@@ -163,7 +164,7 @@ impl Default for ProviderRunControl {
             context_compaction_closed: AtomicBool::new(false),
             timing: Mutex::new(timing::Handle::default()),
             process_owner: Mutex::new(None),
-            live_full_access: Default::default(),
+            live_access: Default::default(),
             used_unrestricted_process: AtomicBool::new(false),
             parent_access: None,
             request: Mutex::new(None),

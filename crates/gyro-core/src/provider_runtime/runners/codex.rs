@@ -2138,6 +2138,44 @@ pub fn record_codex_app_server_activity(
     activities.push(activity);
 }
 
+fn codex_approval_command(params: &serde_json::Value) -> Option<String> {
+    for key in ["command", "rawCommand", "cmd"] {
+        if let Some(cmd) = params.get(key).and_then(serde_json::Value::as_str) {
+            if !cmd.trim().is_empty() {
+                return Some(cmd.trim().to_string());
+            }
+        }
+    }
+    for key in ["command", "argv", "parsedCmd"] {
+        if let Some(argv) = params.get(key).and_then(serde_json::Value::as_array) {
+            let parts: Vec<&str> = argv.iter().filter_map(serde_json::Value::as_str).collect();
+            if !parts.is_empty() {
+                return Some(parts.join(" "));
+            }
+        }
+    }
+    None
+}
+
+fn codex_file_change_paths(details: &serde_json::Value) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(changes) = details.pointer("/patch/changes") {
+        if let Some(map) = changes.as_object() {
+            paths.extend(map.keys().cloned());
+        } else if let Some(list) = changes.as_array() {
+            for item in list {
+                if let Some(path) = item.get("path").and_then(serde_json::Value::as_str) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
+    }
+    if let Some(path) = details.get("path").and_then(serde_json::Value::as_str) {
+        paths.push(path.to_string());
+    }
+    paths
+}
+
 pub fn handle_codex_app_server_request(
     host: &dyn RunnerHost,
     request: &ProviderChatRequest,
@@ -2151,16 +2189,34 @@ pub fn handle_codex_app_server_request(
         .get("id")
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Codex approval request did not include an id"))?;
+    let workspace = request
+        .workspace_path
+        .as_deref()
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new("."));
     let (decision, response) = match method {
         "item/commandExecution/requestApproval" => {
-            let decision = if host.use_desktop_workspace_permissions() && !request.full_access {
-                // Native command approvals can take the command out of the sandbox.
-                // Scoped HTTPS access is a separate Workspace command invocation.
-                ProviderApprovalDecision::Reject
-            } else if request.require_command_approval {
-                host.request_native_approval(request, "command", params.clone())?
-            } else {
+            let decision = if request.full_access && !request.require_command_approval {
                 ProviderApprovalDecision::Approve
+            } else if !request.require_command_approval {
+                // Approve for Me: auto-approve routine commands and prompt only
+                // for high-risk actions (pushes, publishes, sudo, sensitive
+                // files, or destructive commands outside the workspace). Fail
+                // closed if the command payload cannot be extracted.
+                let needs_prompt = codex_approval_command(params).map_or(true, |cmd| {
+                    crate::approve_for_me_command_requires_prompt(&cmd, workspace)
+                });
+                if needs_prompt {
+                    host.request_native_approval(request, "command", params.clone())?
+                } else {
+                    ProviderApprovalDecision::Approve
+                }
+            } else if host.use_desktop_workspace_permissions() {
+                // In Ask mode with desktop permissions, shell_tool is disabled
+                // and commands go through Gyro's Workspace command tool.
+                ProviderApprovalDecision::Reject
+            } else {
+                host.request_native_approval(request, "command", params.clone())?
             };
             let response = codex_provider_approval_response(decision);
             (decision, serde_json::json!({ "decision": response }))
@@ -2172,10 +2228,22 @@ pub fn handle_codex_app_server_request(
                     details["patch"] = patch.clone();
                 }
             }
-            let decision = if request.require_file_edit_approval
-                || (host.use_desktop_workspace_permissions() && !request.full_access)
-            {
+            let decision = if request.require_file_edit_approval {
                 host.request_native_approval(request, "file-change", details)?
+            } else if !request.full_access {
+                // Approve for Me: auto-approve in-workspace non-sensitive file
+                // changes; prompt for sensitive files, writes outside the
+                // workspace, or unparseable change sets (fail closed).
+                let paths = codex_file_change_paths(&details);
+                let needs_prompt = paths.is_empty()
+                    || paths.iter().any(|path| {
+                        crate::approve_for_me_path_write_requires_prompt(path, workspace)
+                    });
+                if needs_prompt {
+                    host.request_native_approval(request, "file-change", details)?
+                } else {
+                    ProviderApprovalDecision::Approve
+                }
             } else {
                 ProviderApprovalDecision::Approve
             };

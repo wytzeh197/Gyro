@@ -421,6 +421,24 @@ export default function RemoteAccessSettings() {
                   </span>
                 )}
               </div>
+              {hostingDown && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(() =>
+                      action({
+                        action: "configure",
+                        enabled: true,
+                        name,
+                      }),
+                    )
+                  }
+                >
+                  Retry
+                </Button>
+              )}
               <SettingsSwitch
                 checked={status.settings.enabled}
                 disabled={busy}

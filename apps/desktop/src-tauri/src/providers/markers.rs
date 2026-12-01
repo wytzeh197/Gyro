@@ -772,7 +772,34 @@ pub(crate) fn strip_hidden_control_markers(response: &str) -> StrippedControlMar
     let mut artifacts = Vec::new();
     let mut kept_lines = Vec::new();
 
-    for line in normalized.lines() {
+    let mut pos = 0usize;
+    while pos < normalized.len() {
+        let remaining = &normalized[pos..];
+        let line_len = remaining.find('\n').unwrap_or(remaining.len());
+        let line = &remaining[..line_len];
+        let next_pos = if pos + line_len < normalized.len() {
+            pos + line_len + 1
+        } else {
+            normalized.len()
+        };
+
+        if let Some((kept_prefix, consumed_end)) = try_strip_multiline_json_marker(
+            remaining,
+            line_len,
+            &mut plan_updates,
+            &mut goal_update,
+            &mut agent_update,
+            &mut questions,
+            &mut tasks,
+            &mut artifacts,
+        ) {
+            if !kept_prefix.trim().is_empty() {
+                kept_lines.push(kept_prefix);
+            }
+            pos += consumed_end;
+            continue;
+        }
+
         let cleaned = strip_control_markers_from_line(
             line,
             &mut session_title,
@@ -789,9 +816,11 @@ pub(crate) fn strip_hidden_control_markers(response: &str) -> StrippedControlMar
                 kept_lines.push(String::new());
             }
             // Pure marker lines, or lines that only held a glued marker, drop.
+            pos = next_pos;
             continue;
         }
         kept_lines.push(cleaned);
+        pos = next_pos;
     }
 
     // Dropping a pure marker line that sat between paragraph breaks can leave
@@ -953,16 +982,114 @@ pub(crate) fn next_control_marker(text: &str) -> Option<(&'static str, usize)> {
         .min_by_key(|(_, at)| *at)
 }
 
-/// Read one JSON value from the start of `text`, returning it and the unparsed tail.
-pub(crate) fn take_leading_json_value(text: &str) -> Option<(serde_json::Value, &str)> {
-    if text.is_empty() || text.len() > MAX_CHAT_ARTIFACT_MARKER_BYTES {
+/// Handle a JSON-bearing control marker whose payload was pretty-printed across
+/// multiple lines (e.g. `GYRO_ARTIFACTS:\n{\n ... \n}`). Single-line markers
+/// return `None` so `strip_control_markers_from_line` handles them unchanged.
+#[allow(clippy::too_many_arguments)]
+fn try_strip_multiline_json_marker(
+    remaining: &str,
+    line_len: usize,
+    plan_updates: &mut Vec<serde_json::Value>,
+    goal_update: &mut Option<serde_json::Value>,
+    agent_update: &mut Option<serde_json::Value>,
+    questions: &mut Option<serde_json::Value>,
+    tasks: &mut Option<serde_json::Value>,
+    artifacts: &mut Vec<serde_json::Value>,
+) -> Option<(String, usize)> {
+    let line = &remaining[..line_len];
+    let (marker, at) = next_control_marker(line)?;
+    if !matches!(
+        marker,
+        GYRO_PLAN_UPDATE_MARKER
+            | GYRO_GOAL_UPDATE_MARKER
+            | GYRO_AGENT_UPDATE_MARKER
+            | GYRO_QUESTIONS_MARKER
+            | task_suggestions::GYRO_TASKS_MARKER
+            | GYRO_ARTIFACTS_MARKER
+    ) {
         return None;
     }
+    let after_on_line = &line[at + marker.len()..];
+    if take_leading_json_value(after_on_line.trim_start()).is_some() {
+        // Already valid on a single line; keep single-line handling.
+        return None;
+    }
+    let after_in_remaining = &remaining[at + marker.len()..];
+    let trimmed = after_in_remaining.trim_start();
+    let leading_ws = after_in_remaining.len() - trimmed.len();
+    let (value, remainder) = take_leading_json_value(trimmed)?;
+    let valid_shape = match marker {
+        GYRO_PLAN_UPDATE_MARKER | GYRO_GOAL_UPDATE_MARKER | GYRO_QUESTIONS_MARKER => {
+            value.is_object()
+        }
+        _ => true,
+    };
+    if !valid_shape {
+        return None;
+    }
+    match marker {
+        GYRO_PLAN_UPDATE_MARKER => plan_updates.push(value),
+        GYRO_GOAL_UPDATE_MARKER => {
+            if let Some(update) = goal_runner::normalize_update(&value) {
+                *goal_update = Some(update);
+            }
+        }
+        GYRO_AGENT_UPDATE_MARKER => {
+            if agent_update.is_none() {
+                *agent_update = delegated_agents::completion_update(&value);
+            }
+        }
+        GYRO_QUESTIONS_MARKER => {
+            if questions.is_none() {
+                *questions = Some(value);
+            }
+        }
+        task_suggestions::GYRO_TASKS_MARKER => {
+            if tasks.is_none() {
+                *tasks = task_suggestions::normalize_tasks(&value);
+            }
+        }
+        GYRO_ARTIFACTS_MARKER => collect_chat_artifacts_from_value(value, artifacts),
+        _ => return None,
+    }
+    let json_bytes = trimmed.len() - remainder.len();
+    let mut consumed = at + marker.len() + leading_ws + json_bytes;
+    let tail = &remaining[consumed..];
+    let tail_spaces = tail
+        .bytes()
+        .take_while(|byte| *byte == b' ' || *byte == b'\t')
+        .count();
+    if tail.as_bytes().get(tail_spaces) == Some(&b'\n') {
+        consumed += tail_spaces + 1;
+    }
+    let prefix = trim_dangling_marker_prefix(&line[..at]);
+    Some((prefix, consumed))
+}
+
+/// Read one JSON value from the start of `text`, returning it and the unparsed tail.
+pub(crate) fn take_leading_json_value(text: &str) -> Option<(serde_json::Value, &str)> {
+    if text.is_empty() {
+        return None;
+    }
+    // Cap the JSON value itself at MAX_CHAT_ARTIFACT_MARKER_BYTES without
+    // rejecting a valid marker merely because long prose follows it.
+    let slice = if text.len() > MAX_CHAT_ARTIFACT_MARKER_BYTES {
+        let mut end = MAX_CHAT_ARTIFACT_MARKER_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        &text[..end]
+    } else {
+        text
+    };
     // StreamDeserializer exposes the consumed byte offset; a plain
     // Deserializer does not on the serde_json version Gyro pins.
-    let mut stream = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    let mut stream = serde_json::Deserializer::from_str(slice).into_iter::<serde_json::Value>();
     let value = stream.next()?.ok()?;
     let consumed = stream.byte_offset();
+    if consumed > MAX_CHAT_ARTIFACT_MARKER_BYTES {
+        return None;
+    }
     // JSON tokens are ASCII-framed, so the byte offset is a char-safe split.
     Some((value, text.get(consumed..).unwrap_or("")))
 }
@@ -987,6 +1114,84 @@ pub(crate) fn collect_chat_artifacts_from_value(
         if let Some(item) = normalize_chat_artifact(candidate) {
             artifacts.push(item);
         }
+    }
+}
+
+/// A commit ask sent as a decision artifact belongs on the question dock.
+pub(crate) fn promote_commit_question_decision(
+    artifacts: &mut Vec<serde_json::Value>,
+    questions: &mut Option<serde_json::Value>,
+) {
+    let before = artifacts.len();
+    artifacts.retain(|item| !is_commit_question_decision(item));
+    if artifacts.len() == before || questions.is_some() {
+        return;
+    }
+    if let Some(payload) = crate::commit_suggestion::commit_question_payload() {
+        *questions = Some(payload);
+    }
+}
+
+fn is_commit_question_decision(item: &serde_json::Value) -> bool {
+    item.get("kind").and_then(serde_json::Value::as_str) == Some("decision")
+        && item
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|title| title.trim() == "Should I commit these changes?")
+}
+
+#[cfg(test)]
+mod commit_question_decision_tests {
+    use super::promote_commit_question_decision;
+
+    #[test]
+    fn commit_question_decision_becomes_the_question_card() {
+        let mut artifacts = vec![
+            serde_json::json!({
+                "id": "commit",
+                "kind": "decision",
+                "title": "Should I commit these changes?",
+                "options": [
+                    {"id": "commit", "label": "Commit changes (local only)"},
+                    {"id": "review", "label": "Review first"},
+                    {"id": "later", "label": "Not now"}
+                ]
+            }),
+            serde_json::json!({
+                "id": "keep",
+                "kind": "decision",
+                "title": "Which database?",
+                "options": [{"id": "a", "label": "A"}]
+            }),
+        ];
+        let mut questions = None;
+        promote_commit_question_decision(&mut artifacts, &mut questions);
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0]["title"], "Which database?");
+        let questions = questions.expect("commit question");
+        assert_eq!(
+            questions["questions"][0]["question"],
+            "Should I commit these changes?"
+        );
+        assert_eq!(
+            questions["questions"][0]["options"][0]["label"],
+            "Commit changes"
+        );
+        assert!(questions["questions"][0]["options"][0]["detail"].is_string());
+
+        let mut slot = Some(questions);
+        let mut again = vec![serde_json::json!({
+            "id": "commit",
+            "kind": "decision",
+            "title": " Should I commit these changes? ",
+            "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
+        })];
+        promote_commit_question_decision(&mut again, &mut slot);
+        assert!(again.is_empty());
+        assert_eq!(
+            slot.as_ref().unwrap()["questions"][0]["options"][0]["label"],
+            "Commit changes"
+        );
     }
 }
 

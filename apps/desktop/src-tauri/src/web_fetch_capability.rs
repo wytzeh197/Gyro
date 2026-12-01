@@ -1,8 +1,9 @@
 //! `gyro_web_fetch`: read one URL as text without a webview.
 //!
 //! The URL is validated with the same parser the browser rail uses, and the
-//! capability uses the browser navigation class for per-origin grants. Standalone
-//! fetches still require site approval under Approve for Me.
+//! capability uses the browser navigation class for per-origin grants. Under
+//! Approve for Me, fetches and redirects run without per-origin prompts unless
+//! the project denies browser navigation.
 //!
 //! The tool is deliberately not named `gyro_browser_*`. `browser_knowledge.rs`
 //! prefix-filters the descriptor table into the golden file that
@@ -77,12 +78,19 @@ pub(super) fn execute(
             bound.policy.mode,
             &config,
         );
+        let approve_for_me = bound.policy.mode == gyro_core::CapabilityRunMode::Normal
+            && gyro_core::approval_posture(
+                config.full_access,
+                config.require_command_approval,
+                config.require_file_edit_approval,
+            ) == gyro_core::ApprovalPosture::ApproveForMe;
         Ok(access == CapabilityAccess::Allow
             || (access == CapabilityAccess::Ask
-                && app
-                    .state::<session_browser::SessionBrowserManager>()
-                    .is_origin_approved(&bound.session_id, &bound.workspace_key, &origin)
-                    .unwrap_or(false)))
+                && (approve_for_me
+                    || app
+                        .state::<session_browser::SessionBrowserManager>()
+                        .is_origin_approved(&bound.session_id, &bound.workspace_key, &origin)
+                        .unwrap_or(false))))
     })?;
     let summary = format!(
         "Fetched {}{} ({} bytes{})",

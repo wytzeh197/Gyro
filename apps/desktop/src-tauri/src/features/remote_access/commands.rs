@@ -229,13 +229,15 @@ pub(crate) async fn remote_access_action(
         let state = app.state::<RemoteAccess>();
         let slot = state.runtime.lock().await;
         let name = name.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            store()?
-                .save_settings(&Settings {
-                    enabled: true,
-                    name,
-                })
-                .map_err(err)
+        let previous = tauri::async_runtime::spawn_blocking(move || -> Result<Settings, String> {
+            let s = store()?;
+            let previous = s.settings().map_err(err)?;
+            s.save_settings(&Settings {
+                enabled: true,
+                name,
+            })
+            .map_err(err)?;
+            Ok(previous)
         })
         .await
         .map_err(err)??;
@@ -243,7 +245,16 @@ pub(crate) async fn remote_access_action(
             .disabled
             .store(false, std::sync::atomic::Ordering::SeqCst);
         drop(slot);
-        state.ensure(&app).await?;
+        if let Err(error) = state.ensure_interactive(&app).await {
+            if !previous.enabled {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    store()?.save_settings(&previous).map_err(err)
+                })
+                .await;
+                let _ = app.emit("gyro://remote-access-changed", ());
+            }
+            return Err(error);
+        }
         return Ok(Value::Null);
     }
     let state = app.state::<RemoteAccess>();
@@ -277,7 +288,14 @@ pub(crate) async fn remote_access_action(
         .await
         .map_err(err)?;
     }
-    let runtime = state.ensure(&app).await?;
+    let runtime = if matches!(
+        &request,
+        LocalAction::Invite | LocalAction::Pair { .. } | LocalAction::Approve { .. }
+    ) {
+        state.ensure_interactive(&app).await?
+    } else {
+        state.ensure(&app).await?
+    };
     let node = runtime
         .node
         .get()

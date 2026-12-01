@@ -143,31 +143,54 @@ pub fn fallback_context_window(provider_id: &str, model_id: Option<&str>) -> Opt
         // Signed-in catalogs serve 500K for GPT-6.1 Sol. The logged-out
         // bundled catalog still lists 272K for that slug.
         "openai" => match model_id {
-            "gpt-6.1-sol" => 500_000,
+            "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.1-terra" => 500_000,
             "gpt-5.4-mini" => 400_000,
-            "" | "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
-            | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4" => 272_000,
+            "" | "gpt-6.2-astra" | "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol"
+            | "gpt-5.6-terra" | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.4" => 272_000,
             _ => return None,
         },
         "anthropic" => match model_id {
-            // Opus 4.7 and later have native 1M context, without a suffix.
-            // Explicit runtime restrictions (for example disabling 1M) win.
+            // Opus 4.7 and later, and Fable, have native 1M context, without a
+            // suffix. Claude Code 2.1.332 reports context.window 1e6 for
+            // claude-fable-5-2. Explicit runtime restrictions still win.
+            // Haiku 4.5 stays at 200K.
             "claude-haiku-4-5" => 200_000,
-            "" | "claude-fable-5-1" | "claude-fable-5" | "claude-opus-5-5" | "claude-opus-5"
-            | "claude-opus-4-8" | "claude-opus-5-5-1m" | "claude-opus-5-1m"
+            "" | "claude-fable-5-2" | "claude-fable-5-1" | "claude-fable-5" | "claude-opus-5-5"
+            | "claude-opus-5" | "claude-opus-4-8" | "claude-opus-5-5-1m" | "claude-opus-5-1m"
             | "claude-opus-4-8-1m" | "claude-sonnet-5-5" | "claude-sonnet-5"
             | "claude-haiku-5-5" => 1_000_000,
             _ => return None,
         },
-        // K3 and K3.1 Pro entitlements depend on the plan; retain the Plus
-        // baseline until the runtime reports the session's provisioned window.
-        // Highspeed is offered only on Pro and Allegretto, at 1,048,576.
+        // K3 and K3.1 Pro entitlements depend on the plan. Plus and legacy
+        // Moderato stay at 262,144; Pro and above, and legacy Allegretto and
+        // above, receive 1,048,576. Keep the lower ceiling until the runtime
+        // reports the session's window. Highspeed is Pro and above, and
+        // legacy Allegretto and above, at 1,048,576. k3-256k and K2.7
+        // Highspeed are fixed ceilings.
         "kimi" => match model_id {
-            "" | "k3" | "k3.1-pro" => 262_144,
-            "k3.1-pro-highspeed" => 1_048_576,
+            "" | "k3" | "k3.1-pro" | "k3-256k" | "kimi-for-coding-highspeed" => 262_144,
+            "k3.1-pro-highspeed" | "kimi-for-coding" => 1_048_576,
             _ => return None,
         },
         "gemini" if matches!(model_id, "" | "gemini-default" | "gemini-3.8-flash") => 1_048_576,
+        "antigravity" => {
+            let base = strip_antigravity_effort_suffix(model_id);
+            match base {
+                // agy 1.5.20 usage_update size on 2026-11-30.
+                "gemini-4-neon"
+                | "gemini-4-carbon"
+                | "gemini-4-argon"
+                | "gemini-4-hydrogen" => 1_048_576,
+                "gemini-3.8-flash"
+                | "gemini-3.7-flash"
+                | "gemini-3.6-flash"
+                | "gemini-3.1-pro-preview"
+                | "gemini-pro-orchestrator-neon"
+                | "gemini-pro-orchestrator"
+                | "gemini-pro-orchestrator-argon" => 1_000_000,
+                _ => return None,
+            }
+        }
         // Grok Build's served context_window is 256K. 500K is the optional
         // larger window on that CLI, not this baseline. The public API is a
         // different connection and is not this table.
@@ -190,6 +213,10 @@ pub fn fallback_context_window(provider_id: &str, model_id: Option<&str>) -> Opt
             }
             "openai/gpt-6-astra" => 1_050_000,
             "google/gemini-3.8-flash"
+            | "google/gemini-4-neon"
+            | "google/gemini-4-carbon"
+            | "google/gemini-4-argon"
+            | "google/gemini-4-hydrogen"
             | "deepseek/deepseek-v4.1-flash"
             | "moonshotai/kimi-k3"
             | "moonshotai/kimi-k3.1-pro"
@@ -201,4 +228,15 @@ pub fn fallback_context_window(provider_id: &str, model_id: Option<&str>) -> Opt
         _ => return None,
     };
     Some(window)
+}
+
+fn strip_antigravity_effort_suffix(model_id: &str) -> &str {
+    for suffix in ["-xhigh", "-medium", "-high", "-low", "-max", "-ultra"] {
+        if let Some(base) = model_id.strip_suffix(suffix) {
+            if !base.is_empty() {
+                return base;
+            }
+        }
+    }
+    model_id
 }

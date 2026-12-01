@@ -512,7 +512,7 @@ fn active_parent_request(
         .clone()
         .ok_or_else(|| anyhow::anyhow!("parent has no active request"))?;
     anyhow::ensure!(request.turn_id == bound.turn_id, "parent turn changed");
-    if control.live_full_access.get().is_some() {
+    if control.live_access.get().is_some() {
         let config = crate::chat_permissions::for_active_turn(
             app,
             &bound.session_id,

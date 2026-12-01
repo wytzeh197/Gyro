@@ -227,7 +227,7 @@ for (const [providerId, modelId, window] of [
   ["anthropic", "claude-opus-4-8", 1_000_000],
   ["anthropic", "claude-haiku-4-5", 200_000],
   ["xai", "grok-4.7", 256_000],
-  ["antigravity", "antigravity-default", 0],
+  ["antigravity", "gemini-4-neon", 1_048_576],
   ["openrouter", "z-ai/glm-5.3", 1_048_576],
 ]) {
   assert.equal(

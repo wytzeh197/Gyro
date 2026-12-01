@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { applyModelContextWindows, liveModelContextTokens } from "../packages/ui/src/live-model-context.ts";
+import {
+  applyModelContextWindows,
+  clearLiveProviderInventory,
+  liveModelContextTokens,
+} from "../packages/ui/src/live-model-context.ts";
 import { providerCatalog, providersForConfig } from "../packages/ui/src/provider-catalog.ts";
 import { estimateComposerContextUsage, composerContextUsageForModel } from "../packages/ui/src/context-usage.ts";
 import { applyProviderChatStreamContextUsage } from "../apps/desktop/src/provider-stream-events.ts";
@@ -95,4 +99,37 @@ const catalogOnly = events.map(event => ({ ...event, payload: { ...event.payload
 assert.equal(estimateComposerContextUsage(catalogOnly, "", {
   providerId: "xai", modelId: "grok-4.7", contextWindowTokens: 256_000,
 }).contextWindowTokens, 256_000, "An old catalog checkpoint cannot freeze a refreshed model limit");
-console.log("Live context: " + config.modelProviders.length + " providers / " + modelsChecked + " models; runtime, switching, unknown, scope, expiry, and streaming checks passed.");
+
+// Live provider inventory prunes models a provider no longer serves and migrates selection.
+{
+  const pruned = applyModelContextWindows(
+    {
+      ...config,
+      modelProviders: config.modelProviders.map((provider) =>
+        provider.id === "openai"
+          ? { ...provider, selectedModelId: "gpt-5.6-luna" }
+          : provider,
+      ),
+    },
+    [
+      { ...row("openai", "gpt-6.1-sol", 500_000, "local"), available: true },
+      { ...row("openai", "gpt-5.6-luna", 272_000, "local"), available: false },
+    ],
+    now,
+  );
+  const openaiAfter = providersForConfig(pruned).find((p) => p.id === "openai");
+  assert.ok(openaiAfter.models.some((m) => m.id === "gpt-6.1-sol"));
+  assert.ok(
+    !openaiAfter.models.some((m) => m.id === "gpt-5.6-luna"),
+    "A model absent from the provider's live inventory drops out of the picker",
+  );
+  assert.notEqual(
+    openaiAfter.selectedModelId,
+    "gpt-5.6-luna",
+    "Selection migrates away from a decommissioned model",
+  );
+  clearLiveProviderInventory("openai", null);
+  const restored = providersForConfig(config).find((p) => p.id === "openai");
+  assert.ok(restored.models.some((m) => m.id === "gpt-5.6-luna"));
+}
+console.log("Live context: " + config.modelProviders.length + " providers / " + modelsChecked + " models; runtime, switching, unknown, scope, expiry, availability pruning, and streaming checks passed.");

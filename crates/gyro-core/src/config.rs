@@ -579,16 +579,14 @@ impl GyroConfig {
         Ok(())
     }
 
-    pub fn reset_saved_full_access(&mut self) {
-        if self.full_access {
+    pub fn normalize_access_mode(&mut self) {
+        if self.full_access && (self.require_command_approval || self.require_file_edit_approval) {
             self.full_access = false;
-            self.require_command_approval = true;
-            self.require_file_edit_approval = true;
         }
     }
 
     fn normalize_legacy_state(&mut self) {
-        self.reset_saved_full_access();
+        self.normalize_access_mode();
         let legacy_hosted_placeholder = self.account_oidc.issuer_url.trim_end_matches('/')
             == "https://auth.gyro.dev"
             && self.account_oidc.client_id == "gyro-desktop";
@@ -1448,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_full_access_migrates_to_ask() {
+    fn saved_full_access_persists_when_normalized() {
         let temp = tempfile::tempdir().unwrap();
         let paths = GyroPaths::from_base_dir(temp.path().join("Gyro"));
         let config = GyroConfig {
@@ -1461,9 +1459,21 @@ mod tests {
         config.save(&paths).unwrap();
         let restored = GyroConfig::load(&paths).unwrap();
 
-        assert!(restored.require_command_approval);
-        assert!(restored.require_file_edit_approval);
-        assert!(!restored.full_access);
+        assert!(!restored.require_command_approval);
+        assert!(!restored.require_file_edit_approval);
+        assert!(restored.full_access);
+
+        let inconsistent = GyroConfig {
+            require_command_approval: true,
+            require_file_edit_approval: false,
+            full_access: true,
+            ..GyroConfig::default()
+        };
+        inconsistent.save(&paths).unwrap();
+        let normalized = GyroConfig::load(&paths).unwrap();
+        assert!(normalized.require_command_approval);
+        assert!(!normalized.require_file_edit_approval);
+        assert!(!normalized.full_access);
     }
 
     #[test]

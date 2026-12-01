@@ -186,6 +186,40 @@ export function questionsFromPayload(value: unknown): ChatQuestion[] {
   return questions.slice(0, MAX_QUESTIONS);
 }
 
+const COMMIT_QUESTION_TITLE = "Should I commit these changes?";
+
+/** The commit ask uses the question dock, even when a model sent it as a decision artifact. */
+export function isCommitQuestionDecision(artifact: {
+  kind?: string;
+  title?: string;
+}) {
+  return (
+    artifact.kind === "decision" &&
+    artifact.title?.replace(/\s+/g, " ").trim() === COMMIT_QUESTION_TITLE
+  );
+}
+
+function commitQuestionFromArtifacts(payload: unknown): ChatQuestion | undefined {
+  if (!payload || typeof payload !== "object") return undefined;
+  const artifacts = (payload as { artifacts?: unknown }).artifacts;
+  if (!Array.isArray(artifacts) || !artifacts.some((item) => isCommitQuestionDecision(record(item)))) {
+    return undefined;
+  }
+  return {
+    title: COMMIT_QUESTION_TITLE,
+    options: ["Commit changes", "Review first", "Not now"],
+    details: [
+      "Create a local commit of this task's changes.",
+      "Show the diff and proposed commit message before committing.",
+      "Leave the changes uncommitted.",
+    ],
+  };
+}
+
+function record(value: unknown): { kind?: string; title?: string } {
+  return value && typeof value === "object" ? (value as { kind?: string; title?: string }) : {};
+}
+
 export function latestChatQuestions(
   events: SessionEvent[],
 ): ChatQuestionRequest | undefined {
@@ -198,6 +232,8 @@ export function latestChatQuestions(
       (event.payload as { questions?: unknown } | undefined)?.questions,
     );
     if (structured.length) return { id: event.id, questions: structured };
+    const commitQuestion = commitQuestionFromArtifacts(event.payload);
+    if (commitQuestion) return { id: event.id, questions: [commitQuestion] };
     if (!event.message.trim()) continue;
     const questions = parseChatQuestions(event.message);
     return questions.length ? { id: event.id, questions } : undefined;

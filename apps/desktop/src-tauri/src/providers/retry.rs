@@ -504,7 +504,7 @@ pub(crate) fn run_provider_chat_once(
     attempt: &mut ProviderRunAttempt,
     prefetched_history: Option<PrefetchedHistory>,
 ) -> anyhow::Result<ProviderRunnerOutput> {
-    gyro_core::model_retirements::validate_provider_model(
+    crate::model_catalog::validate_provider_model_with_catalog(
         &request.provider_id,
         request.model_id.as_deref(),
     )?;
