@@ -29,8 +29,9 @@ pub(super) enum Step {
     Up(isize),
 }
 
-/// Page scripts often focus a field shortly after a click.
-const FOCUS_GUARD: Duration = Duration::from_secs(1);
+/// Page scripts often focus a field shortly after a click, and WebKit focuses
+/// the new page when a clicked link finishes loading, which can take seconds.
+const FOCUS_GUARD: Duration = Duration::from_secs(5);
 /// WebKit's transient activation, during which a page can ask for a file panel.
 const PANEL_GUARD: Duration = Duration::from_secs(5);
 

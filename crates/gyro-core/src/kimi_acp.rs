@@ -6930,16 +6930,20 @@ done
 
         let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
         let script = format!(
-            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nprintf '\\\"}}\\n'"
+            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null\nprintf '\\\"}}\\n'"
         );
         let (temp, program) = acp_fixture(&script);
+        // The reader refuses the frame at the limit, before it parses any of it.
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            None,
+        );
+        request.timeout = Duration::from_secs(6);
+        request.inactivity_timeout = Duration::from_secs(6);
         let oversized = run_kimi_acp(
-            fixture_request(
-                program,
-                temp.path().to_path_buf(),
-                CancellationToken::default(),
-                None,
-            ),
+            request,
             |_| {},
             |_| {},
             |_| Ok(KimiAcpApprovalDecision::RejectOnce),
@@ -6947,7 +6951,7 @@ done
         )
         .unwrap_err()
         .to_string();
-        assert!(oversized.contains("size limit"));
+        assert!(oversized.contains("size limit"), "{oversized}");
 
         let health = check_kimi_acp_health(
             OsString::from("/definitely/missing/gyro-kimi"),
