@@ -7846,9 +7846,11 @@ expect(
       "setDismissedPlanDecisionKey(planDecisionKey);",
     ) &&
     // The plan lands in the transcript as a card holding the same document the
-    // panel renders, and folds to one line while the panel shows it.
+    // panel renders. Clicking the card opens that panel, and the card folds
+    // to one line while the panel shows it.
     planModeSource.includes("export function PlanCard") &&
     planModeSource.includes("Showing in panel") &&
+    planModeSource.includes("onClick={onOpenInPanel ? openFromCard : undefined}") &&
     chatTurnSource.includes("{isPlanResponseTurn && plan?.content ? (") &&
     chatTurnSource.includes("<PlanCard") &&
     chatTurnSource.includes("isOpenInPanel={isPlanInPanel}") &&

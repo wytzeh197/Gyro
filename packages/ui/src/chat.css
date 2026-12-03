@@ -16925,6 +16925,12 @@ button.gyro-response-changed-files:hover {
   min-width: 0;
   overflow: hidden;
 }
+.gyro-plan-card.is-openable {
+  cursor: pointer;
+}
+.gyro-plan-card.is-openable:hover {
+  border-color: var(--gyro-premium-hairline-strong);
+}
 .gyro-plan-card-head {
   align-items: center;
   border-bottom: 1px solid var(--gyro-premium-hairline-soft);
