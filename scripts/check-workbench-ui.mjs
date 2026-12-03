@@ -5151,7 +5151,8 @@ expect(
     surfaceSource.includes('"Chat working"') &&
     surfaceSource.includes("is-working") &&
     surfaceSource.includes("gyro-session-time") &&
-    styleSource.includes(".gyro-session-time.is-working svg"),
+    styleSource.includes(".gyro-session-time.is-working svg") &&
+    styleSource.includes("gyro-chat-activity-spin 1.3s steps(26, end) infinite"),
   "Background chats should keep session-scoped updates and show a rotating sidebar activity indicator.",
 );
 expect(

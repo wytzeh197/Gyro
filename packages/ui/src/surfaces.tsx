@@ -6,7 +6,7 @@ import { ComposerReviewerPicker, connectedReviewerOptions } from "./composer-rev
 import { secondOpinionCommand, type ComposerReviewer, InlineCommandText, useInlineCommandDraft, type InlineCommandDraft } from "./composer-inline-draft";
 import { SurfacePresence } from "./surface-presence";
 import { forwardRef, useImperativeHandle, type ForwardedRef } from "react";
-import { gitSetupMessage, hasOnlyGitWarnings, preparationMessage, preparationStatusLabel } from "./workspace-preparation";
+import { gitSetupMessage, hasOnlyGitWarnings, preparationErrorText, preparationMessage, preparationStatusLabel, preparationSummary } from "./workspace-preparation";
 import type { GithubSetupAction } from "./github-setup";
 import { ProjectMemoryPanel } from "./project-memory/panel";
 import type { ProjectMemoryRuntime } from "./project-memory/types";
@@ -3423,7 +3423,9 @@ export function WorkspacePreparationControl({
   if (!progress) return null;
   const failedPhases = new Set(progress.errors.map((error) => error.phase));
   const message = preparationMessage(progress);
-  const completionLabel = progress.status === "preparing" ? `${percent}%` : "Preparation complete";
+  const completionLabel = preparationSummary(progress, percent);
+  // A running Git check is progress, so it drops the warning colour.
+  const displayStatus = progress.gitRetrying ? "checking" : progress.status;
   const gitSetup = gitSetupMessage(progress.gitState);
   const phaseIndex = workspacePreparationStages.findIndex(
     (stage) => stage.id === progress.phase,
@@ -3435,22 +3437,24 @@ export function WorkspacePreparationControl({
       <Popover.Trigger
         aria-label={`${message}, ${completionLabel}`}
         className="gyro-workspace-preparation-button"
-        data-status={progress.status}
+        data-status={displayStatus}
         title={`${message} · ${completionLabel}`}
         type="button"
       >
-        <span
-          aria-hidden="true"
-          className="gyro-workspace-preparation-ring"
-          style={
-            { "--gyro-preparation-progress": `${percent}%` } as CSSProperties
-          }
-        >
-          {progress.status === "ready" ? <Check size={9} /> : null}
-          {progress.status === "degraded" || progress.status === "failed" ? (
-            <TriangleAlert size={9} />
-          ) : null}
-        </span>
+        {progress.gitRetrying ? <Spinner decorative /> : (
+          <span
+            aria-hidden="true"
+            className="gyro-workspace-preparation-ring"
+            style={
+              { "--gyro-preparation-progress": `${percent}%` } as CSSProperties
+            }
+          >
+            {progress.status === "ready" ? <Check size={9} /> : null}
+            {progress.status === "degraded" || progress.status === "failed" ? (
+              <TriangleAlert size={9} />
+            ) : null}
+          </span>
+        )}
         <span>
           {progress.status === "preparing" ? `${percent}%` : preparationStatusLabel(progress)}
         </span>
@@ -3458,7 +3462,7 @@ export function WorkspacePreparationControl({
         <Popover.Content
           aria-label="Workspace preparation details"
           className="gyro-workspace-preparation-popover"
-          data-status={progress.status}
+          data-status={displayStatus}
           align="start"
           side="top"
           sideOffset={8}
@@ -3474,27 +3478,34 @@ export function WorkspacePreparationControl({
               <X aria-hidden="true" size={13} />
             </Popover.Close>
           </header>
-          <div
-            aria-label="Workspace preparation progress"
-            aria-valuemax={100}
-            aria-valuemin={0}
-            aria-valuenow={percent}
-            className="gyro-workspace-preparation-bar"
-            role="progressbar"
-          >
-            <span style={{ width: `${percent}%` }} />
-          </div>
-          <div className="gyro-workspace-preparation-stages">
+          {progress.status === "preparing" ? (
+            <div
+              aria-label="Workspace preparation progress"
+              aria-valuemax={100}
+              aria-valuemin={0}
+              aria-valuenow={percent}
+              className="gyro-workspace-preparation-bar"
+              role="progressbar"
+            >
+              <span style={{ width: `${percent}%` }} />
+            </div>
+          ) : null}
+          <div className="gyro-workspace-preparation-stages" role="status">
             {workspacePreparationStages.map((stage, index) => {
               const isFailed = failedPhases.has(stage.id);
               const isSkipped = stage.id === "git" && Boolean(gitSetup) && !isFailed;
               const isDone = index < progress.completedSteps && !isFailed && !isSkipped;
+              const isChecking = stage.id === "git" && Boolean(progress.gitRetrying);
               const isActive =
-                progress.status === "preparing" && index === phaseIndex;
+                isChecking ||
+                (progress.status === "preparing" && index === phaseIndex);
+              const stageErrors = progress.errors.filter((error) => error.phase === stage.id);
               return (
                 <div
                   data-state={
-                    isFailed
+                    isChecking
+                      ? "active"
+                      : isFailed
                       ? "failed"
                       : isSkipped
                         ? "skipped"
@@ -3506,7 +3517,9 @@ export function WorkspacePreparationControl({
                   }
                   key={stage.id}
                 >
-                  {isFailed ? (
+                  {isChecking || (isActive && !isFailed) ? (
+                    <Spinner decorative />
+                  ) : isFailed ? (
                     <TriangleAlert size={12} />
                   ) : isDone ? (
                     <Check size={12} />
@@ -3514,22 +3527,29 @@ export function WorkspacePreparationControl({
                     <CircleDashed size={12} />
                   )}
                   <span>{isSkipped ? "Git · optional, not set up" : stage.label}</span>
+                  {stageErrors.length > 0 ? (
+                    <ul>
+                      {stageErrors.map((error) => (
+                        <li key={`${error.gitCheck ?? ""}:${error.message}`} title={error.message}>
+                          {preparationErrorText(error)}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               );
             })}
           </div>
           {gitSetup ? <p role="status" data-kind="optional">{gitSetup}</p> : null}
-          {progress.errors.length > 0 ? (
-            <p role="status">{progress.errors.map((error) => error.message).join(" · ")}</p>
-          ) : null}
           {progress.status === "degraded" || progress.status === "failed" ? (
             <Button
-              size="sm"
+              className="gyro-workspace-preparation-retry"
+              leading={<RefreshCw aria-hidden="true" size={12} />}
+              loading={progress.gitRetrying}
               onClick={onRetry}
-              disabled={progress.gitRetrying}
-              type="button"
+              size="sm"
+              variant="outline"
             >
-              <RefreshCw size={12} />
               {progress.gitRetrying ? "Checking Git…" : hasOnlyGitWarnings(progress) ? "Retry Git" : "Retry preparation"}
             </Button>
           ) : null}
