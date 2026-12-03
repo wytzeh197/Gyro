@@ -121,6 +121,7 @@ import {
   Fragment,
   memo,
   useCallback,
+  createContext,
   useContext,
   useDeferredValue,
   useEffect,
@@ -181,6 +182,7 @@ import {
   isCitedImageTarget,
   linkedChatFile,
   markdownImageTargets,
+  parseChatEmphasis,
   parseChatMarkdownLink,
 } from "./chat-file-links";
 import { createTranscriptTurnCache } from "./chat-history-efficiency";
@@ -217,10 +219,8 @@ import {
 } from "./chat-session-drag";
 import {
   ChatEventTaskSuggestions,
-  ChatStartTaskSuggestions,
   ChatTaskOriginRow,
   ChatTaskSuggestionsContext,
-  type ChatStartTaskSuggestionsSource,
   type ChatTaskOrigin,
   type ChatTaskSuggestionHandlers,
   type ChatTaskSuggestionsController,
@@ -416,6 +416,7 @@ import {
   chatArtifactsFromEvent,
   type ChatArtifactActions,
 } from "./chat-artifacts";
+import { registerCanvasAgentPrepare } from "./canvas-agent";
 import { mergeSessionCanvasArtifacts } from "./chat-canvas";
 import { ChatCanvas, type CanvasDrafts } from "./chat-canvas-view";
 import {
@@ -2011,6 +2012,23 @@ function ProviderReadinessBanner({
   );
 }
 
+/** Where the window's top bar shows the open chat. Null outside AppChrome, in
+    Workspace, over remote chats, and in compact windows: the chat then keeps
+    its title in its own header. */
+const TitlebarTitleSlot = createContext<HTMLElement | null>(null);
+
+function TitlebarTitle({
+  children,
+  isTiled,
+}: {
+  children: ReactNode;
+  /** Split chats each name themselves; one bar cannot title them all. */
+  isTiled: boolean;
+}) {
+  const slot = useContext(TitlebarTitleSlot);
+  return slot && !isTiled ? createPortal(children, slot) : <>{children}</>;
+}
+
 /** Keep local UI state without letting its inactive DOM affect shell :has() styles. */
 function PreservedLocalWorkspace({
   active,
@@ -2265,6 +2283,11 @@ export function AppChrome({
     activeDestination === "workspace" && activeWorkspaceLayout === "code";
   const [localSidebarHidden, setLocalSidebarHidden] = useState(false);
   const [isCompactNavigationOpen, setIsCompactNavigationOpen] = useState(false);
+  const [isCompactWindow, setIsCompactWindow] = useState(
+    () => window.matchMedia("(max-width: 780px)").matches,
+  );
+  const [titlebarTitleSlot, setTitlebarTitleSlot] =
+    useState<HTMLElement | null>(null);
   const compactNavigationId = useId();
   const compactNavigationButtonRef = useRef<HTMLButtonElement>(null);
   const compactSidebarRef = useRef<HTMLElement>(null);
@@ -2398,6 +2421,7 @@ export function AppChrome({
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 780px)");
     const onChange = () => {
+      setIsCompactWindow(compact.matches);
       if (!compact.matches) setIsCompactNavigationOpen(false);
     };
     compact.addEventListener("change", onChange);
@@ -2709,7 +2733,11 @@ export function AppChrome({
   return (
     <div
       className={`gyro-app-shell is-chat-shell is-workspace-shell ${activeDestination === "settings" ? "is-settings-layout" : ""} ${
-        activeDestination === "artifacts" ? "is-artifacts-layout" : ""
+        activeDestination === "artifacts"
+          ? "is-artifacts-layout"
+          : activeDestination !== "workspace" && activeDestination !== "settings"
+            ? "is-artifacts-layout is-page-layout"
+            : ""
       } ${
         activeDestination === "workspace" && activeWorkspaceLayout === "thread"
           ? "is-thread-layout"
@@ -2800,8 +2828,7 @@ export function AppChrome({
         onSelectView={onSelectIdeView}
         onShowSidebar={() => setIsSidebarHidden(false)}
       />
-      {isSidebarHidden &&
-      !isCompactNavigationOpen &&
+      {!isCompactNavigationOpen &&
       activeDestination === "workspace" &&
       activeWorkspaceLayout === "thread" &&
       onToggleCompanionDock ? (
@@ -2821,51 +2848,77 @@ export function AppChrome({
           )}
         </button>
       ) : null}
-      {isSidebarHidden && !isCompactNavigationOpen ? (
-        <div className="gyro-sidebar-restore-cluster">
+      {/* The top bar is part of the window, not of the sidebar: every control
+          in it keeps its pixel whether the sidebar is open or closed. */}
+      {!isCompactNavigationOpen ? (
+        <div className="gyro-sidebar-restore-cluster" data-tauri-drag-region>
           <div className="gyro-sidebar-window-actions">
-            <button
-              aria-label="Show sidebar"
-              className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
-              onClick={() => setIsSidebarHidden(false)}
-              title="Show sidebar"
-              type="button"
-            >
-              <PanelLeftClosed size={16} strokeWidth={1.5} />
-            </button>
-            {/* With the sidebar hidden, its New Session button goes with it;
-                starting a chat should not require bringing the sidebar back. */}
-            {!isIdeSurface && activeDestination !== "settings" ? (
+            {isSidebarHidden ? (
               <button
-                aria-label="New session"
-                className="gyro-sidebar-restore-button gyro-sidebar-new-session-shortcut"
-                onClick={onCreateSession}
-                title="New session"
+                aria-label="Show sidebar"
+                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                key="sidebar-toggle"
+                onClick={() => setIsSidebarHidden(false)}
+                title="Show sidebar"
                 type="button"
               >
-                <SquarePen size={16} strokeWidth={1.5} />
+                <PanelLeftClosed size={16} strokeWidth={1.5} />
               </button>
-            ) : null}
+            ) : (
+              <button
+                aria-label="Hide sidebar"
+                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                key="sidebar-toggle"
+                onClick={() => setIsSidebarHidden(true)}
+                title="Hide sidebar"
+                type="button"
+              >
+                <PanelLeft size={16} strokeWidth={1.5} />
+              </button>
+            )}
           </div>
-          {/* Workspace hides only its view panel; the surface switch stays. */}
-          {isIdeSurface ? (
+          {activeDestination !== "settings" ? (
             <PrimarySurfaceSwitch
-              isIdeSidebar
+              isCliSidebar={
+                activeDestination === "workspace" &&
+                activeWorkspaceLayout === "terminal-grid"
+              }
+              isIdeSidebar={isIdeSurface}
               onSelectSessions={onSelectSessions}
               onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
             />
           ) : null}
-          <WorkspacePreparationControl
-            isOpen={isWorkspacePreparationOpen}
-            onClose={() => setIsWorkspacePreparationOpen(false)}
-            onRetry={onRetryWorkspacePreparation}
-            onToggle={() =>
-              setIsWorkspacePreparationOpen((current) => !current)
-            }
-            progress={workspacePreparation}
+          {!isIdeSurface && activeDestination !== "settings" ? (
+            <button
+              aria-label="New session"
+              className="gyro-sidebar-restore-button gyro-sidebar-new-session-shortcut"
+              onClick={onCreateSession}
+              title="New session"
+              type="button"
+            >
+              <SquarePen size={16} strokeWidth={1.5} />
+            </button>
+          ) : null}
+          <div
+            className="gyro-titlebar-title"
+            data-tauri-drag-region
+            ref={setTitlebarTitleSlot}
           />
+          {/* The sidebar footer shows this while the sidebar is open. */}
+          {isSidebarHidden ? (
+            <WorkspacePreparationControl
+              isOpen={isWorkspacePreparationOpen}
+              onClose={() => setIsWorkspacePreparationOpen(false)}
+              onRetry={onRetryWorkspacePreparation}
+              onToggle={() =>
+                setIsWorkspacePreparationOpen((current) => !current)
+              }
+              progress={workspacePreparation}
+            />
+          ) : null}
         </div>
-      ) : (
+      ) : null}
+      {!isSidebarHidden || isCompactNavigationOpen ? (
         <aside
           aria-label={isCompactNavigationOpen ? "Navigation" : undefined}
           aria-modal={isCompactNavigationOpen ? true : undefined}
@@ -3023,10 +3076,10 @@ export function AppChrome({
                 (onSettingsBack ?? (() => onSelectDestination("workspace")))();
               }}
               onSectionChange={onSettingsSectionChange}
-              onToggleSidebar={() =>
+              onToggleSidebar={
                 isCompactNavigationOpen
-                  ? setIsCompactNavigationOpen(false)
-                  : setIsSidebarHidden(true)
+                  ? () => setIsCompactNavigationOpen(false)
+                  : undefined
               }
             />
           ) : (
@@ -3122,10 +3175,10 @@ export function AppChrome({
               onToggleChatsCollapsed={onToggleChatsCollapsed}
               onToggleSourceControlFile={onToggleSourceControlFile}
               onDiscardSourceControlFile={onDiscardSourceControlFile}
-              onToggleSidebar={() =>
+              onToggleSidebar={
                 isCompactNavigationOpen
-                  ? setIsCompactNavigationOpen(false)
-                  : setIsSidebarHidden(true)
+                  ? () => setIsCompactNavigationOpen(false)
+                  : undefined
               }
               pinnedSessionIds={pinnedSessionIds}
               openChatSessionIds={openChatSessionIds}
@@ -3250,7 +3303,7 @@ export function AppChrome({
             />
           ) : null}
         </aside>
-      )}
+      ) : null}
       <main className="gyro-main" tabIndex={-1}>
         {failureNotices.length > 0 ||
         (!remoteActive &&
@@ -3299,7 +3352,18 @@ export function AppChrome({
           />
         ) : null}
         <PreservedLocalWorkspace active={!remoteActive}>
-          {children}
+          <TitlebarTitleSlot.Provider
+            value={
+              !remoteActive &&
+              !isCompactWindow &&
+              activeDestination === "workspace" &&
+              activeWorkspaceLayout === "thread"
+                ? titlebarTitleSlot
+                : null
+            }
+          >
+            {children}
+          </TitlebarTitleSlot.Provider>
         </PreservedLocalWorkspace>
         <RemoteAccessSlots.Provider
           value={{
@@ -3665,7 +3729,8 @@ function SettingsSidebarContent({
   backLabel: string;
   onBack: () => void;
   onSectionChange?: (section: SettingsSectionId) => void;
-  onToggleSidebar: () => void;
+  /** Only the compact overlay closes itself; the top bar owns the toggle. */
+  onToggleSidebar?: () => void;
   /** True while an update is downloading, ready, or waiting for a retry, so
       the Updates row is findable without opening the page. */
   pendingUpdate?: boolean;
@@ -3673,27 +3738,29 @@ function SettingsSidebarContent({
   return (
     <>
       <div className="gyro-sidebar-persistent-header is-settings">
-        <div
-          className="gyro-sidebar-windowbar is-settings"
-          aria-label="Settings navigation"
-        >
-          <div className="gyro-sidebar-window-actions">
-            <button
-              aria-label="Hide sidebar"
-              title="Hide sidebar"
-              className="gyro-sidebar-toggle-button"
-              onClick={onToggleSidebar}
-              type="button"
-            >
-              <PanelLeft size={16} strokeWidth={1.5} />
-            </button>
-          </div>
+        {onToggleSidebar ? (
           <div
-            aria-hidden="true"
-            className="gyro-sidebar-titlebar-drag-region"
-            data-tauri-drag-region
-          />
-        </div>
+            className="gyro-sidebar-windowbar is-settings"
+            aria-label="Settings navigation"
+          >
+            <div className="gyro-sidebar-window-actions">
+              <button
+                aria-label="Hide sidebar"
+                title="Hide sidebar"
+                className="gyro-sidebar-toggle-button"
+                onClick={onToggleSidebar}
+                type="button"
+              >
+                <PanelLeft size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+            <div
+              aria-hidden="true"
+              className="gyro-sidebar-titlebar-drag-region"
+              data-tauri-drag-region
+            />
+          </div>
+        ) : null}
         <button
           aria-label={`Back to ${backLabel}`}
           className="gyro-settings-back-button has-label"
@@ -4869,8 +4936,6 @@ type ChatSurfaceProps = {
   taskSuggestions?: ChatTaskSuggestionHandlers;
   /** Set on a chat a suggested task started. */
   taskOrigin?: ChatTaskOrigin;
-  /** Pending suggestions from the project's chats, above the new-chat composer. */
-  startTaskSuggestions?: ChatStartTaskSuggestionsSource;
   workspacePath?: string;
   config: GyroConfig;
   providerReadiness?: ProviderReadiness;
@@ -5317,7 +5382,6 @@ export function ChatSurface({
   onPlanEditorRequestHandled,
   taskSuggestions,
   taskOrigin,
-  startTaskSuggestions,
 }: ChatSurfaceProps) {
   const sharedCompanion = useChatCompanionHost();
   // Turn token and reviewer labels use the same provider catalog across all rows.
@@ -5800,6 +5864,13 @@ export function ChatSurface({
     },
     [onSelectChatPanel],
   );
+  useEffect(() => {
+    return registerCanvasAgentPrepare((sessionId, artifactId) => {
+      if (transcriptSessionId && sessionId !== transcriptSessionId) return;
+      if (artifactId) openCanvas(artifactId);
+      else onSelectChatPanel?.("canvas");
+    });
+  }, [onSelectChatPanel, openCanvas, transcriptSessionId]);
   const storedSessionArtifacts = useSessionArtifacts({
     runtime: artifactsRuntime,
     sessionId: transcriptSessionId,
@@ -5933,8 +6004,10 @@ export function ChatSurface({
   );
   // A native Codex thread or a completed reply gives compaction something
   // to preserve. Other providers restart from a bounded local checkpoint.
+  // A running turn can always ask: it compacts at the next safe boundary.
   const canCompactContext = useMemo(
     () =>
+      isComposerSending ||
       transcriptEvents.some((event) => {
         if (event.kind === "assistant-message" && event.message.trim()) {
           return true;
@@ -5943,7 +6016,7 @@ export function ChatSurface({
         const cursor = recordFromUnknown(payload?.resumeCursor);
         return cursor?.kind === "codex-session";
       }),
-    [transcriptEvents],
+    [isComposerSending, transcriptEvents],
   );
   const transcriptTurnCache = useMemo(
     () => createTranscriptTurnCache<ChatTranscriptTurn>(),
@@ -6220,8 +6293,6 @@ export function ChatSurface({
               onProviderApprovalAction={onProviderApprovalAction}
               onProviderStatusAction={onProviderStatusAction}
               onReusePrompt={onReusePrompt}
-              onCompactContext={turn.id === activeTurnId && onComposerAction
-                ? () => onComposerAction("compact-context") : undefined}
               onContinueChat={
                 // Only the latest turn needs Continue — older ones clutter the rail
                 // and imply unfinished work on already-finished messages.
@@ -6818,21 +6889,6 @@ export function ChatSurface({
                 <span>What should we work on?</span>
               )}
             </h1>
-            {startTaskSuggestions && startProjectLabel && !isTiled ? (
-              <ChatStartTaskSuggestions
-                choice={
-                  sessionModel?.providerId && sessionModel.modelId
-                    ? {
-                        providerId: sessionModel.providerId,
-                        modelId: sessionModel.modelId,
-                        reasoningEffort: sessionModel.reasoningEffort,
-                      }
-                    : undefined
-                }
-                source={startTaskSuggestions}
-                workspacePath={workspacePath!}
-              />
-            ) : null}
           </div>
           {/* The outcome is drawn on the composer itself rather than above it,
               so the start screen and a running chat show the goal the same
@@ -6943,41 +6999,43 @@ export function ChatSurface({
       onDropCapture={handleMediaDrop}
     >
       <div className="gyro-chat-thread-topbar">
-        <div className="gyro-chat-thread-identity">
-          {onReturnToSourceDiff ? (
-            <button
-              className="gyro-chat-surface-button"
-              type="button"
-              title="Back to diff"
-              aria-label="Back to diff"
-              onClick={onReturnToSourceDiff}
+        <TitlebarTitle isTiled={isTiled}>
+          <div className="gyro-chat-thread-identity">
+            {onReturnToSourceDiff ? (
+              <button
+                className="gyro-chat-surface-button"
+                type="button"
+                title="Back to diff"
+                aria-label="Back to diff"
+                onClick={onReturnToSourceDiff}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+              </button>
+            ) : null}
+            {chatSwitcher ? <ChatSwitcher chatSwitcher={chatSwitcher} /> : null}
+            <Folder
+              aria-hidden="true"
+              className="gyro-thread-project-icon"
+              size={16}
+            />
+            <strong
+              data-chat-pane-drag={paneKey}
+              title={sessionTitle ?? "Gyro session"}
             >
-              <ArrowLeft size={15} aria-hidden="true" />
-            </button>
-          ) : null}
-          {chatSwitcher ? <ChatSwitcher chatSwitcher={chatSwitcher} /> : null}
-          <Folder
-            aria-hidden="true"
-            className="gyro-thread-project-icon"
-            size={16}
-          />
-          <strong
-            data-chat-pane-drag={paneKey}
-            title={sessionTitle ?? "Gyro session"}
-          >
-            {sessionTitle ?? "Gyro session"}
-          </strong>
-          {workspaceMode === "worktree" ? (
-            <span
-              className="gyro-thread-mode-badge is-agent-workspace"
-              title={workspaceModeTechnicalHint("worktree")}
-            >
-              <GitBranch aria-hidden="true" size={11} />
-              Agent workspace
-              {worktreeName ? <em>{worktreeName}</em> : null}
-            </span>
-          ) : null}
-        </div>
+              {sessionTitle ?? "Gyro session"}
+            </strong>
+            {workspaceMode === "worktree" ? (
+              <span
+                className="gyro-thread-mode-badge is-agent-workspace"
+                title={workspaceModeTechnicalHint("worktree")}
+              >
+                <GitBranch aria-hidden="true" size={11} />
+                Agent workspace
+                {worktreeName ? <em>{worktreeName}</em> : null}
+              </span>
+            ) : null}
+          </div>
+        </TitlebarTitle>
         <div className="gyro-thread-topbar-actions">
           {backupReview?.available || backupUploading ? (
             <button
@@ -25892,7 +25950,6 @@ function ChatTurnView({
   onProviderStatusAction,
   onReusePrompt,
   onContinueChat,
-  onCompactContext,
   isPlanInPanel = false,
   onOpenPlanPanel,
   plan,
@@ -25935,7 +25992,6 @@ function ChatTurnView({
   ) => void | Promise<string | void>;
   onReusePrompt?: (message: string) => void;
   onContinueChat?: () => void;
-  onCompactContext?: () => void;
   isPlanInPanel?: boolean;
   onOpenPlanPanel?: () => void;
   plan?: SessionPlan;
@@ -26188,12 +26244,6 @@ function ChatTurnView({
           aggregateFileStats={aggregateFileStats}
           headerActions={
             <>
-              {isRunning && onCompactContext ? (
-                <button type="button" onClick={onCompactContext}
-                  title="Compact at the next safe tool or response boundary">
-                  Compact context
-                </button>
-              ) : null}
               {showTokenCount && (isRunning || !responseEvent) &&
               turn.turnTokens &&
               turn.turnTokens.totalTokens > 0 ? (
@@ -26371,7 +26421,6 @@ function ChatTurnView({
         ))}
         {!isRunning ? (
           <ChatRunChangeSummary
-            onContinue={showFollowUp && hasResponse ? onContinueChat : undefined}
             decisions={fileReviewRecords}
             files={changedFiles}
             isReviewable={Boolean(fileReview)}
@@ -26388,18 +26437,14 @@ function ChatTurnView({
             })) : []}
           />
         ) : null}
-        {showFollowUp && !(hasResponse && changedFiles.length) ? (
+        {showFollowUp && !hasResponse ? (
           <footer
             aria-label="Follow-up actions"
             className="gyro-chat-turn-actions"
           >
             <button
               onClick={onContinueChat}
-              title={
-                hasResponse
-                  ? "Continue this chat"
-                  : "Resume this turn from where it left off"
-              }
+              title="Resume this turn from where it left off"
               type="button"
             >
               Continue <ArrowRight aria-hidden="true" size={14} />
@@ -26446,7 +26491,6 @@ function LiveFileChanges({
  * would imply it is waiting on something.
  */
 function ChatRunChangeSummary({
-  onContinue,
   onReviewWithAgent,
   decisions,
   files,
@@ -26458,7 +26502,6 @@ function ChatRunChangeSummary({
   summaries,
   recordedEdits,
 }: {
-  onContinue?: () => void;
   onReviewWithAgent?: () => void;
   decisions?: Map<string, FileReviewRecord>;
   files: Array<{
@@ -26494,7 +26537,6 @@ function ChatRunChangeSummary({
   const totals = totalFileChangeCounts(files);
   const fileLabel = files.length === 1 ? "file" : "files";
   const menuItems: ComposerPopoverItem[] = [
-    ...(onContinue ? [{ action: "continue-chat", icon: ArrowRight, label: "Continue this chat" }] : []),
     ...recordedEdits.map((edit) => ({
       action: edit.id,
       icon: RotateCcw,
@@ -26578,7 +26620,6 @@ function ChatRunChangeSummary({
                   onAction={(action) => {
                     setIsMenuOpen(false);
                     triggerRef.current?.focus();
-                    if (action === "continue-chat") onContinue?.();
                     if (action === "second-opinion") onReviewWithAgent?.();
                     const edit = recordedEdits.find((item) => item.id === action);
                     if (edit && !undoing) {
@@ -27026,7 +27067,6 @@ export function AssistantResponse({
         artifacts={artifacts}
         previewCapture={previewCapture}
       />
-      {isStreaming ? null : <ChatEventTaskSuggestions event={event} />}
       <footer className="gyro-response-actions">
         <MessageCopyButton label="Copy response" message={visibleMessage} />
         {tokenReading?.available ? (
@@ -27035,6 +27075,7 @@ export function AssistantResponse({
           </span>
         ) : null}
       </footer>
+      {isStreaming ? null : <ChatEventTaskSuggestions event={event} />}
     </div>
   );
 }
@@ -27844,8 +27885,18 @@ function renderAssistantInlineContent(
           </code>
         );
       }
-      if (part.startsWith("**") && part.endsWith("**")) {
-        return <strong key={`${part}-${index}`}>{part.slice(2, -2)}</strong>;
+      const emphasis = parseChatEmphasis(part);
+      if (emphasis) {
+        const Tag = emphasis.tag;
+        return (
+          <Tag key={`${part}-${index}`}>
+            {renderAssistantInlineContent(
+              emphasis.content,
+              onOpenBrowserUrl,
+              renderLink,
+            )}
+          </Tag>
+        );
       }
       const link = parseChatMarkdownLink(part);
       if (link && !link.image && renderLink) {
@@ -28999,15 +29050,6 @@ function commandProfilesWithDefaults(
       workingDirectory: "Workspace",
       providerId: "kimi",
       defaultModel: "k3",
-    },
-    {
-      id: "cursor",
-      displayName: "Cursor Agent",
-      command: "cursor-agent",
-      args: [],
-      workingDirectory: "Workspace",
-      providerId: "cursor",
-      defaultModel: "cursor-default",
     },
     {
       id: "opencode",

@@ -224,11 +224,20 @@ impl Config {
     }
 
     pub fn stable_prefix_for(&self, provider: &str) -> bool {
-        self.enabled
-            && self
-                .harness_routes
-                .get(provider)
-                .map_or(self.stable_api_prefix, |route| route.stable_api_prefix)
+        self.keeps_prefix(provider, false)
+    }
+
+    /// Keep an already-sent API prefix when this route can read it back from
+    /// cache, or when the operator asked for that on a route that cannot.
+    /// A harness route's `stableApiPrefix: false` is the rollback for both.
+    pub fn keeps_prefix(&self, provider: &str, route_caches: bool) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if let Some(route) = self.harness_routes.get(provider) {
+            return route.stable_api_prefix;
+        }
+        self.stable_api_prefix || route_caches
     }
 
     pub fn policies(&self) -> bool {
@@ -274,6 +283,16 @@ mod tests {
     #[test]
     fn defaults_preserve_selection() {
         assert!(!Config::default().policies());
+        assert!(!Config::default().keeps_prefix("deepseek", false));
+        assert!(Config::default().keeps_prefix("deepseek", true));
+        let mut opted_out = Config::default();
+        opted_out
+            .harness_routes
+            .insert("deepseek".into(), HarnessRoute::default());
+        assert!(!opted_out.keeps_prefix("deepseek", true));
+        let mut off = Config::default();
+        off.enabled = false;
+        assert!(!off.keeps_prefix("openai", true));
         assert!(!Config::default().compact_tool_catalog);
         assert!(!Config::default().focused_workspace_catalog);
         assert!(!Config::default().recoverable_evidence);

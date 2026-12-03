@@ -2,19 +2,28 @@ use crate::{
     project_import_continuation,
     providers::runners::kimi_acp::{acp_auth_methods, acp_provider_runtime},
     stores::to_string,
+    usage::fetch::publish_connected_provider_usage,
 };
 use gyro_core::{
     apply_cli_updates, check_cli_updates, discover_ollama_models, provider_cli_install_plan,
     CliInstallPlanReport, CliUpdateApplyResult, CliUpdateCheckReport, ProviderHealthCheck,
     ProviderHealthRequest,
 };
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 #[tauri::command]
 pub(crate) async fn check_provider_health(
+    app: tauri::AppHandle,
     request: ProviderHealthRequest,
     imported_session_id: Option<String>,
 ) -> Result<ProviderHealthCheck, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let provider_id = request.provider_id.clone();
+        let forced = request.force;
         let scope = imported_session_id
             .as_deref()
             .map(|id| {
@@ -29,11 +38,32 @@ pub(crate) async fn check_provider_health(
                 Path::new(&home),
             )
             .map_err(to_string),
-            None => check_provider_health_blocking(request),
+            None => {
+                let check = check_provider_health_blocking(request)?;
+                if note_provider_connection(&provider_id, check.runtime_status == "ready", forced) {
+                    publish_connected_provider_usage(&app, &provider_id);
+                }
+                Ok(check)
+            }
         }
     })
     .await
     .map_err(|error| format!("provider health worker failed: {error}"))?
+}
+
+/// Whether this check is news that the provider connected.
+///
+/// Forced checks are user actions (Connect, a finished login, Test provider).
+/// Polled ones count only when the check before them was not ready, so routine
+/// readiness questions do not start a usage read each time.
+fn note_provider_connection(provider_id: &str, ready: bool, forced: bool) -> bool {
+    static READY: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let previous = READY
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(provider_id.to_string(), ready);
+    ready && (forced || previous == Some(false))
 }
 
 /// Discover models installed in the configured loopback Ollama runtime.
@@ -130,4 +160,19 @@ pub(crate) async fn check_provider_auth(
     })
     .await
     .map_err(|error| format!("provider auth worker failed: {error}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_provider_connection;
+
+    #[test]
+    fn only_a_new_or_forced_connection_is_news() {
+        let id = "note-connection-fixture";
+        assert!(!note_provider_connection(id, true, false), "startup check");
+        assert!(!note_provider_connection(id, false, true));
+        assert!(note_provider_connection(id, true, false), "signed in");
+        assert!(!note_provider_connection(id, true, false), "routine check");
+        assert!(note_provider_connection(id, true, true), "user asked");
+    }
 }

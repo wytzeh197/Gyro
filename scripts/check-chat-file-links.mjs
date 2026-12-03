@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import {
   bareChatUrl,
   chatBareUrlPattern,
   linkedChatFile,
+  parseChatEmphasis,
   parseChatMarkdownLink,
   chatInlineTokenPattern,
   isCitedImageTarget,
@@ -115,6 +118,129 @@ assert.equal(replyLinkMark("https://www.github.com/x/y"), "github");
 assert.equal(replyLinkMark("https://example.com/github.com"), undefined);
 assert.equal(replyLinkMark("https://notgithub.com/x"), undefined);
 assert.equal(replyLinkMark("mailto:hi@gyro.dev"), undefined);
+// Emphasis holds code spans whole and leaves code-like prose alone.
+const emphasisIn = (text) =>
+  text
+    .split(chatInlineTokenPattern)
+    .map((part) => part && parseChatEmphasis(part))
+    .filter(Boolean)
+    .map(({ tag, content }) => `${tag}:${content}`);
+for (const [text, expected] of [
+  ["**Popover (`a.mjs`)**", ["strong:Popover (`a.mjs`)"]],
+  ["**Globs `src/*.ts` and `**`**", ["strong:Globs `src/*.ts` and `**`"]],
+  ["*see `a*b`* and _use `my_var`_", ["em:see `a*b`", "em:use `my_var`"]],
+  ["**a *b***", ["strong:a *b*"]],
+  ["***`both`***", ["strong:*`both`*"]],
+  ["**A****B**", ["strong:A", "strong:B"]],
+  ["**stray ` tick**", ["strong:stray ` tick"]],
+  ["**Title*", []],
+  ["2 * 3 * 4, 2*3*4, snake_case_name, __init__", []],
+  ["*.ts, src/* and src/**/*.ts and lib/**", []],
+  ["`**not bold**` and `*not italic*`", []],
+])
+  assert.deepEqual(emphasisIn(text), expected, text);
+// An image stays its own token, so the row under the reply still finds it.
+assert.equal(markdownImageTargets("*![Shot](a.png)*").has("a.png"), true);
+// Unclosed emphasis in a long streaming reply must not stall the split.
+const started = performance.now();
+for (const unit of ["*a ", "**a ", "**a `b ", "_a ", "`", "**a *b "])
+  unit.repeat(4000).split(chatInlineTokenPattern);
+assert.ok(performance.now() - started < 5000, "inline split must stay fast");
+
+// The reply itself renders the code element, not literal backticks.
+const root = fileURLToPath(new URL("../", import.meta.url));
+const requireUi = createRequire(`${root}packages/ui/package.json`);
+const requireDesktop = createRequire(`${root}apps/desktop/package.json`);
+const { build } = createRequire(requireDesktop.resolve("vite"))("esbuild");
+const compiled = await build({
+  stdin: {
+    contents:
+      'export { AssistantResponse } from "./packages/ui/src/surfaces.tsx"; export { ChatQuestionPopup, InlineMarkdown } from "./packages/ui/src/chat-question-popup.tsx"; export { ArtifactContentRenderer } from "./packages/ui/src/artifacts/artifact-renderer.tsx"; export { inlineMarkdownText } from "./packages/ui/src/inline-markdown.tsx";',
+    resolveDir: root,
+    loader: "tsx",
+  },
+  bundle: true,
+  format: "cjs",
+  jsx: "automatic",
+  platform: "node",
+  external: ["react", "react-dom", "react/jsx-runtime"],
+  loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl" },
+  write: false,
+  logLevel: "silent",
+});
+const replyModule = { exports: {} };
+new Function("require", "module", "exports", compiled.outputFiles[0].text)(
+  requireUi,
+  replyModule,
+  replyModule.exports,
+);
+const renderReply = (message) =>
+  requireUi("react-dom/server").renderToStaticMarkup(
+    requireUi("react").createElement(replyModule.exports.AssistantResponse, {
+      event: {
+        id: "reply",
+        sessionId: "session",
+        kind: "assistant_message",
+        message,
+        createdAt: "2026-12-02T00:00:00Z",
+        payload: {},
+      },
+    }),
+  );
+const code = (text) => `<code class="gyro-response-inline-code">${text}</code>`;
+for (const [message, expected] of [
+  [
+    "**1. Menu-bar popover (`scripts/check-workbench-ui.mjs`)**",
+    `<strong><span>1. Menu-bar popover (</span>${code("scripts/check-workbench-ui.mjs")}<span>)</span></strong>`,
+  ],
+  ["- Run *only `pnpm test`* now", `<em><span>only </span>${code("pnpm test")}</em>`],
+  ["Run _only `my_var`_ now", `<em><span>only </span>${code("my_var")}</em>`],
+  ["## Fix **`a.ts`**", `<strong>${code("a.ts")}</strong>`],
+  ["So ***`both`***", `<strong><em>${code("both")}</em></strong>`],
+]) {
+  const html = renderReply(message);
+  assert.ok(html.includes(expected), `${message}\n${html}`);
+}
+
+// Question cards and Markdown artifacts render the same marks, and an answer
+// sent back to the model carries none of them.
+const renderUi = (name, props) =>
+  requireUi("react-dom/server").renderToStaticMarkup(
+    requireUi("react").createElement(replyModule.exports[name], props),
+  );
+for (const [text, expected, plain] of [
+  ["**Run `pnpm test`** now", "<strong>Run <code>pnpm test</code></strong> now", "Run pnpm test now"],
+  ["**Globs `src/*.ts` and `**`**", "<strong>Globs <code>src/*.ts</code> and <code>**</code></strong>", "Globs src/*.ts and **"],
+  ["*only `a*b`*", "<em>only <code>a*b</code></em>", "only a*b"],
+  ["***`both`***", "<strong><em><code>both</code></em></strong>", "both"],
+  ["`**not bold**`", "<code>**not bold**</code>", "**not bold**"],
+  ["2 * 3 * 4 and snake_case_name", "2 * 3 * 4 and snake_case_name", "2 * 3 * 4 and snake_case_name"],
+  ["See [`a.ts`](/tmp/my_a_b.ts)", "See [<code>a.ts</code>](/tmp/my_a_b.ts)", "See [a.ts](/tmp/my_a_b.ts)"],
+]) {
+  assert.equal(renderUi("InlineMarkdown", { text }), expected, text);
+  assert.equal(replyModule.exports.inlineMarkdownText(text), plain, text);
+  const card = renderUi("ChatQuestionPopup", {
+    request: {
+      id: "question",
+      questions: [{ title: text, options: [text, "Other"], details: [text] }],
+    },
+    onSend() {},
+    onDismiss() {},
+  });
+  assert.equal(card.split(expected).length - 1, 3, `${text}\n${card}`);
+  const artifact = renderUi("ArtifactContentRenderer", {
+    kind: "canvas",
+    format: "markdown",
+    title: "Notes",
+    content: `# ${text}\n\n${text}\n\n- ${text}\n\n> ${text}`,
+  });
+  for (const tag of ["h1", "p", "li", "blockquote"])
+    assert.ok(
+      artifact.includes(`<${tag}>${expected}</${tag}>`),
+      `${tag}: ${text}\n${artifact}`,
+    );
+}
+
 console.log(
-  "Chat file link checks passed: media, documents, local paths, encoded names, nested parentheses, unsafe schemes, and host marks.",
+  "Chat file link checks passed: media, documents, local paths, encoded names, nested parentheses, unsafe schemes, host marks, and code inside bold and italic.",
 );

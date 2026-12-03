@@ -417,10 +417,12 @@
   display: flex;
   align-items: center;
   gap: var(--gyro-space-standard);
-  padding: var(--gyro-space-card);
-  border: 1px solid var(--gyro-border);
+  box-sizing: border-box;
+  height: calc(40px * var(--gyro-ui-scale, 1));
+  padding: 0 var(--gyro-space-card);
+  border: 1px solid var(--gyro-border-soft);
   border-radius: var(--gyro-radius-md);
-  background: var(--gyro-control-bg);
+  background: var(--gyro-settings-card);
   color: var(--gyro-muted);
 }
 :root[data-theme]
@@ -760,8 +762,8 @@ html:root[data-theme]
   border-radius: var(--gyro-radius-sm);
   box-shadow: none;
   color: var(--gyro-muted);
-  min-block-size: calc(var(--gyro-switch-h) - (var(--gyro-switch-inset) * 2));
-  min-height: calc(var(--gyro-switch-h) - (var(--gyro-switch-inset) * 2));
+  min-block-size: calc(var(--gyro-control-standard) * var(--gyro-ui-scale, 1));
+  min-height: calc(var(--gyro-control-standard) * var(--gyro-ui-scale, 1));
 }
 
 html:root[data-theme]

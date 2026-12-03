@@ -1,5 +1,10 @@
 # Cursor, OpenCode, and Antigravity integration
 
+> **Cursor was retired on 2 December 2026.** Use Grok Build instead. Cursor no longer
+> appears in the model picker, settings, or terminal launch list, and a saved Cursor
+> selection moves to Grok Build when that is connected. Sign-ins are not transferred.
+> Old Cursor chats keep their name and logo. The Cursor notes below are history.
+
 Updated 1 November 2026. All three are supported providers in Gyro's local source. This status describes the implemented integration and the capability limits below; it is not a claim that every account or model was tested. Authenticated generation was explicitly excluded from this verification at the user's request. No release or installed-app update was performed.
 
 ## Connection and behavior

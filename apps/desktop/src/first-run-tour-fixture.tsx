@@ -228,8 +228,8 @@ function Fixture() {
       <style>{`
         .tour-fixture-stage { height:calc(100dvh / var(--tour-fixture-zoom,1)); width:calc(100vw / var(--tour-fixture-zoom,1)); min-height:0; overflow:hidden; }
         /* The app zooms through the webview, so its 100vh rules assume no CSS zoom. */
-        .tour-fixture-stage .gyro-chat-surface.is-empty { min-height:calc(100vh / var(--tour-fixture-zoom,1)); }
-        .tour-fixture-stage > .gyro-app-shell { height:100%; min-height:0; grid-template-rows:minmax(0,1fr); }
+        .tour-fixture-stage .gyro-chat-surface.is-empty { min-height:calc(100vh / var(--tour-fixture-zoom,1) - var(--gyro-frame-inset-block, 0px) - 2px); }
+        :root[data-theme] .tour-fixture-stage > .gyro-app-shell.is-chat-shell { height:100%; min-height:0; grid-template-rows:minmax(0,1fr); }
         .tour-fixture-stage .gyro-main, .tour-fixture-stage .gyro-sidebar { height:100%; max-height:100%; min-height:0; }
         ${query.get("missing") === "model" ? '[data-tour="composer.model"] { display:none !important; }' : ""}
       `}</style>

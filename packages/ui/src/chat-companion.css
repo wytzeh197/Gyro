@@ -155,6 +155,16 @@
 }
 
 /* Canvas: small controls above a full-height document; request stays below. */
+.gyro-canvas .gyro-btn[aria-pressed="true"] {
+  background: var(--gyro-row-selected);
+  color: var(--gyro-text-primary);
+}
+
+.gyro-canvas .gyro-artifacts-delete:hover:not(:disabled) {
+  background: var(--gyro-danger-soft);
+  color: var(--gyro-danger);
+}
+
 :root[data-theme] .gyro-chat-companion-content .gyro-canvas :is(
   .gyro-canvas-toolbar, .gyro-canvas-request, .gyro-canvas-draft-status,
   .gyro-canvas-preview-tools

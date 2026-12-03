@@ -817,8 +817,6 @@ export {
   ChatTaskSuggestions,
   ChatTaskSuggestionsContext,
   chatTaskSuggestionsFromEvent,
-  type ChatStartTaskSuggestion,
-  type ChatStartTaskSuggestionsSource,
   type ChatTaskOrigin,
   type ChatTaskStart,
   type ChatTaskStatus,
@@ -917,6 +915,12 @@ export type {
 export { ChatKeepAlive } from "./chat-keep-alive-view";
 export { chatTaskFromSession } from "./chat-tasks.ts";
 
+export {
+  dispatchCanvasAgent,
+  type CanvasAgentOp,
+  type CanvasAgentReply,
+  type CanvasPreviewBox,
+} from "./canvas-agent.ts";
 export { restoreCompanionPanes } from "./chat-companion.ts";
 export {
   PullRequestForm,

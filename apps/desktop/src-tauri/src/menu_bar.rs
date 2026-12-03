@@ -482,8 +482,8 @@ fn popover_origin(
     let edge_margin = (8.0 - MENU_BAR_GUTTER_X) * scale;
     let work_left = work_area_x + edge_margin;
     let work_right = (work_area_x + work_area_width) - popup_width - edge_margin;
-    let x = (icon_x + icon_width / 2.0 - popup_width / 2.0)
-        .clamp(work_left, work_right.max(work_left));
+    let x =
+        (icon_x + icon_width / 2.0 - popup_width / 2.0).clamp(work_left, work_right.max(work_left));
     // On macOS `work_area.position.y` sits directly beneath the menu bar;
     // `tray-icon` can report `rect.position.y` at the bottom edge of the status
     // item, which would push `icon_position.y + icon_size.height` an extra menu

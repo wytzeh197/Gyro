@@ -792,7 +792,10 @@ assert.throws(() =>
     bundledIds.has(p + "/" + id),
   );
   checkMetadata(providerCatalog, bundled, "Bundled model metadata");
-  applyModelCatalog(published, 0);
+  // The fixture keeps Antigravity's Argon and 3.8 Flash, which are still
+  // bundled and left on December 1. Pin the day before, as the connection
+  // check below does, so this does not depend on when the script runs.
+  applyModelCatalog(published, 0, Date.parse("2026-11-30T12:00:00Z"));
   checkMetadata(
     providerCatalog,
     facts.models,
@@ -811,7 +814,8 @@ assert.throws(() =>
   };
   checkMetadata(
     providersForConfig(saved),
-    facts.models,
+    // Saved configurations are normalized against today's date.
+    facts.models.filter(([p, id]) => !retiredModelReplacement(p, id)),
     "Saved model metadata is refreshed",
   );
   reset();
@@ -854,7 +858,6 @@ assert.equal(
     kimi: "cli",
     xai: "cli",
     antigravity: "cli",
-    cursor: "cli",
     opencode: "cli",
     deepseek: "api",
     mistral: "api",
@@ -867,7 +870,6 @@ assert.equal(
     kimi: "Kimi Code",
     xai: "Grok Build",
     antigravity: "Antigravity",
-    cursor: "Cursor CLI",
     opencode: "OpenCode CLI",
     deepseek: "DeepSeek API",
     mistral: "Mistral API",

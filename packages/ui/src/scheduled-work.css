@@ -10,7 +10,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  padding: 0 24px 0 180px;
+  padding: 0 24px;
 }
 .gyro-scheduled-titlebar button {
   font-size: var(--gyro-font-micro);
@@ -446,10 +446,6 @@
   margin: 0;
   gap: 0;
   grid-template-columns: minmax(240px, 31%) minmax(0, 1fr);
-}
-.gyro-app-shell.is-sidebar-hidden .gyro-scheduled-page.has-detail {
-  padding-top: 56px;
-  box-sizing: border-box;
 }
 .gyro-scheduled-page.has-detail .gyro-scheduled-index {
   display: flex;

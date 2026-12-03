@@ -739,7 +739,7 @@ fn real_binary_retires_legacy_gemini_without_transferring_authentication() {
 
 #[test]
 fn real_binary_preserves_acp_cancellation_and_refusal_for_every_acp_provider() {
-    for provider_id in ["kimi", "xai", "cursor", "opencode"] {
+    for provider_id in ["kimi", "xai", "opencode"] {
         // An agent stopReason of cancelled ends the turn. A person stopping
         // Gyro still cancels the shared token and exits 130.
         for (reason, code, category, status) in [

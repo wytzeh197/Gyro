@@ -6,8 +6,9 @@
 //! * `Implicit` — the provider caches a stable prefix on its own, so the only thing that can break
 //!   the cache is *us* rewriting early messages. That makes prefix stability our responsibility.
 //! * `None` — nothing to cache; shaping would only add bytes.
+use serde::ser::{SerializeMap, SerializeSeq};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -107,11 +108,16 @@ pub(crate) fn openai_prefix_key_for<T: Serialize + ?Sized>(
 }
 
 /// `prompt_cache_options` for a model that accepts them, or `None` for one that does not.
+///
+/// GPT-5.6 and every later GPT bill a cache write unless the request opts out.
+/// `gpt-6.1` has no hyphen after `gpt-6`, so a `gpt-6-` prefix would miss it.
 pub fn openai_cache_options(model: &str) -> Option<Value> {
-    OPTION_MODELS
-        .iter()
-        .any(|prefix| model == *prefix || model.starts_with(&format!("{prefix}-")))
-        .then(|| json!({"mode":"implicit","ttl":CACHE_TTL}))
+    accepts_cache_options(model).then(|| json!({ "mode": "implicit", "ttl": CACHE_TTL }))
+}
+
+pub fn accepts_cache_options(model: &str) -> bool {
+    let model = model.trim();
+    model == "gpt-5.6" || model.starts_with("gpt-5.6-") || model.starts_with("gpt-6")
 }
 
 pub fn host_of(endpoint: &Url) -> &str {
@@ -127,6 +133,122 @@ pub fn prefix_caching(endpoint: &Url) -> PrefixCaching {
     } else {
         PrefixCaching::None
     }
+}
+
+/// OpenRouter vendors whose prompt cache is automatic, or already requested.
+/// Other vendors on that gateway are left alone: keeping their old tool output
+/// would add tokens without a cache read to pay it back.
+const OPENROUTER_CACHED_VENDORS: [&str; 7] = [
+    "anthropic",
+    "openai",
+    "deepseek",
+    "google",
+    "x-ai",
+    "moonshotai",
+    "z-ai",
+];
+
+/// Whether this HTTPS route caches a stable prefix. Plain HTTP and unknown
+/// gateways do not: retaining old tool output there would only cost more.
+pub fn route_caches_prefix(endpoint: &Url, model: &str) -> bool {
+    if endpoint.scheme() != "https" {
+        return false;
+    }
+    if !matches!(prefix_caching(endpoint), PrefixCaching::None) {
+        return true;
+    }
+    host_of(endpoint) == "openrouter.ai"
+        && OPENROUTER_CACHED_VENDORS
+            .iter()
+            .any(|vendor| model.starts_with(&format!("{vendor}/")))
+}
+
+/// No assistant or tool message yet, so the user text will not be a prefix of
+/// the next request. A tool round appends instead, and that transcript can be read back.
+pub fn is_opening_transcript(messages: &[Value]) -> bool {
+    !messages
+        .iter()
+        .any(|message| matches!(message["role"].as_str(), Some("assistant" | "tool")))
+}
+
+pub(crate) fn has_instruction_text(messages: &[Value]) -> bool {
+    messages
+        .iter()
+        .any(|message| instruction_text(message).is_some())
+}
+
+fn instruction_text(message: &Value) -> Option<&str> {
+    matches!(message["role"].as_str(), Some("system" | "developer"))
+        .then(|| message.get("content").and_then(Value::as_str))
+        .flatten()
+}
+
+/// Wire form of an owned message list for GPT-5.6 and later. Instruction text
+/// is unchanged; the breakpoint is request metadata so the changing user
+/// message is not written into the cache at the cache-write rate.
+pub struct MarkedInstructions<'a>(pub &'a [Value]);
+
+impl Serialize for MarkedInstructions<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for message in self.0 {
+            match instruction_text(message) {
+                Some(text) => seq.serialize_element(&MarkedInstruction { message, text })?,
+                None => seq.serialize_element(message)?,
+            }
+        }
+        seq.end()
+    }
+}
+
+struct MarkedInstruction<'a> {
+    message: &'a Value,
+    text: &'a str,
+}
+
+#[derive(Serialize)]
+struct ExplicitBreakpoint {
+    mode: &'static str,
+}
+
+#[derive(Serialize)]
+struct CachedInstructionText<'a> {
+    #[serde(rename = "type")]
+    block_type: &'static str,
+    text: &'a str,
+    prompt_cache_breakpoint: ExplicitBreakpoint,
+}
+
+impl Serialize for MarkedInstruction<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(object) = self.message.as_object() else {
+            return self.message.serialize(serializer);
+        };
+        serialize_marked_instruction(object, self.text, serializer)
+    }
+}
+
+fn serialize_marked_instruction<S: serde::Serializer>(
+    object: &Map<String, Value>,
+    text: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(object.len()))?;
+    for (key, value) in object {
+        if key == "content" {
+            map.serialize_entry(
+                key,
+                &[CachedInstructionText {
+                    block_type: "text",
+                    text,
+                    prompt_cache_breakpoint: ExplicitBreakpoint { mode: "explicit" },
+                }],
+            )?;
+        } else {
+            map.serialize_entry(key, value)?;
+        }
+    }
+    map.end()
 }
 
 /// Stable key for one cached prefix. Salted with a version tag so this key can never collide with a
@@ -469,5 +591,62 @@ mod tests {
         assert_eq!(off.breakpoints, 0);
         assert!(disabled["system"].is_string());
         assert!(disabled["tools"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn documented_cache_routes_keep_a_prefix_and_unknown_routes_do_not() {
+        assert!(route_caches_prefix(
+            &url("https://api.deepseek.com/v1"),
+            "deepseek-v4"
+        ));
+        assert!(route_caches_prefix(
+            &url("https://api.openai.com/v1"),
+            "gpt-6"
+        ));
+        assert!(route_caches_prefix(
+            &url("https://openrouter.ai/api/v1"),
+            "anthropic/claude-sonnet-5"
+        ));
+        assert!(route_caches_prefix(
+            &url("https://openrouter.ai/api/v1"),
+            "z-ai/glm-5.3"
+        ));
+        assert!(!route_caches_prefix(
+            &url("https://openrouter.ai/api/v1"),
+            "meta-llama/llama-3.3-70b-instruct"
+        ));
+        assert!(!route_caches_prefix(
+            &url("https://openrouter.ai/api/v1"),
+            "qwen/qwen3.8-max"
+        ));
+        assert!(!route_caches_prefix(
+            &url("http://api.deepseek.com/v1"),
+            "deepseek-v4"
+        ));
+        assert!(!route_caches_prefix(
+            &url("http://127.0.0.1:11434/v1"),
+            "llama"
+        ));
+    }
+
+    #[test]
+    fn instruction_breakpoint_keeps_the_text_and_leaves_the_user_message() {
+        let messages = vec![
+            json!({"role":"system","content":"stable rules"}),
+            json!({"role":"developer","content":"also stable","name":"gyro"}),
+            json!({"role":"user","content":"the task, which changes"}),
+        ];
+        let wire = serde_json::to_value(MarkedInstructions(&messages)).unwrap();
+        assert_eq!(wire[0]["content"][0]["type"], "text");
+        assert_eq!(wire[0]["content"][0]["text"], "stable rules");
+        assert_eq!(
+            wire[0]["content"][0]["prompt_cache_breakpoint"]["mode"],
+            "explicit"
+        );
+        assert_eq!(wire[1]["content"][0]["text"], "also stable");
+        assert_eq!(wire[1]["name"], "gyro");
+        assert_eq!(wire[2], messages[2]);
+        assert!(is_opening_transcript(&messages));
+        assert!(has_instruction_text(&messages));
     }
 }

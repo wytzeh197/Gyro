@@ -44,6 +44,13 @@ impl<T: Clone> UsagePoll<T> {
         self
     }
 
+    /// Forget the held reading and any failure cooldown, so the next caller
+    /// asks again. For a sign-in, which makes both out of date.
+    pub(crate) fn forget(&mut self) {
+        self.cached = None;
+        self.failures = 0;
+    }
+
     #[cfg(test)]
     pub(crate) fn read(
         &mut self,
@@ -183,6 +190,15 @@ mod tests {
             poll.read(now + Duration::from_secs(165), |_| Ok(96)),
             Ok(96)
         );
+    }
+
+    #[test]
+    fn a_sign_in_clears_the_failure_cooldown() {
+        let mut poll = UsagePoll::new();
+        let now = Instant::now();
+        let _ = poll.read(now, |_| Err("Signed out".into()));
+        poll.forget();
+        assert_eq!(poll.read(now, |_| Ok(6)), Ok(6));
     }
 
     #[test]

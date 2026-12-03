@@ -214,3 +214,100 @@ fn migration_child() {
         std::thread::park();
     }
 }
+
+#[test]
+fn upgrade_from_v19_snapshots_plain_bodies_before_packing() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = GyroPaths::from_base_dir(temp.path().join("data"));
+    let content = "plain body\n".repeat(8_000);
+    let store = SessionStore::open(paths.clone()).unwrap();
+    let session = store
+        .create_session(temp.path(), crate::SessionOrigin::Desktop, "Upgrade")
+        .unwrap();
+    let proposal = store
+        .create_mutation_proposal(session.id, None, "a.txt", content.clone(), None, false)
+        .unwrap();
+    drop(store);
+    // Put the file back in the shape v0.2.0 leaves: text bodies, no packing state.
+    let conn = super::super::open_private_database(&paths.database_path).unwrap();
+    conn.execute(
+        "update mutation_proposals set content = ?1 where id = ?2",
+        rusqlite::params![content, proposal.id.to_string()],
+    )
+    .unwrap();
+    conn.execute_batch("drop table storage_maintenance; pragma user_version=19;")
+        .unwrap();
+    drop(conn);
+
+    let store = SessionStore::open(paths.clone()).unwrap();
+    let body_kind = |path: &Path| -> String {
+        read_only(path)
+            .unwrap()
+            .query_row("select typeof(content) from mutation_proposals", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let version = |path: &Path| -> i32 {
+        read_only(path)
+            .unwrap()
+            .query_row("pragma user_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let backups = list_backups(&paths).unwrap();
+    assert_eq!(backups.len(), 1);
+    // v0.2.0 supports 19: it can open the snapshot but refuses the packed file.
+    assert_eq!(version(&backups[0].path), 19);
+    assert_eq!(body_kind(&backups[0].path), "text");
+    assert!(version(&paths.database_path) > 19);
+    assert_eq!(body_kind(&paths.database_path), "blob");
+    assert_eq!(
+        store
+            .get_mutation_proposal(proposal.id)
+            .unwrap()
+            .unwrap()
+            .content,
+        content
+    );
+}
+
+#[test]
+fn upgrade_rebuilds_legacy_review_operations_inside_the_migration() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = GyroPaths::from_base_dir(temp.path().join("data"));
+    let store = SessionStore::open(paths.clone()).unwrap();
+    let session = store
+        .create_session(temp.path(), crate::SessionOrigin::Desktop, "Upgrade")
+        .unwrap();
+    drop(store);
+    let legacy = |version: i32| {
+        let conn = super::super::open_private_database(&paths.database_path).unwrap();
+        conn.execute_batch(&format!(
+            "drop table code_review_operations;
+             create table code_review_operations (operation_id text primary key not null,
+               review_id text not null references code_reviews(id) on delete cascade);
+             insert or ignore into code_reviews values ('review', '{}', 1, 'completed', '{{}}');
+             insert into code_review_operations values ('operation', 'review');
+             pragma user_version={version};",
+            session.id
+        ))
+        .unwrap();
+    };
+    let current = crate::sessions::SESSION_STORE_SCHEMA_VERSION;
+    // An older file migrates inside a transaction; a current one does not.
+    for version in [19, current] {
+        legacy(version);
+        drop(SessionStore::open(paths.clone()).unwrap());
+        let conn = read_only(&paths.database_path).unwrap();
+        let (key_columns, rows): (i64, i64) = conn
+            .query_row(
+                "select (select count(*) from pragma_table_info('code_review_operations') where pk > 0),
+                        (select count(*) from code_review_operations
+                         where operation_id = 'operation' and review_id = 'review')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((key_columns, rows), (2, 1), "schema {version}");
+    }
+}

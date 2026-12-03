@@ -458,6 +458,9 @@ pub(crate) fn emit_provider_chat_frame(
         quiet_seconds,
     };
     let _ = app.emit(PROVIDER_CHAT_EVENT, payload);
+    if phase == "delta" {
+        super::partial_response::note_progress(app, request);
+    }
 }
 
 pub(crate) fn emit_provider_context_usage(
@@ -523,6 +526,7 @@ pub(crate) fn emit_provider_activity_event(
     if context_compaction::summary_stream_muted(&request.session_id) {
         return;
     }
+    super::command_edits::observe_activity(&request.session_id, &request.provider_id, activity);
     super::markers::publish_live_plan_progress(app, request, None, Some(activity));
     timing::mark(TimingStage::FirstActivity);
     if !matches!(activity.kind.as_str(), "commentary" | "reasoning") {
@@ -557,6 +561,9 @@ pub(crate) fn emit_provider_activity_event(
         quiet_seconds: None,
     };
     let _ = app.emit(PROVIDER_CHAT_EVENT, payload);
+    // Tool and commentary boundaries are worth a checkpoint even when the
+    // token interval has not elapsed. Identical text is not written again.
+    super::partial_response::note_progress(app, request);
 }
 
 /// Monotonic sequence for provider stream events on a session.

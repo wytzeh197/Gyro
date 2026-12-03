@@ -383,6 +383,18 @@ const injected = browser
   .replaceAll("}}", "}")
   .replaceAll("{background_pointer}", source.trim().replace(/;$/, ""))
   .replaceAll(
+    "{native_pointer}",
+    readFileSync(
+      new URL(
+        "../apps/desktop/src-tauri/src/browser_native_pointer.js",
+        import.meta.url,
+      ),
+      "utf8",
+    )
+      .trim()
+      .replace(/;$/, ""),
+  )
+  .replaceAll(
     "{pointer_feedback}",
     readFileSync(
       new URL(
@@ -469,7 +481,7 @@ assert.equal(
 assert.equal(installedEvents.at(-1).type, "click");
 assert.match(
   browser,
-  /if snapshot.background_only \|\| !snapshot.visible \{\s*return call_agent_for\(\s*app,\s*lease,\s*snapshot,/,
+  /#\[cfg\(not\(target_os = "macos"\)\)\]\s*return page_events\(options\);/,
 );
 assert.match(browser, /if manager.background_only\(session_id\)\? \{/);
 assert.match(

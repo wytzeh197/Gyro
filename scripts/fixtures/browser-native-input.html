@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Native input fixture</title>
+  <style>
+    body {
+      margin: 20px;
+    }
+    button,
+    input,
+    select {
+      display: block;
+      width: 220px;
+      height: 36px;
+      margin: 8px 0;
+    }
+    #hover:hover {
+      background: rgb(0 128 0);
+    }
+  </style>
+  <button id="press">Press</button>
+  <button id="hover">Hover</button>
+  <input id="field" aria-label="Field" />
+  <button id="overlay">Open panels</button>
+  <input id="file" type="file" aria-label="File" />
+  <select id="select" aria-label="Choice">
+    <option>One</option>
+    <option>Two</option>
+  </select>
+  <input
+    id="slider"
+    type="range"
+    min="0"
+    max="100"
+    value="0"
+    aria-label="Slider"
+  />
+  <a id="next" href="?next">Next page</a>
+  <output id="log">Native input ready</output>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const log = (text) => ($("log").textContent += ` | ${text}`);
+    if (location.search) log("navigated");
+    $("press").addEventListener("click", (event) =>
+      log(`click ${event.detail} ${event.isTrusted}`),
+    );
+    $("press").addEventListener("dblclick", (event) =>
+      log(`dblclick ${event.isTrusted}`),
+    );
+    $("hover").addEventListener("mousemove", () => {
+      if (
+        getComputedStyle($("hover")).backgroundColor === "rgb(0, 128, 0)" &&
+        !hovered
+      ) {
+        hovered = true;
+        log("css hover");
+      }
+    });
+    let hovered = false;
+    // WebKit holds back "focus" events until the page owns keyboard focus, which
+    // model input must not take; the field still becomes the active element.
+    $("field").addEventListener("click", () => {
+      if (document.activeElement === $("field")) log("field focused");
+    });
+    $("slider").addEventListener("change", (event) =>
+      log(
+        `slider ${event.target.value > 50 ? "high" : "low"} ${event.isTrusted}`,
+      ),
+    );
+    $("overlay").addEventListener("click", async () => {
+      $("file").click();
+      const open =
+        document.documentElement.requestFullscreen ||
+        document.documentElement.webkitRequestFullscreen;
+      try {
+        await open.call(document.documentElement);
+        log("fullscreen opened");
+      } catch (error) {
+        log(`fullscreen ${error.name}`);
+      }
+    });
+    $("file").addEventListener("cancel", () => log("file cancelled"));
+  </script>
+</html>

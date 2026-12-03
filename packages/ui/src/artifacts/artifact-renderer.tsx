@@ -11,6 +11,8 @@ import {
   Plus,
   ScanLine,
 } from "../icons";
+import { InlineMarkdown } from "../inline-markdown";
+import { Button, IconButton } from "../primitives/button";
 import type { ArtifactCanvasFormat } from "./types";
 
 type ParsedTable = {
@@ -31,6 +33,7 @@ export function ArtifactContentRenderer({
   content,
   viewMode = "preview",
   onOpenExternalUrl,
+  frameRef,
 }: {
   kind: string;
   format?: ArtifactCanvasFormat;
@@ -39,10 +42,11 @@ export function ArtifactContentRenderer({
   content: string;
   viewMode?: "preview" | "code";
   onOpenExternalUrl?: (url: string) => void;
+  frameRef?: React.Ref<HTMLIFrameElement>;
 }) {
   if (kind === "canvas") {
     if (format === "html" && viewMode === "preview") {
-      return <CanvasPreview content={content} title={title} />;
+      return <CanvasPreview content={content} frameRef={frameRef} title={title} />;
     }
     if (format === "markdown" && viewMode === "preview") {
       return <MarkdownArtifactView content={content} />;
@@ -82,13 +86,9 @@ export function ArtifactContentRenderer({
         </div>
         {description ? <p>{description}</p> : null}
         {url && onOpenExternalUrl ? (
-          <button
-            className="gyro-artifact-action"
-            onClick={() => onOpenExternalUrl(url)}
-            type="button"
-          >
+          <Button onClick={() => onOpenExternalUrl(url)} size="sm" variant="outline">
             Open URL
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -147,8 +147,8 @@ function CodeArtifactView({
         <span>
           {lines.length} {lines.length === 1 ? "line" : "lines"}
         </span>
-        <button
-          className="gyro-artifact-icon-action"
+        <IconButton
+          label={copied ? "Copied" : "Copy source"}
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(content);
@@ -158,12 +158,12 @@ function CodeArtifactView({
               setCopied(false);
             }
           }}
-          aria-label="Copy source"
-          title="Copy source"
-          type="button"
+          size="sm"
+          title={copied ? "Copied" : "Copy source"}
+          variant="ghost"
         >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-        </button>
+          {copied ? <Check /> : <Copy />}
+        </IconButton>
       </div>
       <pre className="gyro-artifact-code-pre">
         <code>{content}</code>
@@ -313,30 +313,8 @@ function parseMarkdownBlocks(source: string): MdBlock[] {
   return blocks;
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith("`")) {
-      parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
-    } else if (token.startsWith("**")) {
-      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("*")) {
-      parts.push(<em key={key++}>{token.slice(1, -1)}</em>);
-    }
-    lastIndex = match.index + token.length;
-  }
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-  return parts;
+function renderInlineMarkdown(text: string): React.ReactNode {
+  return <InlineMarkdown text={text} />;
 }
 
 function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
@@ -398,8 +376,7 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
         <span className="gyro-artifact-meta-pill">
           {visibleRows.length} / {table.rows.length} rows
         </span>
-        <button
-          className="gyro-artifact-action"
+        <Button
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(csv);
@@ -409,10 +386,11 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
               setCopiedCsv(false);
             }
           }}
-          type="button"
+          size="sm"
+          variant="outline"
         >
           {copiedCsv ? "Copied CSV" : "Copy CSV"}
-        </button>
+        </Button>
       </div>
       <div className="gyro-artifact-table-scroll">
         <table className="gyro-artifact-table">
@@ -785,42 +763,46 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
         aria-label="Diagram zoom"
         onPointerDown={(event) => event.stopPropagation()}
       >
-        <button
-          aria-label="Zoom out"
-          title="Zoom out"
-          type="button"
+        <IconButton
+          label="Zoom out"
           onClick={() => zoomBy(0.8)}
+          size="sm"
+          title="Zoom out"
+          variant="ghost"
         >
-          <Minus size={14} aria-hidden="true" />
-        </button>
-        <button
-          className="is-percent"
+          <Minus aria-hidden="true" />
+        </IconButton>
+        <Button
           aria-label={`Actual size, currently ${Math.round(view.scale * 100)} percent`}
-          title="Actual size"
-          type="button"
+          className="is-percent"
           onClick={actualSize}
+          size="sm"
+          title="Actual size"
+          variant="ghost"
         >
           {Math.round(view.scale * 100)}%
-        </button>
-        <button
-          aria-label="Zoom in"
-          title="Zoom in"
-          type="button"
+        </Button>
+        <IconButton
+          label="Zoom in"
           onClick={() => zoomBy(1.25)}
+          size="sm"
+          title="Zoom in"
+          variant="ghost"
         >
-          <Plus size={14} aria-hidden="true" />
-        </button>
-        <button
-          aria-label="Fit diagram"
-          title="Fit"
-          type="button"
+          <Plus aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label="Fit diagram"
           onClick={() => {
             adjusted.current = false;
             fit();
           }}
+          size="sm"
+          title="Fit"
+          variant="ghost"
         >
-          <ScanLine size={14} aria-hidden="true" />
-        </button>
+          <ScanLine aria-hidden="true" />
+        </IconButton>
       </div>
     </div>
   );

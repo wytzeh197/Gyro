@@ -10,7 +10,6 @@ Verified 8 September 2026. These are interactive entry points, not installation 
 | Grok Build | `grok` | [CLI reference](https://docs.x.ai/build/cli/reference) |
 | Gemini CLI | `gemini` | [Installation and execution](https://geminicli.com/docs/get-started/installation/) |
 | Ollama | `ollama run <model>` | [CLI reference](https://docs.ollama.com/cli) |
-| Cursor | `cursor-agent` | [CLI overview](https://docs.cursor.com/en/cli/overview) |
 | OpenCode | `opencode` | [CLI reference](https://opencode.ai/docs/cli/) |
 
 The terminal launcher preserves saved custom executable paths and arguments. Missing built-in profiles are supplied by the shared terminal launch catalog. The legacy `ollama-api` marker becomes `ollama run` only when preparing a terminal launch; Ollama chat continues to use its API.

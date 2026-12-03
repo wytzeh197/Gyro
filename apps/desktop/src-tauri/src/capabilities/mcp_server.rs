@@ -333,6 +333,7 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
         .or_else(|| browser_viewport::schema(id))
         .or_else(|| memory_capability::schema(id))
         .or_else(|| crate::features::artifacts::capability::schema(id))
+        .or_else(|| crate::canvas_agent::schema(id))
         .or_else(|| crate::features::advisor::schema(id))
         .or_else(|| subagent_capability::schema(id))
         .or_else(|| delegated_agents::schema(id))
@@ -442,7 +443,7 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
             "ref": { "type": "string", "description": "Element ref from read_page or find" }
         }),
         CapabilityId::BrowserMouse => serde_json::json!({
-            "action": { "type": "string", "enum": ["move", "hover", "click", "secondary-click", "drag"], "description": "Use move to glide the model's pointer, hover for a foreground CSS hover, or click, secondary-click, or drag to press a button." },
+            "action": { "type": "string", "enum": ["move", "hover", "click", "double-click", "secondary-click", "drag"], "description": "Use move to glide the model's pointer, hover for CSS hover, or click, double-click, secondary-click, or drag to press a button." },
             "captureId": { "type": "string", "description": "Filename from a recent screenshot of this chat's browser" },
             "x": { "type": "number", "description": "Start X in browser CSS pixels from the screenshot's top-left" },
             "y": { "type": "number", "description": "Start Y in browser CSS pixels from the screenshot's top-left" },
@@ -607,12 +608,18 @@ pub(crate) fn browser_result_image(
     response: &CapabilityResponse,
 ) -> anyhow::Result<Option<String>> {
     let Some(result) = response.result.as_ref().filter(|result| {
-        response.status == CapabilityStatus::Completed
-            && matches!(
-                result.capability_id,
-                CapabilityId::BrowserScreenshot | CapabilityId::BrowserCapturePreview
-            )
-            && result.data["schema"] == BROWSER_OBSERVATION_SCHEMA_V1
+        if response.status != CapabilityStatus::Completed {
+            return false;
+        }
+        match result.capability_id {
+            CapabilityId::BrowserScreenshot | CapabilityId::BrowserCapturePreview => {
+                result.data["schema"] == BROWSER_OBSERVATION_SCHEMA_V1
+            }
+            CapabilityId::CanvasRead | CapabilityId::CanvasPointer | CapabilityId::CanvasType => {
+                result.data["screenshot"]["path"].as_str().is_some()
+            }
+            _ => false,
+        }
     }) else {
         return Ok(None);
     };

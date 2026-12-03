@@ -82,7 +82,7 @@ const PROVIDERS: &[ProviderDescriptor] = &[
         supports_approvals: true,
         supports_images: true,
         supports_resume: true,
-        // Streamed plan windows stored for display (no live quota command).
+        // Plan windows from the CLI's own `get_usage` request and its stream.
         supports_usage: true,
         support_tier: ProviderSupportTier::Supported,
     },

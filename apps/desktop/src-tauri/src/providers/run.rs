@@ -345,13 +345,23 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         turn_status.as_deref(),
         binding.as_ref(),
     );
-    let mut runner_output = match run_provider_chat_with_retry(
+    // Commands report no paths, so their edits are measured around the run.
+    // Stopped and failed turns keep theirs too: the files did change.
+    let command_edits = (request.mode == ChatMode::Normal)
+        .then(|| {
+            super::command_edits::TurnScope::start(&request.session_id, &bound_context.workspace)
+        })
+        .flatten();
+    let runner_result = run_provider_chat_with_retry(
         &store,
         &app,
         &runner_request,
         binding,
         UsageContext::new(origin),
-    ) {
+    );
+    let command_edits_event =
+        command_edits.and_then(|scope| scope.record(&store, session_id, run_id));
+    let mut runner_output = match runner_result {
         Ok(response) => response,
         Err(error) => {
             let error = gyro_core::security::redact_secrets(&error.to_string());
@@ -847,6 +857,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         activity_events = automatic_plan_events;
     }
     activity_events.extend(plan_events);
+    activity_events.extend(command_edits_event);
     if let Some(goal_event) = goal_event {
         activity_events.push(goal_event);
     }

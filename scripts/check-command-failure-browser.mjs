@@ -85,16 +85,18 @@ try {
   for (const theme of ["light", "dark"]) {
     for (const width of [390, 1280]) {
       await call("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
-      for (const state of ["done", "running", "empty"]) {
+      for (const state of ["done", "running", "failed", "empty"]) {
         await call("Page.navigate", { url: fixture + "?theme=" + theme + "&state=" + state });
         await until(() => evaluate('!!document.querySelector("main")'), "fixture");
         await evaluate("document.fonts.ready.then(() => true)");
-        if (state === "done")
+        if (state === "done" || state === "failed")
           await evaluate('document.querySelector(".gyro-run-header button, button.gyro-run-toggle, .gyro-run button")?.click()');
         if (state !== "empty") {
-          await until(() => evaluate('(() => { const btn = document.querySelector("button.gyro-run-segment-toggle"); return !!btn && btn.getBoundingClientRect().height > 0 && !btn.closest("[inert]"); })()'), "segment summary toggle");
-          assert.equal(await evaluate('document.querySelector(".gyro-run-segment-failed")?.textContent?.trim()'), "2 failed");
-          await evaluate('document.querySelector("button.gyro-run-segment-toggle")?.click()');
+          if (state !== "failed") {
+            await until(() => evaluate('(() => { const btn = document.querySelector("button.gyro-run-segment-toggle"); return !!btn && btn.getBoundingClientRect().height > 0 && !btn.closest("[inert]"); })()'), "segment summary toggle");
+            assert.equal(await evaluate('document.querySelector(".gyro-run-segment-failed")?.textContent?.trim()'), "2 failed");
+            await evaluate('document.querySelector("button.gyro-run-segment-toggle")?.click()');
+          }
           await until(() => evaluate('document.querySelectorAll("summary.gyro-import-tool-summary").length === 2'), "failure rows");
           await until(() => evaluate('(() => { const el = document.querySelector("summary.gyro-import-tool-summary"); el?.focus(); return document.activeElement === el && el.getBoundingClientRect().height > 0 && !el.closest("[inert]"); })()'), "focusable failure summary");
           await key("Enter", "Enter", 13);
@@ -112,6 +114,8 @@ try {
           assert.match(detail[1], /<test-output> is plain text/);
           assert.equal(await evaluate('document.querySelectorAll("test-output").length'), 0);
           assert.equal(await evaluate('document.querySelectorAll(".gyro-run-call-meta.is-failed").length'), 2);
+          if (state === "failed")
+            assert.equal(await evaluate('document.querySelectorAll(".gyro-run-segment-toggle").length'), 0, "no summary over failures alone");
         } else {
           assert.equal(await evaluate('document.querySelectorAll(".gyro-import-tool-details").length'), 0);
         }

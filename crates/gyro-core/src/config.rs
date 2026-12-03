@@ -308,16 +308,6 @@ impl Default for GyroConfig {
                     model_ids: Vec::new(),
                 },
                 ModelProviderConfig {
-                    id: "cursor".into(),
-                    display_name: "Cursor".into(),
-                    base_url: None,
-                    api_key_ref: "provider-cli:cursor-agent".into(),
-                    enabled: false,
-                    default_model_id: None,
-                    kind: None,
-                    model_ids: Vec::new(),
-                },
-                ModelProviderConfig {
                     id: "opencode".into(),
                     display_name: "OpenCode".into(),
                     base_url: None,
@@ -426,16 +416,6 @@ impl Default for GyroConfig {
                     working_directory: None,
                     provider_id: Some("xai".into()),
                     default_model: Some("grok-4.7".into()),
-                    readiness: CommandProfileReadiness::Waiting,
-                },
-                CommandProfile {
-                    id: "cursor".into(),
-                    display_name: "Cursor".into(),
-                    command: "cursor-agent".into(),
-                    args: Vec::new(),
-                    working_directory: None,
-                    provider_id: Some("cursor".into()),
-                    default_model: Some("cursor-default".into()),
                     readiness: CommandProfileReadiness::Waiting,
                 },
                 CommandProfile {
@@ -604,16 +584,22 @@ impl GyroConfig {
             self.account_session.issuer = Some("local-device://gyro".into());
         }
 
-        // Gemini CLI is retired from the provider picker. Its OAuth session and
-        // model ids are not Antigravity credentials or an Antigravity inventory.
+        // Gemini CLI and Cursor are retired from the provider picker. Only the
+        // selection moves on: a Gemini or Cursor sign-in and its model ids are
+        // not credentials or an inventory for Antigravity or Grok Build.
         self.model_providers
-            .retain(|provider| provider.id != "gemini");
+            .retain(|provider| !matches!(provider.id.as_str(), "gemini" | "cursor"));
         self.command_profiles.retain(|profile| {
-            profile.provider_id.as_deref() != Some("gemini")
-                && !matches!(profile.id.as_str(), "gemini" | "gemini-cli")
+            !matches!(profile.provider_id.as_deref(), Some("gemini" | "cursor"))
+                && !matches!(
+                    profile.id.as_str(),
+                    "gemini" | "gemini-cli" | "cursor" | "cursor-agent"
+                )
         });
-        if self.selected_provider_id.as_deref() == Some("gemini") {
-            self.selected_provider_id = Some("antigravity".into());
+        match self.selected_provider_id.as_deref() {
+            Some("gemini") => self.selected_provider_id = Some("antigravity".into()),
+            Some("cursor") => self.selected_provider_id = Some("xai".into()),
+            _ => {}
         }
 
         for profile in &mut self.command_profiles {
@@ -624,7 +610,6 @@ impl GyroConfig {
                     "kimi" | "kimi-code" => Some("kimi".into()),
                     "grok" | "grok-build" => Some("xai".into()),
                     "ollama" => Some("ollama".into()),
-                    "cursor" | "cursor-agent" => Some("cursor".into()),
                     "opencode" => Some("opencode".into()),
                     _ => None,
                 };
@@ -657,16 +642,6 @@ impl GyroConfig {
                 display_name: "Google Antigravity".into(),
                 base_url: None,
                 api_key_ref: "provider-cli:antigravity".into(),
-                enabled: false,
-                default_model_id: None,
-                kind: None,
-                model_ids: Vec::new(),
-            },
-            ModelProviderConfig {
-                id: "cursor".into(),
-                display_name: "Cursor".into(),
-                base_url: None,
-                api_key_ref: "provider-cli:cursor-agent".into(),
                 enabled: false,
                 default_model_id: None,
                 kind: None,
@@ -856,16 +831,6 @@ impl GyroConfig {
                 working_directory: None,
                 provider_id: Some("xai".into()),
                 default_model: Some("grok-4.7".into()),
-                readiness: CommandProfileReadiness::Waiting,
-            },
-            CommandProfile {
-                id: "cursor".into(),
-                display_name: "Cursor".into(),
-                command: "cursor-agent".into(),
-                args: Vec::new(),
-                working_directory: None,
-                provider_id: Some("cursor".into()),
-                default_model: Some("cursor-default".into()),
                 readiness: CommandProfileReadiness::Waiting,
             },
             CommandProfile {
@@ -1679,6 +1644,49 @@ mod tests {
         config.selected_provider_id = Some("gemini".into());
         config.normalize_legacy_state();
         assert_eq!(config.selected_provider_id.as_deref(), Some("antigravity"));
+    }
+
+    #[test]
+    fn retires_cursor_and_moves_its_selection_to_grok_build() {
+        let mut config = GyroConfig::default();
+        assert!(!config.model_providers.iter().any(|p| p.id == "cursor"));
+        assert!(!config.command_profiles.iter().any(|p| p.id == "cursor"));
+        config.model_providers.push(ModelProviderConfig {
+            id: "cursor".into(),
+            display_name: "Cursor".into(),
+            base_url: None,
+            api_key_ref: "provider-cli:cursor-agent".into(),
+            enabled: true,
+            default_model_id: Some("cursor-default".into()),
+            kind: None,
+            model_ids: Vec::new(),
+        });
+        config.command_profiles.push(CommandProfile {
+            id: "cursor".into(),
+            display_name: "Cursor".into(),
+            command: "cursor-agent".into(),
+            args: Vec::new(),
+            working_directory: None,
+            provider_id: Some("cursor".into()),
+            default_model: None,
+            readiness: CommandProfileReadiness::Waiting,
+        });
+        let xai = |config: &mut GyroConfig, enabled| {
+            let provider = config.model_providers.iter_mut().find(|p| p.id == "xai");
+            provider.unwrap().enabled = enabled;
+        };
+        xai(&mut config, true);
+        config.selected_provider_id = Some("cursor".into());
+        config.normalize_legacy_state();
+        assert!(!config.model_providers.iter().any(|p| p.id == "cursor"));
+        assert!(!config.command_profiles.iter().any(|p| p.id == "cursor"));
+        assert_eq!(config.selected_provider_id.as_deref(), Some("xai"));
+
+        // Cursor's sign-in never enables Grok Build.
+        xai(&mut config, false);
+        config.selected_provider_id = Some("cursor".into());
+        config.normalize_legacy_state();
+        assert_eq!(config.selected_provider_id, None);
     }
 
     #[test]

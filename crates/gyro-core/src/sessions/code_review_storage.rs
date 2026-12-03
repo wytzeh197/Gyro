@@ -27,9 +27,17 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<()> {
         )
         .unwrap_or(0);
     if review_id_pk == 0 {
+        // A schema upgrade already holds a transaction, and SQLite cannot nest them.
+        let transaction = if conn.is_autocommit() {
+            Some(rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?)
+        } else {
+            None
+        };
         conn.execute_batch(
-            "begin immediate;
-             create table code_review_operations_v2 (
+            "create table code_review_operations_v2 (
                operation_id text not null,
                review_id text not null references code_reviews(id) on delete cascade,
                primary key(operation_id, review_id)
@@ -37,9 +45,11 @@ pub(super) fn ensure_schema(conn: &Connection) -> Result<()> {
              insert or ignore into code_review_operations_v2(operation_id, review_id)
                select operation_id, review_id from code_review_operations;
              drop table code_review_operations;
-             alter table code_review_operations_v2 rename to code_review_operations;
-             commit;",
+             alter table code_review_operations_v2 rename to code_review_operations;",
         )?;
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
     }
     conn.execute_batch("create index if not exists idx_code_review_operations_op on code_review_operations(operation_id);")?;
     conn.execute_batch("create table if not exists code_review_captures(id text primary key not null,source_session_id text not null references sessions(id) on delete cascade,root_id text not null,manifest_hash text not null);")?;

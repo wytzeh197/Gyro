@@ -1,7 +1,6 @@
 // Development-only check page: the production chat surface with a reply that
 // carries suggested tasks (`payload.tasks`, as the desktop stores a GYRO_TASKS
-// line), the new chat a started task opens, and the new-chat screen offering
-// the suggestions nobody started. No bridge or provider call.
+// line), and the new chat a started task opens. No bridge or provider call.
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -83,12 +82,6 @@ const sourceEvents: SessionEvent[] = [
 ];
 
 type Stage = "cards" | "new-chat" | "start";
-
-const startSuggestions = tasks.map((task, index) => ({
-  ...task,
-  id: `source-reply:${index}`,
-  sourceTitle,
-}));
 
 function Fixture() {
   const params = new URLSearchParams(location.search);
@@ -194,22 +187,6 @@ function Fixture() {
                 [task.id]: { status: "dismissed" },
               })),
             onOpenStarted: () => setStage("new-chat"),
-          }}
-          startTaskSuggestions={{
-            load: async () =>
-              startSuggestions.filter((task) => !statuses[task.id]),
-            onStart: (task) => {
-              setStatuses((current) => ({
-                ...current,
-                [task.id]: { status: "started", chatTitle: task.title },
-              }));
-              setStage("new-chat");
-            },
-            onDismiss: (task) =>
-              setStatuses((current) => ({
-                ...current,
-                [task.id]: { status: "dismissed" },
-              })),
           }}
           taskOrigin={
             stage === "new-chat"

@@ -397,7 +397,9 @@ fn refresh(
                 .map(|(_, ids)| ids.clone())
                 .unwrap_or_default();
             queried.extend(model_ids.iter().cloned());
-            state.queries.insert(query_key.clone(), (Instant::now(), queried));
+            state
+                .queries
+                .insert(query_key.clone(), (Instant::now(), queried));
         }
     }
     let state = cache()
@@ -438,8 +440,7 @@ fn refresh(
                     .unwrap_or_else(|| {
                         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
                     }),
-                available: active_inventory
-                    .map(|ids| ids.contains(&model.to_ascii_lowercase())),
+                available: active_inventory.map(|ids| ids.contains(&model.to_ascii_lowercase())),
             }
         })
         .collect())

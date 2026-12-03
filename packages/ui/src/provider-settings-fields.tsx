@@ -27,7 +27,6 @@ const API_KEY_CHOICE_ORDER = [
   "xai",
   "kimi",
   "antigravity",
-  "cursor",
 ];
 
 function apiKeyProviders(config: GyroConfig) {

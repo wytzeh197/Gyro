@@ -873,11 +873,22 @@ fn chat_payload<'a>(
     {
         payload.insert("reasoning_effort", effort.into());
     }
-    let cache_fields = crate::efficiency::cache::chat_cache_fields(endpoint, model, true, || {
-        crate::efficiency::cache_plan::openai_prefix_key_for(&request.messages, &tools)
-    });
-    for (key, value) in cache_fields {
+    let shape =
+        crate::efficiency::cache::cache_shape(endpoint, model, true, &request.messages, || {
+            crate::efficiency::cache_plan::openai_prefix_key_for(&request.messages, &tools)
+        });
+    for (key, value) in shape.fields {
         payload.insert(key, value);
+    }
+    if shape.mark_instructions {
+        // The working transcript stays plain text. Only this request body
+        // carries the breakpoint, and the next round marks the same instructions.
+        payload.fields.insert(
+            "messages",
+            crate::chat_http::ChatField::MarkedInstructions(
+                crate::efficiency::cache_plan::MarkedInstructions(&request.messages),
+            ),
+        );
     }
     payload
 }
@@ -1913,7 +1924,29 @@ mod tests {
                 &request.messages[..original_messages.len()],
                 original_messages
             );
-            assert_eq!(checkpoint["messages"], serde_json::json!(request.messages));
+            if endpoint.host_str() == Some("api.openai.com") {
+                // GPT-6 writes the instruction text once. The user text stays
+                // ordinary input; wrapping it would bill the cache-write rate.
+                assert_eq!(checkpoint["prompt_cache_options"]["mode"], "explicit");
+                assert_eq!(
+                    checkpoint["messages"][0]["content"][0]["text"],
+                    "stable instructions"
+                );
+                assert_eq!(
+                    checkpoint["messages"][0]["content"][0]["prompt_cache_breakpoint"]["mode"],
+                    "explicit"
+                );
+                assert_eq!(
+                    checkpoint["messages"][1],
+                    serde_json::json!({"role":"user","content":"make a verified edit"})
+                );
+                assert_eq!(
+                    checkpoint["messages"][2]["content"],
+                    "Give the checkpoint; no further tools."
+                );
+            } else {
+                assert_eq!(checkpoint["messages"], serde_json::json!(request.messages));
+            }
             if endpoint.host_str() == Some("api.openai.com") {
                 assert!(working["prompt_cache_key"].is_string());
                 assert_eq!(checkpoint["prompt_cache_key"], working["prompt_cache_key"]);

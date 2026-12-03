@@ -25,7 +25,7 @@ export const themePresets = {
   gyro: {
     label: "Gyro",
     dark: palette(
-      "#19191b",
+      "#161618",
       "#f7f7f8",
       "#8fa8ff",
       "#5ed8a4",

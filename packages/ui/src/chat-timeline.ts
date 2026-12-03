@@ -7,6 +7,7 @@ import {
 } from "./chat-commentary.ts";
 import type { ProviderId, SessionEvent } from "./types.ts";
 import { isProviderId } from "./provider-catalog.ts";
+import { isRetiredProviderId } from "./retired-providers.ts";
 import { groupWorkflowEvents } from "./code-mode.ts";
 
 export type InterleavedChatTimelineItem =
@@ -55,8 +56,8 @@ export function modelSwitchLogoProvider(
     const family = MODEL_LOGO_FAMILIES.find(([pattern]) => pattern.test(modelId));
     if (family) return family[1];
   }
-  // Gemini remains a valid identity in older saved transcripts.
-  return providerId === "gemini" || isProviderId(providerId)
+  // Retired providers remain valid identities in older saved transcripts.
+  return isRetiredProviderId(providerId) || isProviderId(providerId)
     ? providerId
     : undefined;
 }

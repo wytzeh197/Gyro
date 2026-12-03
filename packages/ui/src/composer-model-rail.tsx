@@ -142,7 +142,6 @@ function matchingModels(
 const SIGN_IN_ACCOUNTS: Record<string, string> = {
   antigravity: "Google",
   anthropic: "Claude",
-  cursor: "Cursor",
   gemini: "Google",
   kimi: "Kimi",
   openai: "ChatGPT",

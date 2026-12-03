@@ -14,7 +14,7 @@
  */
 
 import { workItemFromEvent } from "./chat-run.ts";
-import { appliedFileChangeCounts } from "./file-change-counts.ts";
+import { appliedFileChangeCounts, commandEditFiles } from "./file-change-counts.ts";
 import { FILE_REVIEW_SCHEMA } from "./types.ts";
 import type {
   FileReviewDecision,
@@ -281,6 +281,16 @@ export function latestFileReviewTurn(
       }
       byTurn.set(turnId, files);
       latestTurnId = turnId;
+    }
+    const commandEdits = commandEditFiles(event);
+    if (commandEdits.length > 0) {
+      const files = byTurn.get(turnId) ?? new Map();
+      byTurn.set(turnId, files);
+      for (const file of commandEdits) {
+        if (!files.has(file.path)) files.set(file.path, file);
+      }
+      latestTurnId = turnId;
+      continue;
     }
     const item = workItemFromEvent(event);
     if (item?.kind !== "file") continue;

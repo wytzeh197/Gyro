@@ -92,7 +92,8 @@
   height: 100%;
   justify-content: flex-end;
   min-height: 0;
-  padding: 0 0 calc(var(--gyro-chat-space-1) * 4.5);
+  /* Same bottom inset as the thread dock, so the first send does not move it. */
+  padding: 0 0 calc(var(--gyro-chat-space-1) * 2.5);
 }
 .gyro-chat-start-intro {
   align-items: center;

@@ -31,9 +31,11 @@ export function completedCheckReminder(
     if (!p) return false;
     if (
       p.status === "applied" &&
-      ["gyro.mutation.v1", "gyro.provider-approval.v1"].includes(
-        String(p.schema),
-      )
+      [
+        "gyro.mutation.v1",
+        "gyro.provider-approval.v1",
+        "gyro.command-edits.v1",
+      ].includes(String(p.schema))
     )
       return (
         Array.isArray(p.fileChanges) &&

@@ -21,13 +21,13 @@
      free of cream casts. Accent hues belong to actions and semantic states. */
   --gyro-user-main: #ffffff;
   --gyro-user-secondary: #ffffff;
-  --gyro-app: #19191b;
-  --gyro-sidebar: #111112;
-  --gyro-sidebar-soft: #2a2a2c;
+  --gyro-app: #161618;
+  --gyro-sidebar: #0f0f10;
+  --gyro-sidebar-soft: #272729;
   --gyro-pane: var(--gyro-app);
-  --gyro-surface: #202022;
-  --gyro-surface-raised: #28282a;
-  --gyro-surface-soft: #252526;
+  --gyro-surface: #1d1d1f;
+  --gyro-surface-raised: #252527;
+  --gyro-surface-soft: #222224;
   /* Lines are translucent ink, not grey paint: one hairline reads the same
      on the canvas, a card, or the frosted sidebar, so tonal steps can stay
      small without seams turning into stripes. */
@@ -99,7 +99,7 @@
   --gyro-switch-on-track: var(--gyro-ink-bg);
   --gyro-switch-on-thumb: var(--gyro-ink-text);
   /* The System preference thumbnail must show both palettes at once. */
-  --gyro-theme-preview-dark-canvas: #19191b;
+  --gyro-theme-preview-dark-canvas: #161618;
   --gyro-theme-preview-dark-content: #2c2c30;
   --gyro-theme-preview-light-canvas: #f9f8f7;
   --gyro-theme-preview-light-content: #e6e5e3;
@@ -804,7 +804,7 @@
   --gyro-provider-xai: #1c2027;
   --gyro-provider-gemini: #1e5ed8;
   --gyro-provider-cursor: #1c2027;
-  --gyro-theme-preview-dark-canvas: #19191b;
+  --gyro-theme-preview-dark-canvas: #161618;
   --gyro-theme-preview-dark-content: #2c2c30;
   --gyro-theme-preview-light-canvas: #f7f7f7;
   --gyro-theme-preview-light-content: #e5e5e5;

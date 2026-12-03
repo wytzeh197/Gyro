@@ -75,6 +75,7 @@ import { flushSync } from "react-dom";
 import { reviewedCloudContinuation } from "../../../packages/ui/src/cloud-chat-continuation";
 import { CloudSettings } from "../../../packages/ui/src/cloud-settings";
 import { appPreviewClient } from "./app-preview-client";
+import { listenForCanvasAgent } from "./canvas-agent-client";
 import {
   ACTIVE_TURN_IDLE_MS,
   applyProviderChatStreamEvent,
@@ -3511,6 +3512,23 @@ export function App() {
       unlistenProviderChat?.();
     };
   }, [flushProviderStreamBatches, queueProviderChatStreamEvent, observeModelContext]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let isMounted = true;
+    let unlistenCanvas: (() => void) | undefined;
+    void listenForCanvasAgent().then((unlisten) => {
+      if (!isMounted) {
+        unlisten();
+        return;
+      }
+      unlistenCanvas = unlisten;
+    });
+    return () => {
+      isMounted = false;
+      unlistenCanvas?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isTauriRuntime()) {

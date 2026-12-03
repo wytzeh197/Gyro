@@ -1,0 +1,260 @@
+//! Trusted mouse input delivered straight to one WKWebView.
+//!
+//! Nothing is posted to the system, so the person's pointer, frontmost app and
+//! chat keyboard focus stay theirs. That needs three process-wide hooks, all of
+//! which pass through unless a model gesture is active for the same webview.
+use objc2::{
+    ffi, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, Bool, Imp, Sel},
+    sel, ClassType,
+};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow};
+use objc2_foundation::{MainThreadMarker, NSPoint, NSProcessInfo};
+use objc2_web_kit::WKWebView;
+use std::{
+    cell::Cell,
+    sync::{
+        atomic::{AtomicIsize, Ordering},
+        Mutex, OnceLock,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Hover,
+    Down(isize),
+    Drag,
+    Up(isize),
+}
+
+/// Page scripts often focus a field shortly after a click.
+const FOCUS_GUARD: Duration = Duration::from_secs(1);
+/// WebKit's transient activation, during which a page can ask for a file panel.
+const PANEL_GUARD: Duration = Duration::from_secs(5);
+
+/// Webview address and when it last received a model event. Addresses are only
+/// compared, never dereferenced.
+static RECENT: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
+static EVENT_NUMBER: AtomicIsize = AtomicIsize::new(1);
+thread_local!(static PRESSED: Cell<Option<usize>> = const { Cell::new(None) });
+
+fn note(webview: usize) {
+    let mut recent = RECENT.lock().unwrap_or_else(|error| error.into_inner());
+    recent.retain(|(other, at)| *other != webview && at.elapsed() < PANEL_GUARD);
+    recent.push((webview, Instant::now()));
+}
+
+fn touched_within(webview: usize, window: Duration) -> bool {
+    RECENT
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .any(|(other, at)| *other == webview && at.elapsed() < window)
+}
+
+type MakeFirstResponder = unsafe extern "C-unwind" fn(&NSWindow, Sel, *mut AnyObject) -> Bool;
+type PressedButtons = unsafe extern "C-unwind" fn(&AnyObject, Sel) -> usize;
+type PanelReply = block2::Block<dyn Fn(*mut AnyObject)>;
+type OpenPanel = unsafe extern "C-unwind" fn(
+    &AnyObject,
+    Sel,
+    *mut AnyObject,
+    *mut AnyObject,
+    *mut AnyObject,
+    &PanelReply,
+);
+
+static MAKE_FIRST_RESPONDER: OnceLock<Imp> = OnceLock::new();
+static PRESSED_BUTTONS: OnceLock<Imp> = OnceLock::new();
+static OPEN_PANEL: OnceLock<Imp> = OnceLock::new();
+
+/// WebKit asks for keyboard focus after a click in a field. Refuse it while the
+/// model is clicking, unless the person just clicked in that page themselves.
+unsafe extern "C-unwind" fn make_first_responder(
+    window: &NSWindow,
+    command: Sel,
+    responder: *mut AnyObject,
+) -> Bool {
+    if touched_within(responder as usize, FOCUS_GUARD) {
+        // Only a live WKWebView can be requested at a noted address.
+        let view = &*responder.cast::<NSView>();
+        let already_focused = window
+            .firstResponder()
+            .is_some_and(|current| Retained::as_ptr(&current).cast::<AnyObject>() == responder);
+        if !already_focused && !person_clicked(window, view) {
+            return Bool::NO;
+        }
+    }
+    let original: MakeFirstResponder =
+        std::mem::transmute(*MAKE_FIRST_RESPONDER.get().expect("focus hook original"));
+    original(window, command, responder)
+}
+
+fn person_clicked(window: &NSWindow, view: &NSView) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    // Directly delivered model events never become NSApp's current event.
+    NSApplication::sharedApplication(mtm)
+        .currentEvent()
+        .is_some_and(|event| {
+            event.r#type() == NSEventType::LeftMouseDown
+                && event.windowNumber() == window.windowNumber()
+                && !view.isHiddenOrHasHiddenAncestor()
+                && {
+                    let point = view.convertPoint_fromView(event.locationInWindow(), None);
+                    view.mouse_inRect(point, view.bounds())
+                }
+        })
+}
+
+/// WebKit reads the hardware button state when it builds `MouseEvent.buttons`.
+unsafe extern "C-unwind" fn pressed_buttons(class: &AnyObject, command: Sel) -> usize {
+    PRESSED.get().unwrap_or_else(|| {
+        let original: PressedButtons =
+            std::mem::transmute(*PRESSED_BUTTONS.get().expect("button hook original"));
+        original(class, command)
+    })
+}
+
+/// wry opens a blocking NSOpenPanel. Cancel one requested by a model click.
+unsafe extern "C-unwind" fn open_panel(
+    delegate: &AnyObject,
+    command: Sel,
+    webview: *mut AnyObject,
+    parameters: *mut AnyObject,
+    frame: *mut AnyObject,
+    reply: &PanelReply,
+) {
+    if touched_within(webview as usize, PANEL_GUARD) {
+        reply.call((std::ptr::null_mut(),));
+        return;
+    }
+    let original: OpenPanel = std::mem::transmute(*OPEN_PANEL.get().expect("panel hook original"));
+    original(delegate, command, webview, parameters, frame, reply)
+}
+
+/// Replace one method once, keeping the original for pass-through calls.
+/// Main thread only, so no call can arrive between the two steps.
+unsafe fn hook(
+    method: *const objc2::runtime::Method,
+    original: &OnceLock<Imp>,
+    replacement: Imp,
+    name: &str,
+) -> Result<(), String> {
+    if original.get().is_some() {
+        return Ok(());
+    }
+    let current = (!method.is_null())
+        .then(|| ffi::method_getImplementation(method))
+        .flatten()
+        .ok_or_else(|| format!("this macOS version has no {name}"))?;
+    let _ = original.set(current);
+    ffi::method_setImplementation(method.cast_mut(), replacement);
+    Ok(())
+}
+
+unsafe fn install(webview: &WKWebView) -> Result<(), String> {
+    hook(
+        ffi::class_getInstanceMethod(NSWindow::class(), sel!(makeFirstResponder:)),
+        &MAKE_FIRST_RESPONDER,
+        std::mem::transmute::<MakeFirstResponder, Imp>(make_first_responder),
+        "window focus control",
+    )?;
+    hook(
+        ffi::class_getClassMethod(NSEvent::class(), sel!(pressedMouseButtons)),
+        &PRESSED_BUTTONS,
+        std::mem::transmute::<PressedButtons, Imp>(pressed_buttons),
+        "mouse button state",
+    )?;
+    let delegate: Option<Retained<AnyObject>> = msg_send![webview, UIDelegate];
+    if let Some(delegate) = delegate {
+        hook(
+            ffi::class_getInstanceMethod(
+                delegate.class(),
+                sel!(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:),
+            ),
+            &OPEN_PANEL,
+            std::mem::transmute::<OpenPanel, Imp>(open_panel),
+            "file panel control",
+        )?;
+    }
+    Ok(())
+}
+
+/// Deliver one event at a CSS-pixel position. Call on the main thread.
+pub(super) unsafe fn deliver(
+    webview: &WKWebView,
+    step: Step,
+    (x, y): (f64, f64),
+) -> Result<(), String> {
+    MainThreadMarker::new().ok_or("browser mouse action left the main thread")?;
+    let view: &NSView = webview;
+    let window = view.window().ok_or("browser window is not available")?;
+    install(webview)?;
+    let bounds = view.bounds();
+    let (px, py) = (x * webview.pageZoom(), y * webview.pageZoom());
+    if px < 0.0 || py < 0.0 || px >= bounds.size.width || py >= bounds.size.height {
+        return Err("pointer coordinates are outside the browser viewport".into());
+    }
+    let local_y = if view.isFlipped() {
+        bounds.origin.y + py
+    } else {
+        bounds.origin.y + bounds.size.height - py
+    };
+    let location = view.convertPoint_toView(NSPoint::new(bounds.origin.x + px, local_y), None);
+    let (kind, buttons, clicks, pressure) = match step {
+        // WebKit drops mouseMoved outside the key window. A drag event with no
+        // button down is an ordinary trusted move, including CSS hover.
+        Step::Hover => (NSEventType::LeftMouseDragged, 0, 0, 0.0),
+        Step::Down(clicks) => (NSEventType::LeftMouseDown, 1, clicks, 1.0),
+        Step::Drag => (NSEventType::LeftMouseDragged, 1, 1, 1.0),
+        Step::Up(clicks) => (NSEventType::LeftMouseUp, 0, clicks, 0.0),
+    };
+    let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        location,
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        window.windowNumber(),
+        None,
+        EVENT_NUMBER.fetch_add(1, Ordering::Relaxed),
+        clicks,
+        pressure,
+    )
+    .ok_or("could not create browser mouse event")?;
+    if step != Step::Hover {
+        note(webview as *const WKWebView as usize);
+    }
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRESSED.set(self.0);
+        }
+    }
+    let _restore = Restore(PRESSED.replace(Some(buttons)));
+    match step {
+        Step::Hover | Step::Drag => view.mouseDragged(&event),
+        Step::Down(_) => view.mouseDown(&event),
+        Step::Up(_) => view.mouseUp(&event),
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guards_apply_only_to_the_touched_webview_and_expire() {
+        note(0x1001);
+        note(0x1002);
+        assert!(touched_within(0x1001, FOCUS_GUARD));
+        assert!(touched_within(0x1002, PANEL_GUARD));
+        assert!(!touched_within(0x1003, PANEL_GUARD));
+        assert!(!touched_within(0, PANEL_GUARD));
+        assert!(!touched_within(0x1001, Duration::ZERO));
+    }
+}

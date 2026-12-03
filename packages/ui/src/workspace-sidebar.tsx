@@ -96,6 +96,7 @@ import {
   isCustomProviderId,
   isProviderId,
 } from "./provider-catalog";
+import { isRetiredProviderId } from "./retired-providers";
 import "./scheduled-work.css";
 import { ScmCommitHover } from "./scm-commit-hover";
 import { ScmFileActions } from "./scm-file-actions";
@@ -167,8 +168,8 @@ import { WorkspaceSearchResults } from "./workspace-search-results";
 
 export type IconComponent = typeof MessageSquare;
 
-/** Sessions / Workspace switch. The hidden-sidebar restore cluster renders it
-    too, so Workspace keeps the switch on the same pixel with its panel hidden. */
+/** Sessions / Workspace switch. The window's top bar renders it; the compact
+    navigation overlay, which has no top bar, renders it again. */
 export function PrimarySurfaceSwitch({
   isIdeSidebar,
   isCliSidebar = false,
@@ -973,7 +974,8 @@ export function WorkspaceSidebarContent({
   onRemoveProject?: (project: { path: string; label: string }) => void;
   projectSettings?: SidebarProjectSettings;
   onToggleChatsCollapsed?: () => void;
-  onToggleSidebar: () => void;
+  /** Only the compact overlay closes itself; the top bar owns the toggle. */
+  onToggleSidebar?: () => void;
 }) {
   // CLI sessions belong to the terminal surface. Explicitly imported projects
   // remain navigable even when their original folder is temporary.
@@ -1963,32 +1965,32 @@ export function WorkspaceSidebarContent({
         />
       ) : null}
       <div className="gyro-sidebar-persistent-header">
-        <div className="gyro-sidebar-windowbar" aria-label="Window navigation">
-          {/* Both surfaces carry the toggle in the same slot, so the surface
-              switch never moves out from under the pointer that clicked it. */}
-          <div className="gyro-sidebar-window-actions">
-            <button
-              aria-label="Hide sidebar"
-              title="Hide sidebar"
-              className="gyro-sidebar-toggle-button"
-              onClick={onToggleSidebar}
-              type="button"
-            >
-              <PanelLeft size={16} strokeWidth={1.5} />
-            </button>
+        {onToggleSidebar ? (
+          <div className="gyro-sidebar-windowbar" aria-label="Window navigation">
+            <div className="gyro-sidebar-window-actions">
+              <button
+                aria-label="Hide sidebar"
+                title="Hide sidebar"
+                className="gyro-sidebar-toggle-button"
+                onClick={onToggleSidebar}
+                type="button"
+              >
+                <PanelLeft size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+            <PrimarySurfaceSwitch
+              isCliSidebar={isCliSidebar}
+              isIdeSidebar={isIdeSidebar}
+              onSelectSessions={onSelectSessions}
+              onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
+            />
+            <div
+              aria-hidden="true"
+              className="gyro-sidebar-titlebar-drag-region"
+              data-tauri-drag-region
+            />
           </div>
-          <PrimarySurfaceSwitch
-            isCliSidebar={isCliSidebar}
-            isIdeSidebar={isIdeSidebar}
-            onSelectSessions={onSelectSessions}
-            onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
-          />
-          <div
-            aria-hidden="true"
-            className="gyro-sidebar-titlebar-drag-region"
-            data-tauri-drag-region
-          />
-        </div>
+        ) : null}
       </div>
       {isIdeSidebar ? (
         <>
@@ -4748,11 +4750,11 @@ export function SessionSidebarRow({
  *
  * The guard stays for the case it actually answers: a chat saved against a
  * provider that has since left the catalog has an id nothing can draw. Gemini
- * left the catalog but is still a `ProviderId` and keeps its mark, so its old
- * chats keep the logo instead of an empty slot.
+ * and Cursor left the catalog but are still `ProviderId`s and keep their marks,
+ * so their old chats keep the logo instead of an empty slot.
  */
 export function providerIdForSession(session: Session): ProviderId | undefined {
-  if (session.providerId === "gemini") {
+  if (isRetiredProviderId(session.providerId)) {
     return session.providerId;
   }
   return isProviderId(session.providerId) ? session.providerId : undefined;

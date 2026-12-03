@@ -488,6 +488,7 @@ pub(crate) fn write_workspace_file_impl(
     validate_current()?;
 
     atomic_write_workspace_file_at_root(&root, &candidate, content_bytes, validate_current)?;
+    crate::providers::command_edits::editor_saved(&candidate);
     // Return the committed snapshot, never a later writer's content paired with
     // this save completion. The next disk reconciliation detects later writes.
     Ok(WorkspaceFileContent {

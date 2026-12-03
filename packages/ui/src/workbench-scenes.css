@@ -37,6 +37,7 @@
 .gyro-scene-tile .gyro-brand-mark {
   inline-size: 1.35rem;
   block-size: 1.35rem;
+  margin: 0;
 }
 .gyro-scene-halo {
   position: relative;

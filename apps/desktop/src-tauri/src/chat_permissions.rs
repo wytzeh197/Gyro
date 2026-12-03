@@ -237,12 +237,12 @@ pub(crate) fn bind_execution_access(
                             let policy = store
                                 .get_project_capability_policy(&workspace.to_string_lossy())
                                 .map_err(to_string)?;
-                            let writes_denied =
-                                policy.access_for(gyro_core::CapabilityClass::WorkspaceWrite)
-                                    == gyro_core::CapabilityAccess::Deny;
-                            let commands_denied =
-                                policy.access_for(gyro_core::CapabilityClass::TerminalExecute)
-                                    == gyro_core::CapabilityAccess::Deny;
+                            let writes_denied = policy
+                                .access_for(gyro_core::CapabilityClass::WorkspaceWrite)
+                                == gyro_core::CapabilityAccess::Deny;
+                            let commands_denied = policy
+                                .access_for(gyro_core::CapabilityClass::TerminalExecute)
+                                == gyro_core::CapabilityAccess::Deny;
                             request.require_command_approval = writes_denied || commands_denied;
                             request.require_file_edit_approval = writes_denied;
                         }
@@ -620,9 +620,8 @@ fn grant_chat_full_access_blocking(
     let manager = app.state::<ProviderCancellationManager>();
     let runs = manager.flags.lock().map_err(to_string)?;
     let active = runs.get(&session_id.to_string());
-    if active.is_some_and(|run| {
-        run.live_access.get().is_none() || run.cancellation.is_cancelled()
-    }) {
+    if active.is_some_and(|run| run.live_access.get().is_none() || run.cancellation.is_cancelled())
+    {
         return Err("Full Access is available during an ordinary chat response.".into());
     }
     let binding = ChatBinding::read(&read_local_chat(&store, session_id)?, store.paths())?;
@@ -645,7 +644,9 @@ fn grant_chat_full_access_blocking(
         let access_state = app.state::<ChatFullAccess>();
         let mut state = access_state.0.lock().map_err(to_string)?;
         state.full_access_grants.insert(session_id, binding);
-        state.mode_overrides.insert(session_id, ChatAccessMode::Direct);
+        state
+            .mode_overrides
+            .insert(session_id, ChatAccessMode::Direct);
     }
     if let Some(live) = active.and_then(|run| run.live_access.get()) {
         live.set_mode_override(Some(ChatAccessMode::Direct));

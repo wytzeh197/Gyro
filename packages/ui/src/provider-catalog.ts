@@ -2,6 +2,11 @@ import { isAntigravityGeminiModel } from "./antigravity-model-names.ts";
 import { humanModelName } from "./model-name.ts";
 import { retiredModelReplacement } from "./model-retirements.ts";
 import {
+  isRetiredCommandProfile,
+  isRetiredProviderId,
+  retiredProviderReplacement,
+} from "./retired-providers.ts";
+import {
   getLiveModelContext,
   getLiveProviderInventory,
   liveModelContextTokens,
@@ -136,7 +141,6 @@ export function providerSupportsApiKey(providerId: string) {
     providerId === "anthropic" ||
     providerId === "xai" ||
     providerId === "kimi" ||
-    providerId === "cursor" ||
     providerId === "deepseek" ||
     providerId === "mistral" ||
     providerId === "openrouter" ||
@@ -156,8 +160,6 @@ export function providerApiKeyEnvName(providerId: string) {
       return "XAI_API_KEY";
     case "kimi":
       return "MOONSHOT_API_KEY";
-    case "cursor":
-      return "CURSOR_API_KEY";
     case "deepseek":
       return "DEEPSEEK_API_KEY";
     case "mistral":
@@ -545,35 +547,6 @@ export const providerCatalog: ProviderCatalogEntry[] = [
     ],
     effort: "medium",
     allowedTools: [],
-  },
-  {
-    id: "cursor",
-    displayName: "Cursor",
-    apiKeyRef: "provider-cli:cursor-agent",
-    enabled: false,
-    authMode: "cli",
-    authStatus: "not-connected",
-    baseUrl: null,
-    defaultModelId: "cursor-default",
-    selectedModelId: "cursor-default",
-    capabilities: {
-      executionKind: "acp-cli",
-      executable: true,
-      supportsApprovals: true,
-      supportsImages: true,
-      supportsResume: true,
-      supportsUsage: false,
-      visibility: "standard",
-    },
-    models: [
-      {
-        id: "cursor-default",
-        displayName: "Cursor default",
-        description: "Uses the model configured in your local Cursor CLI.",
-      },
-    ],
-    effort: "medium",
-    allowedTools: ["files", "terminal", "diff"],
   },
   {
     id: "opencode",
@@ -1307,7 +1280,7 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
   const catalogIds = new Set(providerCatalog.map((provider) => provider.id));
   // Retired built-ins must not return as user-defined endpoints on old installs.
   const customProviders = config.modelProviders
-    .filter((provider) => provider.id !== "gemini" && !catalogIds.has(provider.id))
+    .filter((provider) => !isRetiredProviderId(provider.id) && !catalogIds.has(provider.id))
     .map(customProviderForConfig);
 
   const removed = new Set(config.removedProviderIds ?? []);
@@ -1369,9 +1342,9 @@ export function normalizedConfig(config: GyroConfig): GyroConfig {
   // provider in catalog order so a restored installation can start a new chat
   // with the default model it already configured. The native config migration
   // makes the same choice, and future saves preserve it.
-  const requestedProviderId = config.selectedProviderId === "gemini"
-    ? "antigravity"
-    : config.selectedProviderId;
+  const requestedProviderId = retiredProviderReplacement(
+    config.selectedProviderId,
+  );
   const selectedProviderId =
     isProviderId(requestedProviderId) &&
     providers.some(
@@ -1391,8 +1364,8 @@ export function normalizedConfig(config: GyroConfig): GyroConfig {
     accountSession: config.accountSession ?? { signedIn: false },
     selectedProviderId,
     modelProviders: providers,
-    commandProfiles: (config.commandProfiles ?? []).filter((profile) =>
-      profile.providerId !== "gemini" && !["gemini", "gemini-cli"].includes(profile.id),
+    commandProfiles: (config.commandProfiles ?? []).filter(
+      (profile) => !isRetiredCommandProfile(profile),
     ),
   };
 }

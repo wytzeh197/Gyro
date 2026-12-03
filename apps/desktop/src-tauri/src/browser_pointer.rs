@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::session_browser::{self, SessionBrowserManager};
+use crate::session_browser::{self, PointerInput, SessionBrowserManager};
 
 pub(super) struct BrowserMouseOutcome {
     pub action: String,
@@ -26,7 +26,7 @@ pub(super) fn execute<R: Runtime>(
     let capture_id = argument("captureId")?;
     if !matches!(
         action,
-        "move" | "hover" | "click" | "secondary-click" | "drag"
+        "move" | "hover" | "click" | "double-click" | "secondary-click" | "drag"
     ) {
         return Err("unsupported browser pointer action".into());
     }
@@ -130,8 +130,9 @@ pub(super) fn execute<R: Runtime>(
     {
         return Err("browser target changed while moving; take a new screenshot before clicking or dragging".into());
     }
-    if action != "move" && !(background_only && action == "hover") {
-        let expectation = (!moving_only && background_only).then(|| {
+    let mut input = PointerInput::Page;
+    if action != "move" {
+        let expectation = (!moving_only).then(|| {
             json!({
                 "url": reference.url,
                 "viewport": reference.viewport,
@@ -139,7 +140,7 @@ pub(super) fn execute<R: Runtime>(
                 "destination": destination.as_ref().map(|target| &target["targetToken"]),
             })
         });
-        session_browser::mouse_session_browser_for(
+        input = session_browser::mouse_session_browser_for(
             app,
             lease.clone(),
             snapshot.clone(),
@@ -175,10 +176,11 @@ pub(super) fn execute<R: Runtime>(
             "toX": to_x,
             "toY": to_y,
             "target": target,
-            "inputMode": if background_only || action == "move" { "page-events" } else if action == "hover" { "native-webview" } else { "native-mouse" },
-            "verification": if background_only || action == "move" {
-                "Re-observe the result. Page-local movement sends pointer events. CSS hover and native menus require the foreground Browser."
-            } else { "Re-observe the page before claiming the outcome." }
+            "inputMode": match input { PointerInput::Native => "native-webview", PointerInput::Page => "page-events" },
+            "verification": match input {
+                PointerInput::Native => "Re-observe the page before claiming the outcome.",
+                PointerInput::Page => "Re-observe the result. This action used page events: native menus, pickers, trusted input, and CSS hover were not triggered. Use gyro_browser_form_input for select, date, and color controls.",
+            }
         }),
     })
 }

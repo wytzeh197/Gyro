@@ -4,7 +4,7 @@ export const workspaceEditorColors = {
     "diffEditor.removedLineBackground": "#f56b8033",
     "diffEditor.removedTextBackground": "#ff6e8826",
     "diffEditor.insertedLineBackground": "#35c78d28",
-    "diffEditor.insertedTextBackground": "#35d99724",
+    "diffEditor.insertedTextBackground": "#35d99720",
     "editor.background": "#151517",
     "editor.foreground": "#e8eaee",
     "editorGutter.background": "#151517",

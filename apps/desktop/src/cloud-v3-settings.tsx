@@ -495,7 +495,9 @@ export function CloudV3Settings({
                 ? "Gyro Plus"
                 : usage.policy.id === "max"
                   ? "Gyro Max"
-                  : "Gyro Cloud"
+                  : usage.policy.id === "pro"
+                    ? "Gyro Pro"
+                    : "Gyro Cloud"
             }
             value={
               cloudV3StagingBuild

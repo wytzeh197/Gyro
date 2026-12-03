@@ -63,6 +63,8 @@ commands.allow = [
   "check_cli_updates_command",
   "apply_cli_updates_command",
   "artifacts_request",
+  "canvas_agent_reply",
+  "canvas_preview_capture",
   "provider_cli_install_plan_command",
   "check_system_access",
   "open_system_access_settings",

@@ -113,7 +113,23 @@ impl ProviderSessionLease {
 
 /// Close abandoned turns while excluding sessions still owned by another host.
 pub(crate) fn reconcile_interrupted_provider_turns(store: &SessionStore) -> anyhow::Result<usize> {
-    reconcile_running_turns(store, store.list_running_turns()?)
+    let closed = reconcile_running_turns(store, store.list_running_turns()?)?;
+    promote_abandoned_partial_checkpoints(store)?;
+    Ok(closed)
+}
+
+/// A checkpoint whose chat is not owned by a live host is the answer text a
+/// crash left behind. Promoting it writes one commentary event. A host that
+/// still holds the lease keeps the row so its own run can finish.
+fn promote_abandoned_partial_checkpoints(store: &SessionStore) -> anyhow::Result<()> {
+    for checkpoint in store.list_partial_checkpoints()? {
+        let Some(_lease) = ProviderSessionLease::try_acquire(store.paths(), checkpoint.session_id)?
+        else {
+            continue;
+        };
+        store.promote_partial_checkpoint(checkpoint.session_id, checkpoint.turn_id)?;
+    }
+    Ok(())
 }
 
 fn reconcile_running_turns(
@@ -328,7 +344,7 @@ fn interrupted_provider_status_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gyro_core::SessionOrigin;
+    use gyro_core::{GyroPaths, SessionOrigin};
 
     fn running_turn(store: &SessionStore, session: Uuid, turn: Uuid) {
         store
@@ -341,6 +357,89 @@ mod tests {
                 Some(turn),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn startup_promotes_an_abandoned_partial_and_leaves_a_leased_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let abandoned = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "crashed")
+            .unwrap();
+        let owned = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "live")
+            .unwrap();
+        let abandoned_turn = Uuid::new_v4();
+        let owned_turn = Uuid::new_v4();
+        store
+            .checkpoint_partial_response(
+                abandoned.id,
+                abandoned_turn,
+                "Kept after the crash",
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .checkpoint_partial_response(owned.id, owned_turn, "Still owned", None, None)
+            .unwrap();
+        let lease = ProviderSessionLease::try_acquire(store.paths(), owned.id)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(reconcile_interrupted_provider_turns(&store).unwrap(), 0);
+        assert!(store
+            .partial_checkpoint(abandoned.id, abandoned_turn)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .read_events(abandoned.id)
+                .unwrap()
+                .iter()
+                .filter(|event| event.payload["partialResponse"] == true)
+                .count(),
+            1
+        );
+        assert_eq!(
+            store
+                .partial_checkpoint(owned.id, owned_turn)
+                .unwrap()
+                .unwrap()
+                .message,
+            "Still owned"
+        );
+        assert!(store
+            .read_events(owned.id)
+            .unwrap()
+            .iter()
+            .all(|event| { event.payload["partialResponse"] != true }));
+
+        drop(lease);
+        assert_eq!(reconcile_interrupted_provider_turns(&store).unwrap(), 0);
+        assert!(store
+            .partial_checkpoint(owned.id, owned_turn)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .read_events(owned.id)
+                .unwrap()
+                .iter()
+                .filter(|event| event.payload["partialResponse"] == true)
+                .count(),
+            1
+        );
+        assert_eq!(reconcile_interrupted_provider_turns(&store).unwrap(), 0);
+        assert_eq!(
+            store
+                .read_events(abandoned.id)
+                .unwrap()
+                .iter()
+                .filter(|event| event.payload["partialResponse"] == true)
+                .count(),
+            1
+        );
     }
 
     #[test]

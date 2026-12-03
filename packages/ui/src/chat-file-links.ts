@@ -10,8 +10,46 @@ export type ChatFileLink = {
   local: boolean;
 };
 
-export const chatInlineTokenPattern =
-  /(`[^`]+`|\*\*[^*]+\*\*|!?\[[^\]]*\]\((?:<[^>]+>|(?:[^()\n]|\([^()\n]*\))+)\))/g;
+const codeSpan = "`[^`]+`";
+const linkSpan =
+  "!?\\[[^\\]]*\\]\\((?:<[^>]+>|(?:[^()\\n]|\\([^()\\n]*\\))+)\\)";
+/**
+ * Emphasis holds code spans whole, so a `*` or `_` inside code never closes it.
+ * It never swallows a markdown image: those also feed the row under a reply.
+ */
+const emphasisText = (excluded: string) =>
+  `(?:${codeSpan}|\`(?![^\`]+\`)|(?!!\\[)[^\`${excluded}])`;
+/**
+ * Italic needs an opening edge and prose against its markers, so arithmetic,
+ * globs (`*.ts, src/*`) and snake_case stay literal text. Only inside bold may
+ * it touch `**`; elsewhere that is bold text still streaming in.
+ */
+const italicSpan = (marker: string, inBold = false) =>
+  `(?<=^|[\\s("'“‘\\[—–${inBold ? "*" : ""}])${marker}(?![\\s./,;:)*_])` +
+  `${emphasisText(`${marker}\\n`)}+(?<![\\s/(])${marker}` +
+  (inBold ? "(?!\\w)" : "(?![\\w*])");
+const boldSpan = `\\*\\*(?:${emphasisText("*")}|${italicSpan("\\*", true)})+\\*\\*`;
+const italicPattern = `${italicSpan("\\*")}|${italicSpan("_")}`;
+
+/** One capture group, so `split` keeps each token between the plain text. */
+export const chatInlineTokenPattern = new RegExp(
+  `(${codeSpan}|${boldSpan}|${italicPattern}|${linkSpan})`,
+  "g",
+);
+
+const boldToken = new RegExp(`^${boldSpan}$`);
+const italicToken = new RegExp(`^(?:${italicPattern})$`);
+
+/** The markdown inside a bold or italic token, to be rendered in turn. */
+export function parseChatEmphasis(
+  token: string,
+): { tag: "strong" | "em"; content: string } | undefined {
+  if (boldToken.test(token))
+    return { tag: "strong", content: token.slice(2, -2) };
+  if (italicToken.test(token))
+    return { tag: "em", content: token.slice(1, -1) };
+  return undefined;
+}
 
 /**
  * A web URL the model wrote without markdown brackets. Models often end a

@@ -1,6 +1,7 @@
 use crate::{
-    antigravity_usage::fetch_antigravity_provider_usage,
+    antigravity_usage::{fetch_antigravity_provider_usage, forget_antigravity_usage},
     app::limits::{CODEX_USAGE_TIMEOUT, PROVIDER_USAGE_UPDATED_EVENT},
+    claude_usage::{forget_claude_usage, refresh_claude_usage},
     providers::{
         codex_app_server::{
             codex_app_server_result, receive_codex_app_server_response,
@@ -59,11 +60,8 @@ pub(crate) async fn get_provider_usage(
 /// Read the plan again because a running turn just touched it, and push the
 /// result to every window.
 ///
-/// Claude's plan card is whatever Claude Code already emitted in stream-json.
-/// A `rate_limit_event` names the window and its reset, and a used percentage
-/// only when that frame included one. Gyro does not read Claude Code's stored
-/// OAuth token or call the account usage API. The poll behind `fresh` still
-/// coalesces bursts so a tool-heavy turn pushes at most one reading a minute.
+/// The poll behind `fresh` coalesces bursts, so a tool-heavy turn pushes at
+/// most one reading a minute.
 pub(crate) fn publish_live_provider_usage(app: &tauri::AppHandle, provider_id: &str) {
     spawn_provider_usage_refresh(app, provider_id, true);
 }
@@ -75,6 +73,22 @@ pub(crate) fn publish_live_provider_usage(app: &tauri::AppHandle, provider_id: &
 /// already asked once.
 pub(crate) fn publish_settled_provider_usage(app: &tauri::AppHandle, provider_id: &str) {
     spawn_provider_usage_refresh(app, provider_id, false);
+}
+
+/// Read the plan the moment a provider connects, whether or not the window has
+/// focus: a browser sign-in usually leaves it in the background.
+pub(crate) fn publish_connected_provider_usage(app: &tauri::AppHandle, provider_id: &str) {
+    let app = app.clone();
+    let provider_id = provider_id.to_string();
+    std::thread::spawn(move || {
+        // A read from before the sign-in may have failed and be cooling down.
+        match provider_id.as_str() {
+            "anthropic" => forget_claude_usage(),
+            "antigravity" => forget_antigravity_usage(),
+            _ => {}
+        }
+        spawn_provider_usage_refresh(&app, &provider_id, false);
+    });
 }
 
 pub(crate) fn spawn_provider_usage_refresh(
@@ -125,12 +139,11 @@ pub(crate) fn provider_usage_refresh_slots() -> &'static Mutex<HashMap<String, I
 ///
 /// 1. **OpenAI / Codex** — live `account/rateLimits/read` (5h + weekly used %).
 /// 2. **xAI / Grok Build** — live `_x.ai/billing` (weekly credit % + reset).
-/// 3. **Anthropic / Claude** — windows Claude Code emitted in stream-json
-///    (`rate_limit_event`): the window, its reset, and a used percentage only
-///    when that frame included one. Gyro does not read Claude Code's OAuth
-///    token, keychain entry, `~/.claude/.credentials.json`, or
-///    `api.anthropic.com/api/oauth/usage`. A refresh reads those stored
-///    windows and does not write them back.
+/// 3. **Anthropic / Claude** — the official CLI's `get_usage` control request
+///    (no model turn), merged with the `rate_limit_event` windows a turn
+///    streams. Gyro does not read Claude Code's OAuth token, keychain entry or
+///    `~/.claude/.credentials.json`, and does not call
+///    `api.anthropic.com/api/oauth/usage` itself.
 /// 4. **Kimi** — stored windows only. Gyro does not read
 ///    `~/.kimi-code/credentials`, refresh a token under the Kimi CLI client
 ///    id, or call `/coding/v1/usages`.
@@ -138,8 +151,8 @@ pub(crate) fn provider_usage_refresh_slots() -> &'static Mutex<HashMap<String, I
 /// Gemini has no usage source here; use the ledger for spend.
 ///
 /// `fresh` asks for a reading taken within the last few seconds — set after a
-/// turn, whose spend an older cached reading cannot include. Claude and Kimi
-/// ignore it: there is no account call to refresh.
+/// turn, whose spend an older cached reading cannot include. Kimi ignores it:
+/// there is no account call to refresh.
 pub(crate) fn get_provider_usage_blocking(
     provider_id: &str,
     fresh: bool,
@@ -147,15 +160,18 @@ pub(crate) fn get_provider_usage_blocking(
     let live = match provider_id {
         "openai" => fetch_codex_provider_usage(provider_id),
         "xai" => fetch_xai_provider_usage(provider_id),
-        "anthropic" => stored_provider_usage(provider_id),
+        "anthropic" => {
+            refresh_claude_usage(fresh).and_then(|()| stored_provider_usage(provider_id))
+        }
         "antigravity" => fetch_antigravity_provider_usage(provider_id, fresh),
         _ => return stored_provider_usage(provider_id),
     };
     let mut snapshot = match live {
         Ok(snapshot) => {
             // A live poll names every current window, so it replaces the store.
-            // Claude's "poll" is a reread of that store. Writing the reread
-            // back races the stream: it was captured first, and an equal
+            // Claude's poll already merged itself into the store, and this is
+            // a reread of it. Writing the reread back races the stream: it was
+            // captured first, and an equal
             // observed_at lets it overwrite the rate_limit_event recorded after.
             if usage_poll_replaces_stored_windows(provider_id) {
                 remember_provider_rate_limits(provider_id, &snapshot.windows, &snapshot.fetched_at);
@@ -404,7 +420,7 @@ pub(crate) fn remember_provider_rate_limits(
 
 /// True when a usage reading is a live account poll that replaces the store.
 ///
-/// Claude is not: the only reading is the `rate_limit_event` already stored.
+/// Claude is not: its CLI reading and `rate_limit_event` frames merge there.
 /// Replaying that snapshot through `replace_provider_rate_limits` deletes
 /// windows the event added and, when `observed_at` ties, overwrites the ones
 /// it updated.

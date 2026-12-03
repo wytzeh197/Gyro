@@ -80,7 +80,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 0 0 14px;
+  margin: var(--gyro-space-card) 0;
 }
 :root[data-theme] .gyro-provider-setup-methods > button {
   min-height: 28px;
@@ -972,7 +972,7 @@
 
 :root[data-theme]
   .gyro-settings-surface
-  :is(.gyro-primary-button, .gyro-secondary-button, .gyro-danger-button) {
+  :is(.gyro-btn, .gyro-primary-button, .gyro-secondary-button, .gyro-danger-button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1171,7 +1171,7 @@
 }
 
 :root[data-theme] .gyro-settings-surface .gyro-cli-launch-focus > span {
-  margin-right: 4px;
+  margin-inline: var(--gyro-space-standard) var(--gyro-space-compact);
   color: var(--gyro-muted);
   font-size: var(--gyro-font-micro);
 }

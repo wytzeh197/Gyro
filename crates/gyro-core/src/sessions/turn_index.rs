@@ -295,6 +295,9 @@ impl SessionStore {
         for (turn, event) in &turn_messages {
             self.record_turn_message_index(session, *turn, event)?;
         }
+        // A saved final answer retires its crash checkpoint in this same
+        // transaction, so a late checkpoint write cannot put the partial back.
+        self.clear_saved_answer_checkpoints(session, &turn_messages)?;
         for (turn, status) in &turn_statuses {
             self.record_turn_provider_status(session, *turn, status)?;
         }

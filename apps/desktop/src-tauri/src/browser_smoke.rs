@@ -2,6 +2,9 @@
 //! GYRO_BROWSER_SMOKE_URL must point to scripts/fixtures/browser-observation.html
 //! served on loopback; GYRO_TEST_DATA_DIR receives the report and native PNG.
 use crate::browser_pointer;
+#[cfg(target_os = "macos")]
+#[path = "browser_native_input_smoke.rs"]
+mod native_input;
 #[path = "browser_viewport_smoke.rs"]
 mod viewport;
 use crate::session_browser::*;
@@ -12,38 +15,6 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
-/// The fixture owns this isolated window. Activate it immediately before OS
-/// input, after startup and page loading have finished; setup-time activation
-/// alone can be lost while AppKit finishes launching the bare debug binary.
-pub(super) fn prepare_mouse(app: &AppHandle) -> Result<(), String> {
-    let owned_app = app.clone();
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let result = (|| -> Result<(), String> {
-            #[cfg(target_os = "macos")]
-            {
-                let mtm = objc2::MainThreadMarker::new()
-                    .ok_or("native browser smoke activation left the main thread")?;
-                #[allow(deprecated)]
-                objc2_app_kit::NSApplication::sharedApplication(mtm)
-                    .activateIgnoringOtherApps(true);
-            }
-            let window = owned_app
-                // Adding the browser child turns this into a multi-webview
-                // window, so it is no longer a WebviewWindow facade.
-                .get_window("main")
-                .ok_or("native browser smoke window disappeared")?;
-            window.show().map_err(|error| error.to_string())?;
-            window.set_focus().map_err(|error| error.to_string())
-        })();
-        let _ = sender.send(result);
-    })
-    .map_err(|error| error.to_string())?;
-    receiver
-        .recv_timeout(Duration::from_secs(3))
-        .map_err(|error| format!("native browser smoke activation timed out: {error}"))?
-}
-
 pub fn start(app: &AppHandle) -> Result<bool, Box<dyn std::error::Error>> {
     let Ok(url) = std::env::var("GYRO_BROWSER_SMOKE_URL") else {
         return Ok(false);
@@ -53,20 +24,13 @@ pub fn start(app: &AppHandle) -> Result<bool, Box<dyn std::error::Error>> {
         return Err("native browser smoke requires isolated data and a loopback fixture".into());
     }
     std::fs::create_dir_all(&output)?;
-    // The test explicitly owns this isolated window. Production mouse actions
-    // refuse to activate Gyro, so establish their foreground precondition here.
-    #[cfg(target_os = "macos")]
-    {
-        let mtm = objc2::MainThreadMarker::new()
-            .ok_or("native browser smoke must start on the main thread")?;
-        // Test-only: a bare debug binary does not receive Launch Services'
-        // activation. Focusing its window alone leaves NSApp inactive.
-        #[allow(deprecated)]
-        objc2_app_kit::NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-    }
+    // Pointer input must work while another app is active, so this process runs
+    // as a background app (see `setup::run`) and never activates itself.
     if let Some(window) = app.get_webview_window("main") {
+        // Leave the person's screen alone apart from a strip at its left edge.
+        let size = window.outer_size()?;
+        window.set_position(tauri::PhysicalPosition::new(120 - size.width as i32, 120))?;
         window.show()?;
-        window.set_focus()?;
     }
 
     let app = app.clone();
@@ -394,7 +358,6 @@ fn run(app: &AppHandle, url: &str, output: &std::path::Path) -> Result<Vec<Strin
                 Value::Object(pointer_viewport.clone()),
             )?;
         let mouse = |action: &str, x: f64, y: f64, to_x: f64, to_y: f64| -> Result<(), String> {
-            prepare_mouse(app)?;
             let outcome = browser_pointer::execute(
                 app,
                 session,
@@ -455,7 +418,7 @@ fn run(app: &AppHandle, url: &str, output: &std::path::Path) -> Result<Vec<Strin
         wait_page("Drag: completed")?;
         steps.push("native hover/secondary-click/canvas click/drag".into());
     } else {
-        steps.push("SKIPPED native OS mouse: GYRO_BROWSER_SMOKE_SKIP_MOUSE=1".into());
+        steps.push("SKIPPED native mouse: GYRO_BROWSER_SMOKE_SKIP_MOUSE=1".into());
     }
     let input = find("#project-name")?;
     let typed = call(
@@ -560,6 +523,12 @@ fn run(app: &AppHandle, url: &str, output: &std::path::Path) -> Result<Vec<Strin
         return Err("browser did not close".into());
     }
     steps.push("close".into());
+    #[cfg(target_os = "macos")]
+    if mouse_enabled {
+        for visible in [true, false] {
+            steps.push(native_input::run(app, session, url, visible)?);
+        }
+    }
     steps.push(run_background(app, url, output, parent.id)?);
     Ok(steps)
 }

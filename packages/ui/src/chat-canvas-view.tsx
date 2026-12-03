@@ -7,7 +7,27 @@ function clampCanvasZoom(value: number) {
   const next = Math.round(value * 100) / 100;
   return Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, next));
 }
+
+function visiblePreviewBox(frame: HTMLIFrameElement) {
+  const rect = frame.getBoundingClientRect();
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const x = Math.max(0, rect.left);
+  const y = Math.max(0, rect.top);
+  const right = Math.min(viewportWidth, rect.right);
+  const bottom = Math.min(viewportHeight, rect.bottom);
+  const width = right - x;
+  const height = bottom - y;
+  if (width < 8 || height < 8) return undefined;
+  return { x, y, width, height, viewportWidth, viewportHeight };
+}
 import { ArtifactContentRenderer } from "./artifacts/artifact-renderer";
+import {
+  askCanvasFrame,
+  registerCanvasAgentHost,
+  type CanvasAgentOp,
+  type CanvasAgentReply,
+} from "./canvas-agent";
 import type {
   ArtifactCanvasFormat,
   ArtifactRevision,
@@ -25,6 +45,8 @@ import {
   RotateCcw,
   Trash2,
 } from "./icons";
+import { SegmentedControl } from "./primitives/controls";
+import { Button, IconButton } from "./primitives/button";
 import type { CanvasArtifact } from "./chat-canvas";
 
 export type CanvasDrafts = Record<
@@ -74,6 +96,18 @@ export function ChatCanvas({
   const [zoom, setZoom] = useState(1);
   const zoomRef = useRef(1);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const agentState = useRef({
+    artifacts,
+    sessionId,
+    selectedId,
+    onSelect,
+    drafts,
+  });
+  agentState.current = { artifacts, sessionId, selectedId, onSelect, drafts };
+  const runAgentRef = useRef<(op: CanvasAgentOp) => Promise<CanvasAgentReply>>(
+    async () => ({ ok: false, error: "Canvas is not ready." }),
+  );
 
   const artifact =
     artifacts.find((item) => item.id === selectedId) ?? artifacts.at(-1);
@@ -247,22 +281,135 @@ export function ChatCanvas({
     setZoom(clamped);
   };
 
+  useEffect(() => {
+    return registerCanvasAgentHost({
+      matches: (candidate) => agentState.current.sessionId === candidate,
+      prepare: (artifactId) => {
+        const state = agentState.current;
+        const item = artifactId
+          ? state.artifacts.find((entry) => entry.id === artifactId)
+          : state.artifacts.find((entry) => entry.id === state.selectedId) ??
+            state.artifacts.at(-1);
+        if (!item) return;
+        state.onSelect(item.id);
+        if (item.kind === "canvas" && item.format === "html") {
+          setCodeIds((current) => ({ ...current, [item.id]: false }));
+        }
+      },
+      run: (op) => runAgentRef.current(op),
+    });
+  }, []);
+
+  const runCanvasAgent = async (op: CanvasAgentOp): Promise<CanvasAgentReply> => {
+    const state = agentState.current;
+    const item = op.artifactId
+      ? state.artifacts.find((entry) => entry.id === op.artifactId)
+      : state.artifacts.find((entry) => entry.id === state.selectedId) ??
+        state.artifacts.at(-1);
+    if (!item) {
+      return {
+        ok: false,
+        error: op.artifactId
+          ? `No canvas item with id ${op.artifactId}.`
+          : "This chat has no canvas item. Create an HTML canvas item first.",
+      };
+    }
+    const draft = state.drafts[item.id];
+    const meta = {
+      id: item.id,
+      title: item.title,
+      kind: item.kind,
+      format: item.kind === "canvas" ? item.format : item.kind,
+      ...(item.revision ? { revision: item.revision } : {}),
+      draft: Boolean(draft && item.kind === "canvas" && draft.content !== item.content),
+    };
+    if (item.kind === "canvas" && item.format === "html") {
+      setCodeIds((current) => ({ ...current, [item.id]: false }));
+      let frame: HTMLIFrameElement | null = null;
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        frame = frameRef.current;
+        if (frame?.contentWindow) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!frame?.contentWindow) {
+        return { ok: false, error: "The HTML preview is not open yet.", artifact: meta };
+      }
+      let lastError = "Canvas preview did not respond.";
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          const result = await askCanvasFrame(frame, op);
+          if (!result.ok) {
+            return { ok: false, error: result.error ?? lastError, artifact: meta };
+          }
+          let previewBox = visiblePreviewBox(frame);
+          for (let wait = 0; !previewBox && wait < 8; wait += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            previewBox = visiblePreviewBox(frame);
+          }
+          return {
+            ok: true,
+            artifact: meta,
+            source: "preview",
+            snapshot: result.snapshot,
+            ...(previewBox
+              ? { previewBox }
+              : {
+                  screenshotNote:
+                    "The HTML preview is not visible, so there is no picture.",
+                }),
+          };
+        } catch (error) {
+          lastError = error instanceof Error ? error.message : String(error);
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+      }
+      return { ok: false, error: lastError, artifact: meta };
+    }
+    if (op.op !== "read") {
+      return {
+        ok: false,
+        error: "Pointer and typing work on an HTML preview. This item is source.",
+        artifact: meta,
+      };
+    }
+    const sourceText =
+      item.kind === "canvas"
+        ? (draft?.content ?? item.content)
+        : bodyRef.current?.innerText || JSON.stringify(item);
+    return {
+      ok: true,
+      artifact: meta,
+      source: "editor",
+      text: sourceText.slice(0, 4000),
+    };
+  };
+  runAgentRef.current = runCanvasAgent;
+
   return (
     <section className="gyro-canvas" aria-label="Canvas">
       {undoDelete ? (
         <div className="gyro-canvas-draft-status" role="status">
           <span>Moved &ldquo;{undoDelete.title}&rdquo; to Trash.</span>
-          <button type="button" onClick={() => void handleUndoDelete()}>
-            <RotateCcw size={13} aria-hidden="true" /> Undo
-          </button>
+          <Button
+            leading={<RotateCcw aria-hidden="true" />}
+            onClick={() => void handleUndoDelete()}
+            size="sm"
+            variant="outline"
+          >
+            Undo
+          </Button>
         </div>
       ) : null}
       {statusError ? (
         <div className="gyro-canvas-draft-status" role="alert">
           <span>{statusError}</span>
-          <button type="button" onClick={() => setStatusError(undefined)}>
+          <Button
+            onClick={() => setStatusError(undefined)}
+            size="sm"
+            variant="ghost"
+          >
             Dismiss
-          </button>
+          </Button>
         </div>
       ) : null}
       {creatingNew ? (
@@ -309,20 +456,20 @@ export function ChatCanvas({
             />
           </label>
           <div className="gyro-artifacts-banner-actions">
-            <button
-              className="gyro-artifact-action"
+            <Button
               onClick={() => setCreatingNew(false)}
-              type="button"
+              size="sm"
+              variant="ghost"
             >
               Cancel
-            </button>
-            <button
-              className="gyro-artifact-action is-primary"
+            </Button>
+            <Button
               disabled={saving || !newTitle.trim() || !newContent.trim()}
+              size="sm"
               type="submit"
             >
               {saving ? "Creating…" : "Create artifact"}
-            </button>
+            </Button>
           </div>
         </form>
       ) : !artifact ? (
@@ -335,22 +482,23 @@ export function ChatCanvas({
           </span>
           <div className="gyro-artifacts-banner-actions">
             {canMutateDurable ? (
-              <button
-                className="gyro-artifact-action is-primary"
+              <Button
+                leading={<Plus aria-hidden="true" />}
                 onClick={() => setCreatingNew(true)}
-                type="button"
+                size="sm"
               >
-                <Plus size={14} aria-hidden="true" /> New artifact
-              </button>
+                New artifact
+              </Button>
             ) : null}
             {onOpenArtifactsPage ? (
-              <button
-                className="gyro-artifact-action"
+              <Button
+                leading={<Layers aria-hidden="true" />}
                 onClick={() => onOpenArtifactsPage()}
-                type="button"
+                size="sm"
+                variant="outline"
               >
-                <Layers size={14} aria-hidden="true" /> Browse all artifacts
-              </button>
+                Browse all artifacts
+              </Button>
             ) : null}
           </div>
         </div>
@@ -373,87 +521,84 @@ export function ChatCanvas({
               ))}
             </select>
             {supportsPreviewToggle ? (
-              <div className="gyro-canvas-view-switch" aria-label="Canvas view">
-                <button
-                  type="button"
-                  aria-pressed={!codeIds[artifact.id]}
-                  onClick={() =>
-                    setCodeIds((current) => ({
-                      ...current,
-                      [artifact.id]: false,
-                    }))
-                  }
-                >
-                  Preview
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!!codeIds[artifact.id]}
-                  onClick={() =>
-                    setCodeIds((current) => ({
-                      ...current,
-                      [artifact.id]: true,
-                    }))
-                  }
-                >
-                  {artifact.format === "html" ? "Code" : "Edit"}
-                </button>
-              </div>
+              <SegmentedControl
+                aria-label="Canvas view"
+                className="gyro-canvas-view-switch"
+                onValueChange={(next) =>
+                  setCodeIds((current) => ({
+                    ...current,
+                    [artifact.id]: next === "code",
+                  }))
+                }
+                options={[
+                  { value: "preview", label: "Preview" },
+                  {
+                    value: "code",
+                    label: artifact.format === "html" ? "Code" : "Edit",
+                  },
+                ]}
+                size="sm"
+                value={codeIds[artifact.id] ? "code" : "preview"}
+              />
             ) : null}
             {showZoom ? (
               <div className="gyro-canvas-zoom" role="group" aria-label="Canvas zoom">
-                <button
-                  aria-label="Zoom out"
-                  title="Zoom out"
-                  type="button"
+                <IconButton
+                  label="Zoom out"
                   onClick={() => changeZoom(zoom / 1.25)}
+                  size="sm"
+                  title="Zoom out"
+                  variant="ghost"
                 >
-                  <Minus size={14} aria-hidden="true" />
-                </button>
-                <button
+                  <Minus aria-hidden="true" />
+                </IconButton>
+                <Button
                   aria-label={`Reset zoom, currently ${Math.round(zoom * 100)} percent`}
-                  title="Actual size"
-                  type="button"
+                  className="is-percent"
                   onClick={() => changeZoom(1)}
+                  size="sm"
+                  title="Actual size"
+                  variant="ghost"
                 >
                   {Math.round(zoom * 100)}%
-                </button>
-                <button
-                  aria-label="Zoom in"
-                  title="Zoom in"
-                  type="button"
+                </Button>
+                <IconButton
+                  label="Zoom in"
                   onClick={() => changeZoom(zoom * 1.25)}
+                  size="sm"
+                  title="Zoom in"
+                  variant="ghost"
                 >
-                  <Plus size={14} aria-hidden="true" />
-                </button>
+                  <Plus aria-hidden="true" />
+                </IconButton>
               </div>
             ) : null}
             {canMutateDurable ? (
-              <button
-                aria-label="New artifact"
-                title="New artifact"
-                type="button"
+              <IconButton
+                label="New artifact"
                 onClick={() => setCreatingNew(true)}
+                size="sm"
+                title="New artifact"
+                variant="ghost"
               >
-                <Plus size={14} aria-hidden="true" />
-              </button>
+                <Plus aria-hidden="true" />
+              </IconButton>
             ) : null}
             {canMutateDurable && artifact.stored ? (
-              <button
-                aria-label="Revision history"
+              <IconButton
                 aria-pressed={historyOpen}
-                title="Revision history"
-                type="button"
+                label="Revision history"
                 onClick={() => setHistoryOpen((open) => !open)}
+                size="sm"
+                title="Revision history"
+                variant="ghost"
               >
-                <History size={14} aria-hidden="true" />
-              </button>
+                <History aria-hidden="true" />
+              </IconButton>
             ) : null}
             {content !== undefined ? (
-              <button
-                aria-label="Copy artifact"
-                title={copied ? "Copied" : "Copy"}
-                type="button"
+              <Button
+                leading={copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(content);
@@ -462,30 +607,34 @@ export function ChatCanvas({
                     setCopied(false);
                   }
                 }}
+                size="sm"
+                variant="ghost"
               >
-                {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                <span>{copied ? "Copied" : "Copy"}</span>
-              </button>
+                {copied ? "Copied" : "Copy"}
+              </Button>
             ) : null}
             {onOpenArtifactsPage ? (
-              <button
-                aria-label="Open in Artifacts"
-                title="Open in Artifacts"
-                type="button"
+              <IconButton
+                label="Open in Artifacts"
                 onClick={() => onOpenArtifactsPage(artifact.id)}
+                size="sm"
+                title="Open in Artifacts"
+                variant="ghost"
               >
-                <Layers size={14} aria-hidden="true" />
-              </button>
+                <Layers aria-hidden="true" />
+              </IconButton>
             ) : null}
             {canMutateDurable && artifact.stored ? (
-              <button
-                aria-label={`Delete ${artifact.title}`}
-                title="Move to Trash"
-                type="button"
+              <IconButton
+                className="gyro-artifacts-delete"
+                label={`Delete ${artifact.title}`}
                 onClick={() => void handleDeleteArtifact()}
+                size="sm"
+                title="Move to Trash"
+                variant="ghost"
               >
-                <Trash2 size={14} aria-hidden="true" />
-              </button>
+                <Trash2 aria-hidden="true" />
+              </IconButton>
             ) : null}
           </header>
 
@@ -529,16 +678,15 @@ export function ChatCanvas({
               </span>
               <div className="gyro-artifacts-banner-actions">
                 {canMutateDurable ? (
-                  <button
+                  <Button
                     disabled={saving}
-                    type="button"
                     onClick={() => void handleSaveDraft()}
+                    size="sm"
                   >
                     {saving ? "Saving…" : "Save"}
-                  </button>
+                  </Button>
                 ) : null}
-                <button
-                  type="button"
+                <Button
                   onClick={() =>
                     setDrafts((current) => {
                       const next = { ...current };
@@ -546,9 +694,11 @@ export function ChatCanvas({
                       return next;
                     })
                   }
+                  size="sm"
+                  variant="ghost"
                 >
                   Use model version
-                </button>
+                </Button>
               </div>
             </div>
           ) : null}
@@ -567,6 +717,7 @@ export function ChatCanvas({
               <ArtifactContentRenderer
                 content={content ?? artifact.content}
                 format={artifact.format}
+                frameRef={artifact.format === "html" ? frameRef : undefined}
                 kind="canvas"
                 language={artifact.language}
                 title={artifact.title}
@@ -621,9 +772,13 @@ export function ChatCanvas({
               value={request}
               onChange={(event) => setRequest(event.target.value)}
             />
-            <button disabled={!request.trim() && !changed} type="submit">
+            <Button
+              disabled={!request.trim() && !changed}
+              size="sm"
+              type="submit"
+            >
               Send to chat
-            </button>
+            </Button>
           </form>
         </>
       )}

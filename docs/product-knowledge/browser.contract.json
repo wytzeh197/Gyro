@@ -231,11 +231,12 @@
         "additionalProperties": false,
         "properties": {
           "action": {
-            "description": "Use move to glide the model's pointer, hover for a foreground CSS hover, or click, secondary-click, or drag to press a button.",
+            "description": "Use move to glide the model's pointer, hover for CSS hover, or click, double-click, secondary-click, or drag to press a button.",
             "enum": [
               "move",
               "hover",
               "click",
+              "double-click",
               "secondary-click",
               "drag"
             ],

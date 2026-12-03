@@ -18,6 +18,9 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, 
 use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
+#[path = "browser_native_input.rs"]
+mod native_input;
+#[cfg(target_os = "macos")]
 #[path = "browser_navigation_observer.rs"]
 mod navigation_observer;
 #[path = "browser_operation.rs"]
@@ -526,7 +529,7 @@ impl SessionBrowserManager {
                 // A successful DOM action may itself start navigation before
                 // its callback arrives. Keep that receipt without replaying
                 // the action or writing old metadata into the new document.
-                if matches!(method, "click" | "type" | "formInput" | "backgroundPointer")
+                if matches!(method, "click" | "type" | "formInput" | "backgroundPointer" | "pointerOutcome")
                     && value.get("ok") == Some(&Value::Bool(true))
                 {
                     return Ok(serde_json::json!({
@@ -1208,6 +1211,9 @@ fn sanitize_text(value: &str) -> String {
 fn agent_initialization_script(bridge_nonce: &str) -> String {
     let nonce = serde_json::to_string(bridge_nonce).unwrap_or_else(|_| "\"\"".into());
     let background_pointer = include_str!("browser_background_pointer.js")
+        .trim()
+        .trim_end_matches(';');
+    let native_pointer = include_str!("browser_native_pointer.js")
         .trim()
         .trim_end_matches(';');
     let trace_capture = include_str!("browser_trace_capture.js").trim();
@@ -1926,6 +1932,20 @@ fn agent_initialization_script(bridge_nonce: &str) -> String {
     }},
   }};
   const pagePointer = {background_pointer}(window.__gyroBrowserAgent, window, document);
+  const nativePointer = {native_pointer}(window.__gyroBrowserAgent, window, document);
+  let nativeDestination = null;
+  window.__gyroBrowserAgent.armPointer = (options) => {{
+    nativeDestination = options.action === "drag"
+      ? {{ x: options.toX, y: options.toY }}
+      : {{ x: options.x, y: options.y }};
+    return nativePointer.arm(options);
+  }};
+  window.__gyroBrowserAgent.pointerOutcome = () => {{
+    const result = nativePointer.outcome();
+    if (result.ok && result.done) pointerPosition = nativeDestination;
+    return result;
+  }};
+  window.__gyroBrowserAgent.releasePointer = () => nativePointer.release();
   window.__gyroBrowserAgent.backgroundPointer = (options) => {{
     const result = pagePointer(options);
     if (result.ok) pointerPosition = options.action === "drag"
@@ -3067,7 +3087,16 @@ pub fn mouse_session_browser<R: Runtime>(
     let (lease, snapshot) = app
         .state::<SessionBrowserManager>()
         .capture_document(session_id)?;
-    mouse_session_browser_for(app, lease, snapshot, action, x, y, to_x, to_y, None)
+    mouse_session_browser_for(app, lease, snapshot, action, x, y, to_x, to_y, None).map(|_| ())
+}
+
+/// How a pointer action reached the page. Reported to the model as `inputMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerInput {
+    /// Trusted WebKit input. The system pointer and app focus are untouched.
+    Native,
+    /// Untrusted DOM events, for controls whose native behavior opens macOS UI.
+    Page,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3081,178 +3110,172 @@ pub(crate) fn mouse_session_browser_for<R: Runtime>(
     to_x: f64,
     to_y: f64,
     expectation: Option<Value>,
-) -> Result<(), String> {
+) -> Result<PointerInput, String> {
     if ![x, y, to_x, to_y].iter().all(|value| value.is_finite()) {
         return Err("browser pointer coordinates must be finite".into());
     }
-    if !matches!(action, "hover" | "click" | "secondary-click" | "drag") {
+    if !matches!(
+        action,
+        "hover" | "click" | "double-click" | "secondary-click" | "drag"
+    ) {
         return Err("unsupported browser pointer action".into());
     }
-    if snapshot.background_only || !snapshot.visible {
-        return call_agent_for(
+    let options = serde_json::json!({
+        "action": action, "x": x, "y": y, "toX": to_x, "toY": to_y, "expected": expectation,
+    });
+    let page_events = |options| {
+        call_agent_for(
             app,
-            lease,
-            snapshot,
+            lease.clone(),
+            snapshot.clone(),
             "backgroundPointer",
-            serde_json::json!({
-                "action": action, "x": x, "y": y, "toX": to_x, "toY": to_y, "expected": expectation,
-            }),
+            options,
         )
-        .map(|_| ());
-    }
-    let webview = app
-        .get_webview(&snapshot.label)
-        .ok_or_else(|| "browser webview is not available".to_string())?;
+        .map(|_| PointerInput::Page)
+    };
+    #[cfg(not(target_os = "macos"))]
+    return page_events(options);
 
     #[cfg(target_os = "macos")]
     {
-        let action = action.to_string();
-        let pending = PendingCall::new(AGENT_CALL_TIMEOUT, "browser mouse action timed out")?;
-        let dispatch = pending.guard();
-        let dispatch_app = app.clone();
-        let viewport = snapshot.viewport;
-        let (sender, receiver) = mpsc::channel();
-        webview
-            .with_webview(move |platform| unsafe {
-                use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSScreen, NSView};
-                use objc2_core_graphics::{
-                    CGEvent, CGEventTapLocation, CGEventType, CGMouseButton,
+        use native_input::Step;
+        let agent =
+            |method, args| call_agent_for(app, lease.clone(), snapshot.clone(), method, args);
+        let step = |step, point| native_pointer_step(app, &lease, &snapshot, step, point);
+        if action == "hover" {
+            step(Step::Hover, (x, y))?;
+            return Ok(PointerInput::Native);
+        }
+        if agent("armPointer", options.clone())?["mode"] != "native" {
+            return page_events(options);
+        }
+        let pause = || std::thread::sleep(Duration::from_millis(20));
+        let gesture = || -> Result<(), String> {
+            step(Step::Hover, (x, y))?;
+            pause();
+            for clicks in 1..=if action == "double-click" { 2 } else { 1 } {
+                // Dropping this always sends the matching release, so Stop or a
+                // failed drag step cannot leave the page with a held button.
+                let mut press = PressedPointer {
+                    app,
+                    label: &snapshot.label,
+                    point: (x, y),
+                    clicks,
                 };
-                use objc2_foundation::{NSPoint, NSProcessInfo};
-                use objc2_web_kit::WKWebView;
-
-                let result = (|| -> Result<(), String> {
-                    dispatch.check()?;
-                    let layout_matches = dispatch_app.state::<SessionBrowserManager>()
-                        .with_document_mut(&lease, |slot| slot.visible && !slot.background_only && slot.viewport == viewport)?;
-                    if !layout_matches {
-                        return Err("browser viewport or visibility changed; observe the Browser before retrying".into());
+                step(Step::Down(clicks), (x, y))?;
+                pause();
+                if action == "drag" {
+                    // WebKit merges queued moves, so pace them like a real drag.
+                    for sample in 1..=12 {
+                        let progress = f64::from(sample) / 12.0;
+                        let point = (x + (to_x - x) * progress, y + (to_y - y) * progress);
+                        step(Step::Drag, point)?;
+                        press.point = point;
+                        pause();
                     }
-                    let webview: &WKWebView = &*platform.inner().cast();
-                    let view: &NSView = webview;
-                    let window = view
-                        .window()
-                        .ok_or_else(|| "browser window is not available".to_string())?;
-                    // System mouse input must never pull focus from another app.
-                    let mtm = objc2::MainThreadMarker::new()
-                        .ok_or_else(|| "browser mouse action left the main thread".to_string())?;
-                    let native_app = NSApplication::sharedApplication(mtm);
-                    if !native_app.isActive() || !window.isKeyWindow() || view.isHiddenOrHasHiddenAncestor() {
-                        return Err("Bring Gyro and this chat's Browser to the foreground before using the mouse".into());
+                }
+                drop(press);
+                pause();
+            }
+            Ok(())
+        };
+        let result = gesture().and_then(|_| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match agent("pointerOutcome", serde_json::json!({})) {
+                    Ok(outcome)
+                        if outcome["done"] == true
+                            || outcome["navigation"]["documentChanged"] == true =>
+                    {
+                        return Ok(PointerInput::Native)
                     }
-                    window.setAcceptsMouseMovedEvents(true);
-                    let bounds = view.bounds();
-                    let width = bounds.size.width;
-                    let height = bounds.size.height;
-                    let point = |px: f64, py: f64| -> Result<NSPoint, String> {
-                        let px = px * webview.pageZoom();
-                        let py = py * webview.pageZoom();
-                        if px < 0.0 || py < 0.0 || px >= width || py >= height {
-                            return Err(
-                                "pointer coordinates are outside the browser viewport".into()
-                            );
-                        }
-                        let local_y = if view.isFlipped() {
-                            bounds.origin.y + py
+                    Ok(_) if Instant::now() < deadline => pause(),
+                    Ok(_) => return Err("the page did not confirm the pointer action; it may have run, so observe the page before retrying".into()),
+                    // The click itself can replace the document before it reports.
+                    Err(error) => {
+                        let navigated = app
+                            .state::<SessionBrowserManager>()
+                            .with_resource_mut(&lease.resource, |slot| {
+                                slot.navigation_id != lease.navigation_id
+                                    || !slot.document_committed
+                            })
+                            .unwrap_or(false);
+                        return if navigated {
+                            Ok(PointerInput::Native)
                         } else {
-                            bounds.origin.y + height - py
+                            Err(error)
                         };
-                        Ok(view
-                            .convertPoint_toView(NSPoint::new(bounds.origin.x + px, local_y), None))
-                    };
-                    let start = point(x, y)?;
-                    let end = point(to_x, to_y)?;
-                    if action != "hover" && !objc2_core_graphics::CGPreflightPostEventAccess() {
-                        return Err("Gyro needs macOS Accessibility permission to send browser mouse input".into());
                     }
-                    let mtm = objc2::MainThreadMarker::new()
-                        .ok_or_else(|| "browser mouse action left the main thread".to_string())?;
-                    let main_screen = NSScreen::mainScreen(mtm)
-                        .ok_or_else(|| "main display is unavailable".to_string())?;
-                    let screen_height =
-                        main_screen.frame().origin.y + main_screen.frame().size.height;
-                    #[cfg(debug_assertions)]
-                    if std::env::var_os("GYRO_BROWSER_SMOKE_URL").is_some() {
-                        eprintln!(
-                            "Native browser mouse: action={action}, css=({x},{y}), zoom={}, view={bounds:?}, window={:?}, start={start:?}, screen={:?}, screen_height={screen_height}",
-                            webview.pageZoom(), window.frame(), window.convertPointToScreen(start),
-                        );
-                    }
-                    let send = |kind: CGEventType,
-                                location: NSPoint,
-                                button: CGMouseButton|
-                     -> Result<(), String> {
-                        let screen = window.convertPointToScreen(location);
-                        let position = NSPoint::new(screen.x, screen_height - screen.y);
-                        let event = CGEvent::new_mouse_event(None, kind, position, button)
-                            .ok_or_else(|| "could not create browser mouse event".to_string())?;
-                        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
-                        Ok(())
-                    };
-                    if action == "hover" {
-                        // WebKit routes movement through a tracking-area owner,
-                        // which need not be the WKWebView responder itself.
-                        // Deliver there without taking the chat's keyboard focus.
-                        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                            NSEventType::MouseMoved,
-                            start,
-                            NSEventModifierFlags::empty(),
-                            NSProcessInfo::processInfo().systemUptime(),
-                            window.windowNumber(),
-                            None, 0, 0, 0.0,
-                        ).ok_or("could not create native browser hover event")?;
-                        for area in view.trackingAreas().iter() {
-                            if !area.options().contains(objc2_app_kit::NSTrackingAreaOptions::MouseMoved) {
-                                continue;
-                            }
-                            if let Some(owner) = area.owner() {
-                                let responds: objc2::runtime::Bool = objc2::msg_send![&*owner, respondsToSelector: objc2::sel!(mouseMoved:)];
-                                if responds.as_bool() {
-                                    let _: () = objc2::msg_send![&*owner, mouseMoved: &*event];
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        return Err("native browser hover tracking is unavailable".into());
-                    }
-                    send(CGEventType::MouseMoved, start, CGMouseButton::Left)?;
-                    match action.as_str() {
-                        "hover" => {}
-                        "click" => {
-                            send(CGEventType::LeftMouseDown, start, CGMouseButton::Left)?;
-                            send(CGEventType::LeftMouseUp, start, CGMouseButton::Left)?;
-                        }
-                        "secondary-click" => {
-                            send(CGEventType::RightMouseDown, start, CGMouseButton::Right)?;
-                            send(CGEventType::RightMouseUp, start, CGMouseButton::Right)?;
-                        }
-                        "drag" => {
-                            send(CGEventType::LeftMouseDown, start, CGMouseButton::Left)?;
-                            for step in 1..=12 {
-                                let progress = step as f64 / 12.0;
-                                let location = NSPoint::new(
-                                    start.x + (end.x - start.x) * progress,
-                                    start.y + (end.y - start.y) * progress,
-                                );
-                                send(CGEventType::LeftMouseDragged, location, CGMouseButton::Left)?;
-                            }
-                            send(CGEventType::LeftMouseUp, end, CGMouseButton::Left)?;
-                        }
-                        _ => unreachable!(),
-                    }
-                    Ok(())
-                })();
-                let _ = sender.send(result);
-            })
-            .map_err(|error| format!("could not send browser mouse event: {error}"))?;
-        pending.wait(receiver)?
+                }
+            }
+        });
+        if result.is_err() {
+            if let Some(webview) = app.get_webview(&snapshot.label) {
+                let _ = webview.eval("window.__gyroBrowserAgent?.releasePointer();");
+            }
+        }
+        result
     }
+}
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (webview, action, x, y, to_x, to_y);
-        Err("browser mouse actions are currently available on macOS only".into())
+#[cfg(target_os = "macos")]
+struct PressedPointer<'a, R: Runtime> {
+    app: &'a AppHandle<R>,
+    label: &'a str,
+    point: (f64, f64),
+    clicks: isize,
+}
+
+#[cfg(target_os = "macos")]
+impl<R: Runtime> Drop for PressedPointer<'_, R> {
+    fn drop(&mut self) {
+        let (point, clicks) = (self.point, self.clicks);
+        if let Some(webview) = self.app.get_webview(self.label) {
+            let _ = webview.with_webview(move |platform| unsafe {
+                let webview: &objc2_web_kit::WKWebView = &*platform.inner().cast();
+                let _ = native_input::deliver(webview, native_input::Step::Up(clicks), point);
+            });
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn native_pointer_step<R: Runtime>(
+    app: &AppHandle<R>,
+    lease: &BrowserDocumentLease,
+    snapshot: &SessionBrowserSnapshot,
+    step: native_input::Step,
+    point: (f64, f64),
+) -> Result<(), String> {
+    let webview = app
+        .get_webview(&snapshot.label)
+        .ok_or_else(|| "browser webview is not available".to_string())?;
+    let pending = PendingCall::new(AGENT_CALL_TIMEOUT, "browser mouse action timed out")?;
+    let dispatch = pending.guard();
+    let dispatch_app = app.clone();
+    let lease = lease.clone();
+    let viewport = snapshot.viewport;
+    let (sender, receiver) = mpsc::channel();
+    webview
+        .with_webview(move |platform| {
+            let result = dispatch.check().and_then(|_| {
+                let layout_matches = dispatch_app
+                    .state::<SessionBrowserManager>()
+                    .with_document_mut(&lease, |slot| slot.viewport == viewport)?;
+                if !layout_matches {
+                    return Err(
+                        "browser viewport changed; observe the Browser before retrying".into(),
+                    );
+                }
+                unsafe {
+                    let webview: &objc2_web_kit::WKWebView = &*platform.inner().cast();
+                    native_input::deliver(webview, step, point)
+                }
+            });
+            let _ = sender.send(result);
+        })
+        .map_err(|error| format!("could not send browser mouse event: {error}"))?;
+    pending.wait(receiver)?
 }
 
 /// Decoration cleanup must remain possible after Stop without extending the

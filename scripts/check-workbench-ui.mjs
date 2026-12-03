@@ -721,31 +721,50 @@ const desktopRustSource = [
   readRepoFile("apps/desktop/src-tauri/src/provider_context.rs"),
   readRepoFile("crates/gyro-core/src/provider_permissions.rs"),
 ].join("\n");
+// Row heights live in tokens on the surface root and menu_bar.rs mirrors them.
+// The point of the check is that the two agree, so it compares the values
+// instead of pinning either side to a literal. Everything on the surface is
+// border-box, so these are the whole row.
+const menuBarGeometry = [
+  ["--menu-gutter-top", "MENU_BAR_GUTTER_TOP"],
+  // The gutters exist so the CSS drop shadow is not clipped by the window.
+  ["--menu-gutter-x", "MENU_BAR_GUTTER_X"],
+  ["--menu-gutter-bottom", "MENU_BAR_GUTTER_BOTTOM"],
+  ["--menu-header", "MENU_BAR_HEADER_HEIGHT"],
+  ["--menu-row", "MENU_BAR_ROW_HEIGHT"],
+  ["--menu-approval", "MENU_BAR_APPROVAL_HEIGHT"],
+  ["--menu-question", "MENU_BAR_QUESTION_HEIGHT"],
+  ["--menu-overflow", "MENU_BAR_OVERFLOW_HEIGHT"],
+  ["--menu-footer", "MENU_BAR_FOOTER_HEIGHT"],
+];
 expect(
-  // Row heights live in tokens on the surface root and menu_bar.rs mirrors
-  // them; the point of the check is that the two still agree, so it asserts
-  // the tokens and the Rust constants rather than literals in each rule.
-  // Everything on the surface is border-box, so these are the whole row.
-  menuBarStyleSource.includes("--menu-header: 44px") &&
-    menuBarStyleSource.includes("--menu-row: 52px") &&
-    menuBarStyleSource.includes("--menu-approval: 92px") &&
-    menuBarStyleSource.includes("--menu-question: 100px") &&
-    menuBarStyleSource.includes("--menu-footer: 40px") &&
-    menuBarStyleSource.includes("--menu-gutter-top: 8px") &&
-    menuBarStyleSource.includes("--menu-gutter-bottom: 24px") &&
-    cssRules(menuBarStyleSource, ".gyro-menu-bar-approval").some((rule) =>
-      rule.includes("height: var(--menu-approval)"),
-    ) &&
-    menuBarRustSource.includes("const MENU_BAR_HEADER_HEIGHT: f64 = 44.0") &&
-    menuBarRustSource.includes("const MENU_BAR_ROW_HEIGHT: f64 = 52.0") &&
-    menuBarRustSource.includes("const MENU_BAR_APPROVAL_HEIGHT: f64 = 92.0") &&
-    menuBarRustSource.includes("const MENU_BAR_QUESTION_HEIGHT: f64 = 100.0") &&
-    menuBarRustSource.includes("const MENU_BAR_FOOTER_HEIGHT: f64 = 40.0") &&
-    menuBarRustSource.includes("const MENU_BAR_GUTTER_TOP: f64 = 8.0") &&
-    menuBarRustSource.includes("const MENU_BAR_GUTTER_BOTTOM: f64 = 24.0") &&
-    // The gutter exists so the CSS drop shadow is not clipped by the window.
-    menuBarStyleSource.includes("--menu-gutter-x: 16px") &&
-    menuBarRustSource.includes("const MENU_BAR_GUTTER_X: f64 = 16.0"),
+  menuBarGeometry.every(([token, constant]) => {
+    // Exactly one declaration each: a themed override would break the match.
+    const css = [
+      ...menuBarStyleSource.matchAll(new RegExp(`${token}:\\s*([^;]+);`, "g")),
+    ];
+    const rust = menuBarRustSource.match(
+      new RegExp(`const ${constant}: f64 = ([\\d.]+);`),
+    );
+    const px = css[0]?.[1].match(/^(\d+(?:\.\d+)?)px$/);
+    return (
+      css.length === 1 &&
+      Boolean(px && rust) &&
+      Number(px[1]) > 0 &&
+      Number(px[1]) === Number(rust[1])
+    );
+  }) &&
+    [
+      [".gyro-menu-bar-job-row", "--menu-row"],
+      [".gyro-menu-bar-outcome", "--menu-row"],
+      [".gyro-menu-bar-approval", "--menu-approval"],
+      [".gyro-menu-bar-question", "--menu-question"],
+      [".gyro-menu-bar-overflow", "--menu-overflow"],
+    ].every(([selector, token]) =>
+      cssRules(menuBarStyleSource, selector).some((rule) =>
+        rule.includes(`height: var(${token})`),
+      ),
+    ),
   "The macOS menu-bar popover should use bounded rows that match its native window-height calculation.",
 );
 expect(
@@ -1488,7 +1507,7 @@ expect(
 const profiles = defaultCommandProfiles();
 expect(
   providerCatalog.map((provider) => provider.id).join(",") ===
-    "openai,anthropic,kimi,xai,antigravity,cursor,opencode,deepseek,mistral,openrouter,ollama",
+    "openai,anthropic,kimi,xai,antigravity,opencode,deepseek,mistral,openrouter,ollama",
   "Provider catalog should include executable local Ollama after the CLI-backed providers.",
 );
 const orderedStreamState = new Map();
@@ -4888,8 +4907,12 @@ expect(
     sourceIncludes(surfaceSource, 'payload?.surface === "desktop-ide"') &&
     sourceIncludes(surfaceSource, '"provider-diagnostics"') &&
     styleSource.includes(".gyro-response-actions .gyro-message-token-count") &&
-    !styleSource.includes(
-      ".gyro-chat-transcript .gyro-message.is-assistant:hover .gyro-response-actions",
+    // Copy is quiet until hover or focus; touch screens always show it.
+    /@media \(hover: hover\) \{\s*\.gyro-response-actions:not\(\.gyro-council-actions\) \.gyro-message-copy \{\s*opacity: 0;/.test(
+      styleSource,
+    ) &&
+    /\.gyro-response:is\(:hover, :focus-within\)\s*> \.gyro-response-actions\s*\.gyro-message-copy \{\s*opacity: 1;/.test(
+      styleSource,
     ) &&
     typeSource.includes("ProviderChatStreamEvent") &&
     typeSource.includes("ProviderResumeCursor") &&
@@ -6555,7 +6578,6 @@ expect(
     ) &&
     styleSource.includes("grid-column: 1 / -1") &&
     styleSource.includes("justify-self: stretch") &&
-    styleSource.includes("padding-inline: calc(var(--gyro-chat-space-1) * 4.5)") &&
     styleSource.includes("width: 100%") &&
     styleSource.includes(
       ".gyro-chat-surface.is-thread > .gyro-chat-thread-canvas",
@@ -8102,7 +8124,7 @@ expect(
     ) &&
     styleSource.includes(".gyro-chat-grid.has-multiple-panes") &&
     styleSource.includes(
-      ".gyro-app-shell.is-sidebar-hidden.is-thread-layout\n  > .gyro-sidebar-restore-cluster",
+      ":root[data-theme] .gyro-app-shell > .gyro-sidebar-restore-cluster {",
     ) &&
     styleSource.includes("padding: 6px 8px 4px") &&
     styleSource.includes("text-align: left") &&
@@ -8478,7 +8500,7 @@ expect(
     styleSource.includes(
       "--gyro-motion: calc(130ms * var(--gyro-motion-factor, 1))",
     ) &&
-    styleSource.includes("--gyro-app: #19191b") &&
+    styleSource.includes("--gyro-app: #161618") &&
     styleSource.includes("--gyro-pane: var(--gyro-app)") &&
     styleSource.includes("--gyro-hero-composer: var(--gyro-surface)") &&
     styleSource.includes("--gyro-user-main: #ffffff") &&

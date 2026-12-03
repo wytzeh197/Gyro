@@ -2,10 +2,12 @@ mod artifact_storage;
 mod code_review_storage;
 mod context_query;
 mod feature_lifecycle;
+mod partial_checkpoint;
 mod project_import_storage;
 mod project_memory_candidates;
 mod project_memory_storage;
 mod review_fix_storage;
+mod stored_body;
 mod titles;
 mod turn_index;
 mod workflow_continuation;
@@ -49,7 +51,7 @@ const MAX_SESSION_EVENT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const TRUNCATED_SESSION_EVENT_MARKER: &str = "… [truncated]";
 const MAX_MUTATION_PROPOSAL_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 /// Bump when additive schema migrations change so reopen skips table_info scans.
-pub(crate) const SESSION_STORE_SCHEMA_VERSION: i32 = 19;
+pub(crate) const SESSION_STORE_SCHEMA_VERSION: i32 = 20;
 /// Ceiling for one delete's sub-agent cleanup, so a cycle in the data — which
 /// the write path cannot create — cannot spin forever.
 const MAX_SUBAGENT_SESSION_TREE: usize = 256;
@@ -1054,7 +1056,7 @@ impl SessionStore {
                 proposal.workspace_path.to_string_lossy(),
                 proposal.path,
                 proposal.operation.as_str(),
-                proposal.content,
+                stored_body::pack_text(&proposal.content),
                 proposal.expected_hash,
                 proposal.base_exists,
                 proposal.status.as_str(),
@@ -1079,7 +1081,10 @@ impl SessionStore {
                 edit.workspace
                     .to_str()
                     .context("workspace path is not Unicode")?,
-                serde_json::to_vec(&edit.entries)?,
+                stored_body::pack_bytes(
+                    &serde_json::to_vec(&edit.entries)?,
+                    stored_body::MAX_UNPACKED_BODY
+                )?,
             ],
         )?;
         Ok(())
@@ -1096,9 +1101,10 @@ impl SessionStore {
             params![session_id.to_string(), turn_id.to_string(), id.to_string()],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
         ).optional()?.map(|(workspace, entries)| {
+            let json = stored_body::unpack_bytes(&entries, stored_body::MAX_UNPACKED_BODY)?;
             Ok(crate::mutations::RecordedEdit {
                 id, session_id, turn_id, workspace: PathBuf::from(workspace),
-                entries: serde_json::from_slice(&entries)?,
+                entries: serde_json::from_slice(&json)?,
             })
         }).transpose()
     }
@@ -2499,28 +2505,31 @@ impl SessionStore {
     fn initialize(&self) -> Result<()> {
         let user_version = crate::sqlite::ensure_supported_schema(&self.conn)?;
         if user_version == SESSION_STORE_SCHEMA_VERSION {
-            return self.ensure_current_schema();
-        }
-        // The app and the CLI can both open an old database at once. One
-        // writer migrates; the other waits, then sees the new version.
-        let transaction = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        let user_version = crate::sqlite::ensure_supported_schema(&transaction)?;
-        if user_version == SESSION_STORE_SCHEMA_VERSION {
             self.ensure_current_schema()?;
         } else {
-            // This write reservation excludes competing SQLite writers while
-            // a separate read connection snapshots the last committed state.
-            crate::sqlite::recovery::before_migration(
-                &self.paths,
-                user_version,
-                SESSION_STORE_SCHEMA_VERSION,
+            // The app and the CLI can both open an old database at once. One
+            // writer migrates; the other waits, then sees the new version.
+            let transaction = rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Immediate,
             )?;
-            self.migrate_schema()?;
+            let user_version = crate::sqlite::ensure_supported_schema(&transaction)?;
+            if user_version == SESSION_STORE_SCHEMA_VERSION {
+                self.ensure_current_schema()?;
+            } else {
+                // This write reservation excludes competing SQLite writers while
+                // a separate read connection snapshots the last committed state.
+                crate::sqlite::recovery::before_migration(
+                    &self.paths,
+                    user_version,
+                    SESSION_STORE_SCHEMA_VERSION,
+                )?;
+                self.migrate_schema()?;
+            }
+            transaction.commit()?;
         }
-        transaction.commit()?;
+        // After the migration transaction so VACUUM is allowed to run.
+        self.pack_stored_bodies()?;
         Ok(())
     }
 
@@ -2581,6 +2590,87 @@ impl SessionStore {
         self.conn
             .pragma_update(None, "user_version", SESSION_STORE_SCHEMA_VERSION)?;
         Ok(())
+    }
+
+    /// Pack file bodies that are still plain text or JSON byte arrays.
+    ///
+    /// The bytes Gyro reads back are unchanged. `VACUUM` runs only when the
+    /// rewrite freed at least a mebibyte, and a failed vacuum is retried on
+    /// the next open instead of keeping every later launch waiting on it
+    /// after the bodies are already packed.
+    fn pack_stored_bodies(&self) -> Result<()> {
+        if !self.conn.is_autocommit() {
+            return Ok(());
+        }
+        let (packed, vacuumed, bytes_saved): (i64, i64, i64) = self.conn.query_row(
+            "select bodies_packed, vacuumed, bytes_saved from storage_maintenance where id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut bytes_saved = bytes_saved.max(0) as u64;
+        if packed == 0 {
+            bytes_saved = bytes_saved
+                .saturating_add(stored_body::pack_proposal_text(&self.conn)?)
+                .saturating_add(self.repack_recorded_edits()?);
+            self.conn.execute(
+                "update storage_maintenance set bodies_packed = 1, bytes_saved = ?1 where id = 1",
+                [bytes_saved as i64],
+            )?;
+        }
+        if vacuumed == 0 {
+            self.conn
+                .execute_batch("pragma wal_checkpoint(truncate);")?;
+            let free_pages: i64 = self
+                .conn
+                .query_row("pragma freelist_count", [], |row| row.get(0))?;
+            let page_size: i64 = self
+                .conn
+                .query_row("pragma page_size", [], |row| row.get(0))?;
+            let free_bytes = free_pages.saturating_mul(page_size).max(0) as u64;
+            if bytes_saved >= 1024 * 1024 || free_bytes >= 1024 * 1024 {
+                self.conn.execute_batch("VACUUM")?;
+            }
+            self.conn.execute(
+                "update storage_maintenance set vacuumed = 1 where id = 1",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn repack_recorded_edits(&self) -> Result<u64> {
+        let mut list = self
+            .conn
+            .prepare("select id, session_id, turn_id, entries_json from recorded_edits")?;
+        let rows = list
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(list);
+        let mut saved = 0u64;
+        for (id, session_id, turn_id, bytes) in rows {
+            let json = stored_body::unpack_bytes(&bytes, stored_body::MAX_UNPACKED_BODY)?;
+            let entries: Vec<crate::mutations::RecordedEditEntry> = serde_json::from_slice(&json)?;
+            let packed = stored_body::pack_bytes(
+                &serde_json::to_vec(&entries)?,
+                stored_body::MAX_UNPACKED_BODY,
+            )?;
+            if packed.len() < bytes.len() {
+                saved = saved.saturating_add((bytes.len() - packed.len()) as u64);
+                self.conn.execute(
+                    "update recorded_edits set entries_json = ?1
+                     where id = ?2 and session_id = ?3 and turn_id = ?4",
+                    params![packed, id, session_id, turn_id],
+                )?;
+            }
+        }
+        Ok(saved)
     }
 
     fn ensure_core_tables(&self) -> Result<()> {
@@ -2733,8 +2823,29 @@ impl SessionStore {
              );
 
              create index if not exists idx_session_context_events_order
-             on session_context_events(session_id, log_offset
-             );",
+             on session_context_events(session_id, log_offset);
+
+             create table if not exists session_partial_checkpoints (
+               session_id text not null,
+               turn_id text not null,
+               attempt_id text not null,
+               revision integer not null,
+               message text not null,
+               provider_id text,
+               model_id text,
+               updated_at text not null,
+               primary key (session_id, turn_id),
+               foreign key (session_id) references sessions(id) on delete cascade
+             );
+
+             create table if not exists storage_maintenance (
+               id integer primary key check (id = 1),
+               bodies_packed integer not null default 0,
+               vacuumed integer not null default 0,
+               bytes_saved integer not null default 0
+             );
+             insert or ignore into storage_maintenance (id, bodies_packed, vacuumed, bytes_saved)
+             values (1, 0, 0, 0);",
         )?;
         Ok(())
     }
@@ -3523,7 +3634,7 @@ fn row_to_mutation_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<Mutatio
         workspace_path: PathBuf::from(workspace_path),
         path: row.get(4)?,
         operation: MutationProposalOperation::from_str(&operation),
-        content: row.get(6)?,
+        content: stored_body::text_from_sql(row.get_ref(6)?)?,
         expected_hash: row.get(7)?,
         base_exists: row.get(8)?,
         status: MutationProposalStatus::from_str(&status),
@@ -6436,5 +6547,225 @@ mod tests {
         assert!(store
             .create_mutation_proposal(session.id, None, "src/lib.rs", "new", None, true)
             .is_err());
+    }
+
+    #[test]
+    fn packed_proposal_text_and_recorded_edits_roundtrip() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = GyroPaths::from_base_dir(temp.path().join("Gyro"));
+        let store = SessionStore::open(paths).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "pack")
+            .unwrap();
+        let content = "café 🦀\n".repeat(8_000);
+        let proposal = store
+            .create_mutation_proposal(
+                session.id,
+                None,
+                "src/main.rs",
+                content.clone(),
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(proposal.content, content);
+        let (kind, stored_len): (String, i64) = store
+            .conn
+            .query_row(
+                "select typeof(content), length(cast(content as blob))
+                 from mutation_proposals where id = ?1",
+                [proposal.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "blob");
+        assert!(stored_len < content.len() as i64, "{stored_len}");
+
+        let body = "a".repeat(80_000);
+        let file = temp.path().join("edited.txt");
+        std::fs::write(&file, &body).unwrap();
+        let turn_id = Uuid::new_v4();
+        let edit = store
+            .create_mutation_proposal(
+                session.id,
+                Some(turn_id),
+                "edited.txt",
+                "agent edit\n",
+                Some(crate::mutations::content_hash(body.as_bytes())),
+                true,
+            )
+            .unwrap();
+        crate::mutations::decide_mutation_proposal(
+            &store,
+            edit.id,
+            crate::mutations::MutationDecision::Approve,
+        )
+        .unwrap();
+        let edit_len: i64 = store
+            .conn
+            .query_row(
+                "select length(entries_json) from recorded_edits where id = ?1",
+                [edit.id.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(edit_len < body.len() as i64, "{edit_len}");
+        std::fs::write(&file, "agent edit\n").unwrap();
+        crate::mutations::undo_recorded_edit(&store, session.id, turn_id, edit.id, |_, _| Ok(()))
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), body.as_bytes());
+
+        store
+            .conn
+            .execute(
+                "update mutation_proposals set content = ?1 where id = ?2",
+                rusqlite::params![content.clone(), proposal.id.to_string()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "update storage_maintenance
+                 set bodies_packed = 0, vacuumed = 0, bytes_saved = 0 where id = 1",
+                [],
+            )
+            .unwrap();
+        store.pack_stored_bodies().unwrap();
+        assert_eq!(
+            store
+                .get_mutation_proposal(proposal.id)
+                .unwrap()
+                .unwrap()
+                .content,
+            content
+        );
+        let flags: (i64, i64) = store
+            .conn
+            .query_row(
+                "select bodies_packed, vacuumed from storage_maintenance where id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(flags, (1, 1));
+    }
+
+    #[test]
+    #[ignore = "local measurement of a database copy"]
+    fn measure_local_database_pack() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::var("GYRO_PACK_MEASURE_DIR").expect("GYRO_PACK_MEASURE_DIR");
+        let paths = GyroPaths::from_base_dir(std::path::PathBuf::from(dir));
+        let before_len = std::fs::metadata(&paths.database_path).unwrap().len();
+        let before = crate::sqlite::open_private_database(&paths.database_path).unwrap();
+        let mut proposal_hash = Sha256::new();
+        let mut proposals = before
+            .prepare("select id, content from mutation_proposals order by id")
+            .unwrap();
+        for row in proposals
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+        {
+            let (id, content) = row.unwrap();
+            proposal_hash.update(id.as_bytes());
+            proposal_hash.update(content.as_bytes());
+        }
+        drop(proposals);
+        let mut edit_hash = Sha256::new();
+        let mut edits = before
+            .prepare("select id, entries_json from recorded_edits order by id")
+            .unwrap();
+        let edit_rows = edits
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        drop(edits);
+        for (id, bytes) in &edit_rows {
+            let json = stored_body::unpack_bytes(bytes, stored_body::MAX_UNPACKED_BODY).unwrap();
+            let entries: Vec<crate::mutations::RecordedEditEntry> =
+                serde_json::from_slice(&json).unwrap();
+            edit_hash.update(id.as_bytes());
+            edit_hash.update(crate::mutations::recorded_entries_digest(&entries));
+        }
+        let proposal_before = proposal_hash.finalize();
+        let edit_before = edit_hash.finalize();
+        let edit_bytes_before: i64 = before
+            .query_row(
+                "select coalesce(sum(length(entries_json)), 0) from recorded_edits",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(before);
+        let started = std::time::Instant::now();
+        let store = SessionStore::open(paths.clone()).unwrap();
+        let elapsed = started.elapsed();
+        let mut proposal_hash = Sha256::new();
+        let mut proposals = store
+            .conn
+            .prepare("select id, content from mutation_proposals order by id")
+            .unwrap();
+        for row in proposals
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    stored_body::text_from_sql(row.get_ref(1)?)?,
+                ))
+            })
+            .unwrap()
+        {
+            let (id, content) = row.unwrap();
+            proposal_hash.update(id.as_bytes());
+            proposal_hash.update(content.as_bytes());
+        }
+        drop(proposals);
+        let mut edit_hash = Sha256::new();
+        let mut edits = store
+            .conn
+            .prepare("select id, entries_json from recorded_edits order by id")
+            .unwrap();
+        for row in edits
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .unwrap()
+        {
+            let (id, bytes) = row.unwrap();
+            let json = stored_body::unpack_bytes(&bytes, stored_body::MAX_UNPACKED_BODY).unwrap();
+            let entries: Vec<crate::mutations::RecordedEditEntry> =
+                serde_json::from_slice(&json).unwrap();
+            edit_hash.update(id.as_bytes());
+            edit_hash.update(crate::mutations::recorded_entries_digest(&entries));
+        }
+        let after_len = std::fs::metadata(&paths.database_path).unwrap().len();
+        let edit_bytes_after: i64 = store
+            .conn
+            .query_row(
+                "select coalesce(sum(length(entries_json)), 0) from recorded_edits",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let proposal_bytes_after: i64 = store
+            .conn
+            .query_row(
+                "select coalesce(sum(length(cast(content as blob))), 0) from mutation_proposals",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        println!(
+            "pack bytes {before_len} -> {after_len} in {elapsed:?}; proposal bodies {proposal_bytes_after}; recorded edits {edit_bytes_before} -> {edit_bytes_after}"
+        );
+        assert_eq!(
+            proposal_hash.finalize().as_slice(),
+            proposal_before.as_slice()
+        );
+        assert_eq!(edit_hash.finalize().as_slice(), edit_before.as_slice());
     }
 }

@@ -47,7 +47,7 @@ use crate::{
     ide::task_discovery::task_discover_impl,
     lsp_capability, memory_capability,
     providers::{
-        binding::session_execution_workspace, catalog::DesktopToolCatalog,
+        binding::session_execution_workspace, catalog::DesktopToolCatalog, command_edits,
         process::command_with_gui_path,
     },
     session_browser,
@@ -336,6 +336,9 @@ fn execute_provider_capability(
         | CapabilityId::ArtifactUpdate
         | CapabilityId::ArtifactDelete => {
             crate::features::artifacts::capability::execute(app, bound, request)?
+        }
+        CapabilityId::CanvasRead | CapabilityId::CanvasPointer | CapabilityId::CanvasType => {
+            crate::canvas_agent::execute(app, bound, request)?
         }
         CapabilityId::ResearchRun => subagent_capability::execute(app, bound, request)?,
         CapabilityId::AdvisorConsult => crate::features::advisor::execute(app, bound, request)?,
@@ -1628,13 +1631,88 @@ fn terminal_execute_access(
     }
 }
 
+/// What a call can mean for the turn's changed-files card.
+enum CommandEditCall {
+    Command(String),
+    Files(Vec<String>),
+}
+
+fn command_edit_call(request: &CapabilityRequest) -> Option<CommandEditCall> {
+    let argument = |name: &str| request.arguments.get(name)?.as_str().map(str::to_string);
+    match request.capability_id {
+        CapabilityId::WorkspaceRunCommand | CapabilityId::TerminalOpen => {
+            let mut text = argument("program")?;
+            for value in request
+                .arguments
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+            {
+                text.push(' ');
+                text.push_str(value);
+            }
+            Some(CommandEditCall::Command(text))
+        }
+        CapabilityId::WorkspaceRunTask | CapabilityId::WorkspaceRunTest => {
+            argument("taskId").map(CommandEditCall::Command)
+        }
+        CapabilityId::WorkspaceEdit
+        | CapabilityId::WorkspaceProposeEdit
+        | CapabilityId::WorkspaceCreatePath
+        | CapabilityId::WorkspaceRenamePath
+        | CapabilityId::WorkspaceMovePath
+        | CapabilityId::WorkspaceDeletePath => Some(CommandEditCall::Files(
+            [argument("path"), argument("destination")]
+                .into_iter()
+                .flatten()
+                .collect(),
+        )),
+        _ => None,
+    }
+}
+
+fn command_edit_call_finished(
+    request: &CapabilityRequest,
+    response: &CapabilityResponse,
+    call: Option<CommandEditCall>,
+) {
+    let session = &request.context.session_id;
+    match call {
+        // A terminal keeps running after the call that opened it returns.
+        Some(CommandEditCall::Command(_))
+            if request.capability_id != CapabilityId::TerminalOpen
+                && request.arguments.get("background") != Some(&serde_json::json!(true)) =>
+        {
+            command_edits::command_finished(session, &request.context.call_id.to_string());
+        }
+        Some(CommandEditCall::Files(paths)) if response.error.is_none() => {
+            for path in paths {
+                command_edits::path_written(session, &path);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn handle_desktop_provider_capability_request(
     app: &tauri::AppHandle,
     request: CapabilityRequest,
 ) -> CapabilityResponse {
     let _inspection = capability_inspection::Scope::start(&request);
     let _workflow = code_mode::begin(&request);
+    let edits = command_edit_call(&request);
+    if let Some(CommandEditCall::Command(text)) = &edits {
+        command_edits::command_seen(
+            &request.context.session_id,
+            &request.context.call_id.to_string(),
+            text,
+            false,
+        );
+    }
     let mut response = handle_desktop_provider_capability_request_inner(app, &request);
+    command_edit_call_finished(&request, &response, edits);
     let config = efficiency::config();
     efficiency::observe(app, &request, &mut response, &config);
     if config.tool_feedback_for(&request.context.provider_id) {
@@ -2065,6 +2143,18 @@ fn handle_desktop_provider_capability_request_inner(
         return fail(
             "plan-mode-read-only",
             "Plan mode cannot create Workspace edit proposals.".into(),
+        );
+    }
+    if bound.policy.mode == CapabilityRunMode::Plan
+        && matches!(
+            request.capability_id,
+            CapabilityId::CanvasPointer | CapabilityId::CanvasType
+        )
+    {
+        return fail(
+            "plan-mode-read-only",
+            "Plan mode can read the canvas with gyro_canvas_read, and cannot click or type in it."
+                .into(),
         );
     }
     if bound.policy.mode == CapabilityRunMode::Council {
