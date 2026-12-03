@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
-/// Identity of the window's first responder, with the app's active state.
-fn focus(app: &AppHandle) -> Result<(usize, bool), String> {
+/// Identity and class of the window's first responder, with the app's active state.
+fn focus(app: &AppHandle) -> Result<(usize, String, bool), String> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let owned = app.clone();
     app.run_on_main_thread(move || {
@@ -13,11 +13,17 @@ fn focus(app: &AppHandle) -> Result<(usize, bool), String> {
             let mtm = objc2::MainThreadMarker::new()?;
             let window = owned.get_window("main")?.ns_window().ok()?;
             let window = unsafe { &*window.cast::<objc2_app_kit::NSWindow>() };
-            let responder = window.firstResponder().map_or(0, |responder| {
-                objc2::rc::Retained::as_ptr(&responder) as usize
-            });
+            let (responder, class) =
+                window
+                    .firstResponder()
+                    .map_or((0, String::new()), |responder| {
+                        (
+                            objc2::rc::Retained::as_ptr(&responder) as usize,
+                            responder.class().name().to_string_lossy().into_owned(),
+                        )
+                    });
             let active = objc2_app_kit::NSApplication::sharedApplication(mtm).isActive();
-            Some((responder, active))
+            Some((responder, class, active))
         })();
         let _ = sender.send(state);
     })
@@ -103,7 +109,14 @@ pub fn run(app: &AppHandle, session: &str, url: &str, visible: bool) -> Result<S
         if value["inputMode"] != "native-webview" {
             return Err(format!("{action} {selector} was not native: {value}"));
         }
-        wait(expected)
+        wait(expected)?;
+        let now = focus(app)?;
+        if now != before {
+            return Err(format!(
+                "{action} {selector} changed focus: {before:?} to {now:?}"
+            ));
+        }
+        Ok(())
     };
     native("click", "#press", "click 1 true")?;
     native("double-click", "#press", "dblclick true")?;
@@ -121,7 +134,7 @@ pub fn run(app: &AppHandle, session: &str, url: &str, visible: bool) -> Result<S
     }
     native("click", "#next", "navigated")?;
     let after = focus(app)?;
-    if after != before || after.1 {
+    if after != before || after.2 {
         return Err(format!(
             "native input changed focus: {before:?} to {after:?}"
         ));
