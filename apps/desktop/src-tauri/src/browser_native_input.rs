@@ -77,19 +77,34 @@ unsafe extern "C-unwind" fn make_first_responder(
     command: Sel,
     responder: *mut AnyObject,
 ) -> Bool {
-    if touched_within(responder as usize, FOCUS_GUARD) {
-        // Only a live WKWebView can be requested at a noted address.
-        let view = &*responder.cast::<NSView>();
+    if let Some(webview) = noted_webview(responder) {
         let already_focused = window
             .firstResponder()
             .is_some_and(|current| Retained::as_ptr(&current).cast::<AnyObject>() == responder);
-        if !already_focused && !person_clicked(window, view) {
+        if !already_focused && !person_clicked(window, &webview) {
             return Bool::NO;
         }
     }
     let original: MakeFirstResponder =
         std::mem::transmute(*MAKE_FIRST_RESPONDER.get().expect("focus hook original"));
     original(window, command, responder)
+}
+
+/// WebKit usually asks for focus on a view inside the WKWebView, not on the
+/// webview itself, so match the responder or any of its superviews.
+unsafe fn noted_webview(responder: *mut AnyObject) -> Option<Retained<NSView>> {
+    let object = responder.as_ref()?;
+    let is_view: bool = msg_send![object, isKindOfClass: NSView::class()];
+    if !is_view {
+        return None;
+    }
+    let mut view = Retained::retain(responder.cast::<NSView>())?;
+    loop {
+        if touched_within(Retained::as_ptr(&view) as usize, FOCUS_GUARD) {
+            return Some(view);
+        }
+        view = view.superview()?;
+    }
 }
 
 fn person_clicked(window: &NSWindow, view: &NSView) -> bool {
