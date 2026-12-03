@@ -48,7 +48,9 @@ fn note(webview: usize) {
     let mut recent = RECENT.lock().unwrap_or_else(|error| error.into_inner());
     recent.retain(|(other, at)| *other != webview && at.elapsed() < PANEL_GUARD);
     recent.push((webview, Instant::now()));
-    let mut touched = MODEL_TOUCHED.lock().unwrap_or_else(|error| error.into_inner());
+    let mut touched = MODEL_TOUCHED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     if !touched.contains(&webview) {
         touched.push(webview);
     }
@@ -289,13 +291,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guards_apply_only_to_the_touched_webview_and_expire() {
+    fn guards_apply_only_to_the_touched_webview() {
         note(0x1001);
         note(0x1002);
-        assert!(touched_within(0x1001, FOCUS_GUARD));
+        assert!(model_touched(0x1001));
         assert!(touched_within(0x1002, PANEL_GUARD));
         assert!(!touched_within(0x1003, PANEL_GUARD));
-        assert!(!touched_within(0, PANEL_GUARD));
+        assert!(!model_touched(0x1003));
         assert!(!touched_within(0x1001, Duration::ZERO));
+        // The panel guard expires; the focus guard lasts until the person acts.
+        release(0x1001);
+        assert!(!model_touched(0x1001));
+        assert!(model_touched(0x1002));
     }
 }
