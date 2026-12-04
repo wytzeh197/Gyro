@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -160,8 +161,10 @@ export function ImplementPlanDock({
 
 /**
  * The plan as one object in the conversation. The document itself is passed
- * in, so the card and the plan panel always render the same text. While the
- * panel shows the plan, the card folds to a single line.
+ * in, so the card and the plan panel always render the same text. Clicking
+ * the finished plan opens that document in the side panel. Copy, links, and
+ * the inline preview stay their own controls. While the panel shows the plan,
+ * the card folds to a single line.
  */
 export function PlanCard({
   children,
@@ -194,6 +197,18 @@ export function PlanCard({
     );
   };
 
+  const openFromCard = (event: MouseEvent<HTMLElement>) => {
+    if (!onOpenInPanel) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest("a, button, input, textarea, select")
+    ) {
+      return;
+    }
+    onOpenInPanel();
+  };
+
   const progress =
     steps > 0
       ? done > 0
@@ -222,7 +237,8 @@ export function PlanCard({
   return (
     <section
       aria-label="Plan"
-      className={`gyro-plan-card${isExpanded ? " is-expanded" : ""}`}
+      className={`gyro-plan-card${isExpanded ? " is-expanded" : ""}${onOpenInPanel ? " is-openable" : ""}`}
+      onClick={onOpenInPanel ? openFromCard : undefined}
     >
       <header className="gyro-plan-card-head">
         <Lightbulb aria-hidden="true" size={13} />

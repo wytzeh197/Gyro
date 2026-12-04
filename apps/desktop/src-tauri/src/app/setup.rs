@@ -73,6 +73,16 @@ pub fn run() {
         context.config_mut().identifier = "dev.gyro.lsp-smoke".into();
         context.config_mut().product_name = Some("Gyro language-server smoke".into());
     }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("GYRO_BROWSER_SMOKE_URL").is_some() {
+        context.config_mut().identifier = "dev.gyro.browser-smoke".into();
+        context.config_mut().product_name = Some("Gyro browser smoke".into());
+        // The React shell probes folders and reads the keychain on startup,
+        // which can raise system dialogs. This check only needs the window.
+        for window in &mut context.config_mut().app.windows {
+            window.url = tauri::WebviewUrl::External("about:blank".parse().expect("blank URL"));
+        }
+    }
     // Native material is visible only through the tinted navigation chrome.
     // Keep other platforms and auxiliary windows on their existing backgrounds.
     #[cfg(target_os = "macos")]
@@ -275,6 +285,8 @@ pub fn run() {
             crate::efficiency::set_efficiency_config,
             crate::features::project_memory::commands::project_memory_request,
             crate::features::artifacts::commands::artifacts_request,
+            crate::canvas_agent::canvas_agent_reply,
+            crate::canvas_agent::canvas_preview_capture,
             crate::features::code_reviews::commands::code_review_request,
             crate::features::workflows::workflow_definition_request,
             crate::features::workflow_execution::commands::workflow_run_request,
@@ -455,6 +467,7 @@ pub fn run() {
             crate::app::config::save_config,
             crate::chat_permissions::get_chat_full_access_scope,
             crate::chat_permissions::set_chat_full_access,
+            crate::chat_permissions::set_chat_access_mode,
             crate::app::config::recover_config,
             crate::capabilities::commands::save_project_capability_policy,
             crate::workspace::paths::search_workspace,
@@ -493,6 +506,16 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building Gyro");
+
+    // The browser smoke proves pointer input works without activating Gyro.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    let app = {
+        let mut app = app;
+        if std::env::var_os("GYRO_BROWSER_SMOKE_URL").is_some() {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
 
     app.run(move |app, event| {
         #[cfg(debug_assertions)]

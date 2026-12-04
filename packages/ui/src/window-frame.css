@@ -1,0 +1,208 @@
+/* Window frame: one permanent top bar over one bordered canvas. The sidebar,
+   the active surface and its tool panel all live inside that canvas, separated
+   by hairlines. Compact windows keep their own navigation overlay. */
+:root[data-theme] .gyro-app-shell > .gyro-sidebar-restore-cluster {
+  align-items: center;
+  box-sizing: border-box;
+  gap: var(--gyro-space-compact);
+  height: var(--gyro-window-header-height);
+  min-height: 0;
+  padding: 0 calc(var(--gyro-traffic-light-inset-x) + 36px) 0
+    var(--gyro-window-controls-start);
+  pointer-events: auto;
+  right: 0;
+}
+
+:root[data-theme]
+  .gyro-app-shell
+  > .gyro-sidebar-restore-cluster
+  > :not(.gyro-titlebar-title) {
+  flex: none;
+}
+
+:root[data-theme]
+  .gyro-app-shell
+  > .gyro-sidebar-restore-cluster
+  > .gyro-sidebar-window-actions {
+  margin: 0;
+}
+
+:root[data-theme]
+  .gyro-app-shell
+  > .gyro-sidebar-restore-cluster
+  > .gyro-titlebar-switch {
+  width: calc(108px * var(--gyro-ui-scale, 1));
+}
+
+:root[data-theme]
+  .gyro-app-shell
+  > .gyro-sidebar-restore-cluster
+  > .gyro-workspace-preparation {
+  left: auto;
+  position: relative;
+  top: auto;
+}
+
+/* The focused chat portals its project icon and title into this slot. It takes
+   the remaining width, so the empty part of the bar still drags the window. */
+.gyro-titlebar-title {
+  display: flex;
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+  padding-left: var(--gyro-space-standard);
+}
+
+@media (min-width: 781px) {
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell {
+    /* The new chat page fills the canvas: the window less the frame and its
+       two hairlines. */
+    --gyro-chat-page-min-height: calc(
+      100vh - var(--gyro-frame-inset-block) - 2px
+    );
+    --gyro-frame-canvas: var(--gyro-app);
+    --gyro-frame-inset-block: calc(
+      var(--gyro-window-header-height) + var(--gyro-chat-rim)
+    );
+    --gyro-frame-edge: 1px solid var(--gyro-border-soft);
+    box-sizing: border-box;
+    grid-template-rows: minmax(0, 1fr);
+    height: 100vh;
+    min-height: 0;
+    padding: var(--gyro-window-header-height) var(--gyro-chat-rim)
+      var(--gyro-chat-rim);
+  }
+
+  :root[data-theme] .gyro-app-shell.is-settings-layout {
+    --gyro-frame-canvas: var(--gyro-pane);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell
+    > :is(.gyro-sidebar, .gyro-main, .gyro-workspace-activity-rail) {
+    box-sizing: border-box;
+    height: auto;
+    margin: 0;
+    max-height: none;
+    min-height: 0;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell
+    > .gyro-main {
+    padding: 0;
+  }
+
+  /* The sidebar is the left part of the frame. The surface beside it draws the
+     divider with its own left border. */
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell.is-workspace-shell
+    > .gyro-sidebar {
+    background: var(--gyro-frame-canvas);
+    border: var(--gyro-frame-edge);
+    border-radius: var(--gyro-chat-canvas-radius) 0 0
+      var(--gyro-chat-canvas-radius);
+    border-right: 0;
+    box-shadow: none;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-settings-layout:not(.is-sidebar-hidden)
+    > .gyro-main
+    .gyro-settings-surface {
+    border-radius: var(--gyro-shell-open-radius);
+  }
+
+  /* Sticky labels keep an opaque backing in the colour they now sit on. */
+  :root[data-theme]
+    .gyro-app-shell:not(.is-workspace-chrome-active)
+    > .gyro-sidebar
+    :is(.gyro-sidebar-project-row, .gyro-sidebar-small-title) {
+    background: var(--gyro-frame-canvas);
+  }
+
+  /* Workspace: the activity rail is the outer left edge and never goes away. */
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active
+    > .gyro-workspace-activity-rail {
+    background: var(--gyro-frame-canvas);
+    border: var(--gyro-frame-edge);
+    border-radius: var(--gyro-chat-canvas-radius) 0 0
+      var(--gyro-chat-canvas-radius);
+    border-right: 0;
+    padding-top: var(--gyro-space-standard);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell.is-workspace-shell.is-workspace-chrome-active
+    > .gyro-sidebar {
+    border-radius: 0;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active
+    > .gyro-sidebar::before,
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active
+    > .gyro-sidebar::after,
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active
+    > .gyro-workspace-activity-rail::after {
+    content: none;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-chrome-active.is-workspace-shell
+    > .gyro-main {
+    border: var(--gyro-frame-edge);
+    border-radius: var(--gyro-shell-open-radius);
+  }
+
+  /* Full pages without a surface frame of their own (Workflows, Schedules) get
+     it from the main column. */
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell.is-page-layout
+    > .gyro-main {
+    border: var(--gyro-frame-edge);
+    border-radius: var(--gyro-chat-canvas-radius);
+    overflow: hidden;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell.is-page-layout:not(
+      .is-sidebar-hidden
+    )
+    > .gyro-main {
+    border-radius: var(--gyro-shell-open-radius);
+  }
+
+  /* The surround shows in the top bar and rim of Workspace too. */
+  :root[data-theme]:not([data-native-material="sidebar"])
+    .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active {
+    background: var(--gyro-chat-surround);
+  }
+
+  /* The window drags from the top bar now. */
+  .gyro-app-shell .gyro-workspace-activity-rail-drag,
+  :root[data-theme]
+    .gyro-app-shell
+    .gyro-main
+    > .gyro-main-titlebar-drag-region {
+    display: none;
+  }
+}
+
+/* Compact windows: a full page keeps its own frame under the toolbar. */
+@media (max-width: 780px) {
+  /* The content wrappers are `display: contents`; the page inside has the box. */
+  .gyro-app-shell.is-page-layout
+    > .gyro-main
+    .gyro-local-workspace-content
+    > :not(.gyro-local-workspace-content) {
+    border: 1px solid var(--gyro-border-soft);
+    border-radius: var(--gyro-chat-canvas-radius);
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+}

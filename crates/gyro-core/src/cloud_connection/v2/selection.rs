@@ -41,12 +41,11 @@ impl Report {
             } else {
                 text
             };
-            let assignment = regex::Regex::new(r#"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|secret|token|password|authorization)["']?\s*[=:]\s*["']?[^\s"']{4,}|\bbearer\s+\S+"#).map_err(|_| Error::Input)?;
-            if assignment.is_match(&text) {
+            if credential_assignment().is_match(&text) {
                 return Err(Error::Input);
             }
             let text = safe_text(&text)?;
-            let paths = regex::Regex::new(r#"(?:/(?:tmp|var|opt|etc|Volumes|Applications|Library|private|Users|home)/|~[/\\]|[A-Za-z]:\\+(?:Users|Windows|Program Files)\\+)[^\s"'<>]*"#).map_err(|_| Error::Input)?;
+            let paths = local_path_pattern();
             Ok(paths
                 .replace_all(&text, "[local path removed]")
                 .into_owned())
@@ -291,6 +290,20 @@ impl Settings {
         })
     }
 }
+pub(crate) fn credential_assignment() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|secret|token|password|authorization)["']?\s*[=:]\s*["']?[^\s"']{4,}|\bbearer\s+\S+"#).expect("static assignment pattern")
+    })
+}
+
+pub(crate) fn local_path_pattern() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r#"(?:/(?:tmp|var|opt|etc|Volumes|Applications|Library|private|Users|home)/|~[/\\]|[A-Za-z]:\\+(?:Users|Windows|Program Files)\\+)[^\s"'<>]*"#).expect("static local path pattern")
+    })
+}
+
 /// Content can contain text typed by a user. Block recognisable credential material;
 /// redact machine-local path strings, and still require review before upload.
 pub(super) fn safe_text(v: &str) -> Result<String, Error> {

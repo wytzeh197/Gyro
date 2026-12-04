@@ -1,7 +1,7 @@
 /** Renderer-side verification of the actual v3 wire, not entitlement authority. */
 export type V3Invoke = (request: Record<string, unknown>) => Promise<any>;
 export const SETTINGS_CONTRACT = "3.0.0";
-export const SETTINGS_POLICY = "2026-11-07-v2";
+export const SETTINGS_POLICY = "2026-11-30-v3";
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function ensure(value: unknown): asserts value {
@@ -95,8 +95,15 @@ export function validateV3Result(
         [SETTINGS_POLICY, "2026-11-06-v1"].includes(String(v.policyVersion)),
       );
       const catalog = record(v.plans);
-      ensure(Object.keys(catalog).sort().join(",") === "cloud,max,plus");
-      for (const id of ["cloud", "plus", "max"]) {
+      // The Pro plan arrived with the current policy; the older one has three.
+      const planIds =
+        v.policyVersion === SETTINGS_POLICY
+          ? ["cloud", "pro", "plus", "max"]
+          : ["cloud", "plus", "max"];
+      ensure(
+        Object.keys(catalog).sort().join(",") === [...planIds].sort().join(","),
+      );
+      for (const id of planIds) {
         const p = record(catalog[id]);
         ensure(
           p.id === id &&
@@ -121,7 +128,7 @@ export function validateV3Result(
       if (v.serviceLimits !== undefined) {
         const s = record(v.serviceLimits), r = record(s.recoveryOperations);
         text(s.version, 100); ensure(s.reset === "calendar-month-utc");
-        for (const id of ["cloud", "plus", "max"]) integer(r[id], true);
+        for (const id of planIds) integer(r[id], true);
         ensure(s.securityControlsExempt === true && s.accountExportSeparate === true);
       }
       boolean(v.proposed);
@@ -132,7 +139,8 @@ export function validateV3Result(
         s = record(v.storage),
         t = record(v.transfer);
       ensure(
-        ["cloud", "plus", "max"].includes(String(p.id)) && p.currency === "USD",
+        ["cloud", "pro", "plus", "max"].includes(String(p.id)) &&
+          p.currency === "USD",
       );
       for (const field of [
         "devices",

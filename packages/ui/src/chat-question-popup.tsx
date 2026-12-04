@@ -1,11 +1,9 @@
 import {
-  Fragment,
   useEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type MutableRefObject,
-  type ReactNode,
   type RefObject,
 } from "react";
 import { ArrowRight, ChevronLeft, ChevronRight, X } from "./icons";
@@ -14,31 +12,11 @@ import {
   type ChatQuestionAnswer,
   type ChatQuestionRequest,
 } from "./chat-questions";
+import { InlineMarkdown, inlineMarkdownText } from "./inline-markdown";
 
 // Options are written as Markdown ("**Stash them**, then …"); show the emphasis
 // and code the model meant instead of the raw asterisks and backticks.
-export function InlineMarkdown({ text }: { text: string }) {
-  const parts: ReactNode[] = [];
-  const pattern = /\*\*(.+?)\*\*|`([^`]+)`/g;
-  let last = 0;
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0;
-    if (index > last) parts.push(text.slice(last, index));
-    parts.push(
-      match[1] !== undefined ? (
-        <strong key={index}>{match[1]}</strong>
-      ) : (
-        <code key={index}>{match[2]}</code>
-      ),
-    );
-    last = index + match[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return <Fragment>{parts}</Fragment>;
-}
-
-const plainText = (text: string) =>
-  text.replace(/\*\*(.+?)\*\*|`([^`]+)`/g, "$1$2");
+export { InlineMarkdown };
 
 /** Number keys pick, Return takes the recommended pick, Esc closes. */
 function isPlainKey(event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
@@ -154,7 +132,7 @@ export function ChatQuestionPopup({
     try {
       const result: ChatQuestionAnswer[] = request.questions.map(
         (item, index) => ({
-          question: plainText(item.title),
+          question: inlineMarkdownText(item.title),
           answer: next[index] ?? undefined,
         }),
       );
@@ -168,7 +146,7 @@ export function ChatQuestionPopup({
   const choose = (index: number) => {
     const option = question.options[index];
     if (!option) return false;
-    record(plainText(option));
+    record(inlineMarkdownText(option));
     return true;
   };
 
@@ -279,7 +257,7 @@ export function ChatQuestionPopup({
         role="group"
       >
         {question.options.map((option, index) => {
-          const value = plainText(option);
+          const value = inlineMarkdownText(option);
           const detail = question.details?.[index];
           const isRecommended = question.recommended === index;
           return (

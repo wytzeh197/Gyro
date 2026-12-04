@@ -30,6 +30,7 @@ import {
   summarizeSegment,
   workItemFromEvent,
 } from "../packages/ui/src/chat-run.ts";
+import { latestFileReviewTurn } from "../packages/ui/src/file-review.ts";
 import { fileMatchesPathUndo } from "../packages/ui/src/workspace-path-undo.ts";
 
 // These run before the rail wording checks. An unrelated copy mismatch must
@@ -1933,6 +1934,44 @@ assert.deepEqual(
   segmentLineStats(measuredEdit.steps),
   { additions: 26, deletions: 9 },
   "the folded edit line should total those counts, like +26 -9",
+);
+
+// A shell command names no paths, so the runner's receipt is the only source
+// for the files it changed. The receipt adds no row of its own, and a binary
+// file without line counts is still listed.
+const commandEdits = [
+  activity("command", "Ran command", { command: "python3 fix.py" }, 0),
+  event(
+    "system-event",
+    "Commands changed 2 files",
+    {
+      schema: "gyro.command-edits.v1",
+      kind: "command-edits",
+      status: "applied",
+      fileChanges: [
+        { path: "scripts/check.mjs", additions: 3, deletions: 1 },
+        { path: "logo.png", additions: null, deletions: null },
+      ],
+    },
+    1,
+  ),
+];
+const commandEditRun = buildRunModel(commandEdits);
+assert.deepEqual(
+  commandEditRun.files.map((file) => [file.path, file.additions, file.deletions]),
+  [
+    ["scripts/check.mjs", 3, 1],
+    ["logo.png", undefined, undefined],
+  ],
+  "files changed by a command belong on the changed-files card",
+);
+assert.equal(commandEditRun.steps.length, 1, "the receipt is not a work row");
+assert.deepEqual(
+  latestFileReviewTurn(
+    commandEdits.map((item) => ({ ...item, turnId: "turn-command" })),
+  )?.files.map((file) => file.path),
+  ["scripts/check.mjs", "logo.png"],
+  "command edits can be reviewed like any other",
 );
 
 // A proposal is measurable before it is approved. That is what the live

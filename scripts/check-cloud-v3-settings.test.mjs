@@ -25,7 +25,7 @@ const wallet = {
   model: "gpt-6-luna",
   resetAt: null,
 };
-test("catalog validates all three server offers and accepts a zero Cloud AI pool", () => {
+test("catalog validates all four server offers and accepts a zero Cloud AI pool", () => {
   const c = JSON.parse(
     readFileSync(
       new URL("../docs/contracts/gyro-cloud-v3.json", import.meta.url),
@@ -39,7 +39,7 @@ test("catalog validates all three server offers and accepts a zero Cloud AI pool
   assert.equal(validateV3Result(command("policy"), value), value);
   assert.deepEqual(
     Object.values(value.plans).map((p) => p.aiMicros),
-    [0, 5e6, 15e6],
+    [0, 0, 5e6, 15e6],
   );
   for (const patch of [
     { priceMinor: 19.5 },

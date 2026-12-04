@@ -150,7 +150,7 @@ fn claim_child_run_control(
         anyhow::bail!("Gyro can run at most {MAX_CONCURRENT_PROVIDER_RUNS} provider turns at once");
     }
     let control = Arc::new(ProviderRunControl {
-        parent_access: parent.live_full_access.get().cloned(),
+        parent_access: parent.live_access.get().cloned(),
         ..ProviderRunControl::default()
     });
     flags.insert(session_id.to_string(), Arc::clone(&control));
@@ -180,7 +180,7 @@ fn renew_child_run_control(
         anyhow::bail!("the chat or sub-agent was already stopped");
     }
     let next = Arc::new(ProviderRunControl {
-        parent_access: parent.live_full_access.get().cloned(),
+        parent_access: parent.live_access.get().cloned(),
         ..ProviderRunControl::default()
     });
     flags.insert(session_id.into(), Arc::clone(&next));

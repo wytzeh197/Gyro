@@ -5,6 +5,7 @@ pub(crate) mod change_summary;
 pub(crate) mod chat_types;
 pub(crate) mod cli_args;
 pub(crate) mod codex_app_server;
+pub(crate) mod command_edits;
 pub(crate) mod commands;
 pub(crate) mod compaction;
 pub(crate) mod events;

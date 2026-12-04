@@ -11,7 +11,7 @@ assert.equal(antigravity?.capabilities.executable, true);
 assert.equal(antigravity?.capabilities.supportsApprovals, true);
 assert.equal(antigravity?.capabilities.supportsImages, false);
 assert.deepEqual(antigravity?.allowedTools, []);
-for (const id of ["antigravity", "cursor", "opencode"]) {
+for (const id of ["antigravity", "opencode"]) {
   assert.equal(getProviderCatalogEntry(id)?.capabilities.visibility, "standard");
 }
 
@@ -38,7 +38,7 @@ applyProviderCapabilityManifest([
   },
   {
     schema: "gyro.provider-capability-manifest.v1",
-    providerId: "cursor",
+    providerId: "opencode",
     available: true,
     executionKind: "acp-cli",
     supportTier: "experimental",
@@ -72,9 +72,10 @@ assert.deepEqual(anthropic?.allowedTools, [
   "browser",
 ]);
 
-const cursor = getProviderCatalogEntry("cursor");
-assert.equal(cursor?.capabilities.visibility, "experimental");
-assert.deepEqual(cursor?.allowedTools, ["files", "terminal"]);
+assert.equal(getProviderCatalogEntry("cursor"), undefined);
+const opencode = getProviderCatalogEntry("opencode");
+assert.equal(opencode?.capabilities.visibility, "experimental");
+assert.deepEqual(opencode?.allowedTools, ["files", "terminal"]);
 
 assert.equal(antigravity?.capabilities.executionKind, "antigravity-cli");
 assert.equal(antigravity?.capabilities.executable, true);

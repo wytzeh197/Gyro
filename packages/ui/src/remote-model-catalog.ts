@@ -1,9 +1,16 @@
+import { isAntigravityGeminiModel } from "./antigravity-model-names.ts";
 import { isPickerHiddenModel, providerCatalog } from "./provider-catalog.ts";
-import { retiredModelReplacement } from "./model-retirements.ts";
+import {
+  isValidIsoDate,
+  retiredModelReplacement,
+  setRemoteModelRetirements,
+  type ModelRetirementEntry,
+  type ModelRetirementScope,
+} from "./model-retirements.ts";
 import type { ProviderModel, ReasoningEffort } from "./types";
 
 // Increment when this client gains a new catalog-described model capability.
-export const MODEL_CATALOG_CLIENT_REVISION = 3;
+export const MODEL_CATALOG_CLIENT_REVISION = 4;
 export const MODEL_CATALOG_CACHE_KEY = "gyro.model-catalog.v1";
 /**
  * How long a focused, visible Gyro waits between catalog checks. This is the
@@ -18,6 +25,8 @@ export const MODEL_CATALOG_POLL_MS = 60 * 1000;
  */
 export const MODEL_CATALOG_REFRESH_MS = 6 * 60 * 60 * 1000;
 const MAX_BYTES = 256 * 1024;
+const MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/;
+const RETIREMENT_SCOPES = new Set<ModelRetirementScope>(["provider", "codex-chatgpt"]);
 const efforts = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 const bundled = new Map(
   providerCatalog.map((p) => [p.id, structuredClone(p.models)]),
@@ -35,6 +44,7 @@ export type ModelCatalog = {
   enabled: boolean;
   rolloutPercentage: number;
   models: CatalogModel[];
+  retirements?: ModelRetirementEntry[];
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -84,7 +94,7 @@ export function parseModelCatalog(raw: string): ModelCatalog {
     const model = record(item);
     const providerId = text(model.providerId, 64);
     const id = text(model.id, 200);
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/.test(id))
+    if (!MODEL_ID_PATTERN.test(id))
       throw new Error("Invalid model id");
     // The runner looks models up case-insensitively, so IDs that differ only
     // in case would be one model there and two here.
@@ -136,28 +146,95 @@ export function parseModelCatalog(raw: string): ModelCatalog {
     }
     return result;
   });
+  let retirements: ModelRetirementEntry[] | undefined;
+  if (data.retirements !== undefined) {
+    if (!Array.isArray(data.retirements) || data.retirements.length > 200) {
+      throw new Error("Invalid retirements");
+    }
+    retirements = data.retirements.map((item): ModelRetirementEntry => {
+      const entry = record(item);
+      const providerId = text(entry.providerId, 64);
+      if (
+        !Array.isArray(entry.modelIds) ||
+        entry.modelIds.length === 0 ||
+        entry.modelIds.length > 100
+      ) {
+        throw new Error("Invalid retirement modelIds");
+      }
+      const seenIds = new Set<string>();
+      const modelIds = entry.modelIds.map((rawId) => {
+        const id = text(rawId, 200);
+        if (!MODEL_ID_PATTERN.test(id)) throw new Error("Invalid retirement model id");
+        const key = id.toLowerCase();
+        if (seenIds.has(key)) throw new Error("Duplicate retirement model id");
+        seenIds.add(key);
+        return id;
+      });
+      let scope: ModelRetirementScope = "provider";
+      if (entry.scope !== undefined) {
+        if (
+          typeof entry.scope !== "string" ||
+          !RETIREMENT_SCOPES.has(entry.scope as ModelRetirementScope)
+        ) {
+          throw new Error("Invalid retirement scope");
+        }
+        scope = entry.scope as ModelRetirementScope;
+      }
+      const replacement = text(entry.replacement, 200);
+      if (!MODEL_ID_PATTERN.test(replacement)) {
+        throw new Error("Invalid retirement replacement");
+      }
+      const parsed: ModelRetirementEntry = {
+        providerId,
+        modelIds,
+        scope,
+        replacement,
+      };
+      if (entry.retiredAt !== undefined) {
+        const retiredAt = text(entry.retiredAt, 10);
+        if (!isValidIsoDate(retiredAt)) throw new Error("Invalid retiredAt date");
+        parsed.retiredAt = retiredAt;
+      }
+      if (entry.source !== undefined) {
+        parsed.source = text(entry.source, 600);
+      }
+      return parsed;
+    });
+  }
   return {
     schema: "gyro.model-catalog.v1",
     revision: text(data.revision, 120),
     enabled: data.enabled,
     rolloutPercentage: integer(data.rolloutPercentage, 0, 100),
     models,
+    ...(retirements !== undefined ? { retirements } : {}),
   };
 }
 
 /** Each document replaces the previous overlay, so removal and rollback are immediate. */
-export function applyModelCatalog(catalog: ModelCatalog, bucket: number): void {
+export function applyModelCatalog(
+  catalog: ModelCatalog,
+  bucket: number,
+  now = Date.now(),
+): void {
+  const active = catalog.enabled && bucket < catalog.rolloutPercentage;
+  setRemoteModelRetirements(active ? (catalog.retirements ?? []) : []);
   for (const provider of providerCatalog) {
     const defaults = bundled.get(provider.id);
     if (!defaults || provider.id === "ollama") continue;
-    provider.models = structuredClone(defaults);
-    if (!catalog.enabled || bucket >= catalog.rolloutPercentage) continue;
+    provider.models = structuredClone(defaults).filter(
+      (model) =>
+        !retiredModelReplacement(provider.id, model.id, false, now) &&
+        (provider.id !== "antigravity" || isAntigravityGeminiModel(model.id)),
+    );
+    if (!active) continue;
     for (const entry of catalog.models) {
       if (
         entry.providerId !== provider.id ||
         entry.minClientRevision > MODEL_CATALOG_CLIENT_REVISION ||
         isPickerHiddenModel(entry.providerId, entry.id) ||
-        retiredModelReplacement(entry.providerId, entry.id)
+        retiredModelReplacement(entry.providerId, entry.id, false, now) ||
+        (entry.providerId === "antigravity" && !isAntigravityGeminiModel(entry.id))
       )
         continue;
       const {
@@ -242,13 +319,24 @@ function overlaidProvider(providerId: string) {
 }
 
 /** Every entry a document makes selectable for this installation's bucket. */
-function selectableKeys(catalog: ModelCatalog, bucket: number) {
+function selectableKeys(catalog: ModelCatalog, bucket: number, now = Date.now()) {
   const keys = new Set<string>();
   if (!catalog.enabled || bucket >= catalog.rolloutPercentage) return keys;
+  const docRetired = (providerId: string, modelId: string) =>
+    (catalog.retirements ?? []).some(
+      (entry) =>
+        entry.providerId === providerId &&
+        entry.modelIds.some((id) => id.toLowerCase() === modelId.toLowerCase()) &&
+        (!entry.retiredAt || new Date(now).toISOString().slice(0, 10) >= entry.retiredAt),
+    );
   for (const entry of catalog.models) {
     if (
       overlaidProvider(entry.providerId) &&
-      entry.minClientRevision <= MODEL_CATALOG_CLIENT_REVISION
+      entry.minClientRevision <= MODEL_CATALOG_CLIENT_REVISION &&
+      !isPickerHiddenModel(entry.providerId, entry.id) &&
+      !retiredModelReplacement(entry.providerId, entry.id, false, now) &&
+      !docRetired(entry.providerId, entry.id) &&
+      (entry.providerId !== "antigravity" || isAntigravityGeminiModel(entry.id))
     ) {
       keys.add(entry.providerId + "/" + entry.id);
     }

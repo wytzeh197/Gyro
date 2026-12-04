@@ -13,7 +13,7 @@ button {
 
 .gyro-root-error {
   align-items: flex-start;
-  background: var(--gyro-app, #121213);
+  background: var(--gyro-app, #161618);
   color: var(--gyro-text, #f7f7f8);
   display: flex;
   flex-direction: column;
@@ -36,7 +36,7 @@ button {
 }
 
 .gyro-root-error button {
-  background: var(--gyro-control-bg, #1f1f22);
+  background: var(--gyro-control-bg, #252526);
   border: 1px solid var(--gyro-border, rgba(255, 255, 255, 0.16));
   border-radius: 6px;
   color: inherit;

@@ -1,7 +1,7 @@
 {
   "enabled": false,
   "contractVersion": "3.0.0",
-  "policyVersion": "2026-11-07-v2",
+  "policyVersion": "2026-11-30-v3",
   "environment": "unconfigured",
   "apiOrigin": null,
   "authProject": null,

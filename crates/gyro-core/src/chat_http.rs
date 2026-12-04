@@ -110,6 +110,8 @@ impl ChatTools for &PreparedToolCatalog {
 #[serde(untagged)]
 pub(crate) enum ChatField<'a> {
     Array(&'a [Value]),
+    /// Same messages, with the instruction breakpoint applied at serialization.
+    MarkedInstructions(crate::efficiency::cache_plan::MarkedInstructions<'a>),
     PreparedTools(&'a PreparedToolCatalog),
     Value(Value),
 }
@@ -148,6 +150,9 @@ impl<'a> ChatPayload<'a> {
     pub(crate) fn array(&self, key: &str) -> Option<&'a [Value]> {
         match self.fields.get(key) {
             Some(ChatField::Array(values)) => Some(*values),
+            Some(ChatField::MarkedInstructions(
+                crate::efficiency::cache_plan::MarkedInstructions(values),
+            )) => Some(*values),
             Some(ChatField::PreparedTools(prepared)) => Some(PreparedToolCatalog::values(prepared)),
             _ => None,
         }

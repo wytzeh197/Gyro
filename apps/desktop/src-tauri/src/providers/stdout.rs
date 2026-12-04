@@ -153,7 +153,8 @@ pub(crate) fn handle_provider_stdout_value(
     }
     let activities = extract_provider_activities(value);
     // Only provider-reported edits belong to this chat. A shared file changing
-    // while a command runs is not evidence that this command wrote it.
+    // while a command runs is not evidence that this command wrote it;
+    // `command_edits` holds the stronger test that a command's edits must pass.
     if !activities.is_empty() {
         stream_state.flush_pending_delta(app, request, true);
         // Tools only start after the text block before them closed. Without
@@ -168,6 +169,7 @@ pub(crate) fn handle_provider_stdout_value(
         }
         stream_state.note_intervening_work();
     }
+    super::command_edits::observe_tool_results(&request.session_id, value);
     for (id, counts) in provider_file_result_counts(value) {
         let Some(mut activity) = stream_state
             .activities

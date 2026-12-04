@@ -24,19 +24,19 @@ const MENU_BAR_POPOVER_LABEL: &str = "menu-bar-popover";
 /// gap between the menu bar and the card, so the popover is positioned flush
 /// under the tray icon.
 #[cfg(target_os = "macos")]
-const MENU_BAR_GUTTER_TOP: f64 = 8.0;
+const MENU_BAR_GUTTER_TOP: f64 = 6.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_GUTTER_X: f64 = 16.0;
+const MENU_BAR_GUTTER_X: f64 = 20.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_GUTTER_BOTTOM: f64 = 24.0;
+const MENU_BAR_GUTTER_BOTTOM: f64 = 28.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_CARD_WIDTH: f64 = 372.0;
+const MENU_BAR_CARD_WIDTH: f64 = 356.0;
 #[cfg(target_os = "macos")]
 const MENU_BAR_POPOVER_WIDTH: f64 = MENU_BAR_CARD_WIDTH + MENU_BAR_GUTTER_X * 2.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_HEADER_HEIGHT: f64 = 44.0;
+const MENU_BAR_HEADER_HEIGHT: f64 = 42.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_ROW_HEIGHT: f64 = 52.0;
+const MENU_BAR_ROW_HEIGHT: f64 = 54.0;
 /// The inline approval block under a waiting row.
 #[cfg(target_os = "macos")]
 const MENU_BAR_APPROVAL_HEIGHT: f64 = 92.0;
@@ -45,7 +45,7 @@ const MENU_BAR_QUESTION_HEIGHT: f64 = 100.0;
 #[cfg(target_os = "macos")]
 const MENU_BAR_OVERFLOW_HEIGHT: f64 = 32.0;
 #[cfg(target_os = "macos")]
-const MENU_BAR_FOOTER_HEIGHT: f64 = 40.0;
+const MENU_BAR_FOOTER_HEIGHT: f64 = 38.0;
 /// Kept in step with the same cap in `MenuBarPopover.tsx`; jobs past it are
 /// summarised by the "+N more" row.
 #[cfg(target_os = "macos")]
@@ -407,6 +407,11 @@ fn resize_popover(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MENU_BAR_POPOVER_LABEL) else {
         return;
     };
+    let anchor_position = if window.is_visible().unwrap_or(false) {
+        window.outer_position().ok()
+    } else {
+        None
+    };
     let height = popover_height(&app.state::<MenuBarController>().public_snapshot());
     let height = window
         .current_monitor()
@@ -415,6 +420,11 @@ fn resize_popover(app: &AppHandle) {
         .map(|monitor| height.min(monitor.work_area().size.height as f64 / monitor.scale_factor()))
         .unwrap_or(height);
     let _ = window.set_size(tauri::LogicalSize::new(MENU_BAR_POPOVER_WIDTH, height));
+    // Re-apply top-left anchor so dynamic height changes while open keep the
+    // card pinned directly under the menu bar.
+    if let Some(position) = anchor_position {
+        let _ = window.set_position(position);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -456,6 +466,38 @@ fn update_native_presentation(app: &AppHandle) {
 fn update_native_presentation(_app: &AppHandle) {}
 
 #[cfg(target_os = "macos")]
+fn popover_origin(
+    icon_x: f64,
+    icon_width: f64,
+    icon_height: f64,
+    monitor_top: f64,
+    work_area_x: f64,
+    work_area_y: f64,
+    work_area_width: f64,
+    scale: f64,
+) -> (f64, f64) {
+    let popup_width = MENU_BAR_POPOVER_WIDTH * scale;
+    // The window's side gutters are transparent, so the screen margin is
+    // measured against the visible card rather than the window box.
+    let edge_margin = (8.0 - MENU_BAR_GUTTER_X) * scale;
+    let work_left = work_area_x + edge_margin;
+    let work_right = (work_area_x + work_area_width) - popup_width - edge_margin;
+    let x =
+        (icon_x + icon_width / 2.0 - popup_width / 2.0).clamp(work_left, work_right.max(work_left));
+    // On macOS `work_area.position.y` sits directly beneath the menu bar;
+    // `tray-icon` can report `rect.position.y` at the bottom edge of the status
+    // item, which would push `icon_position.y + icon_size.height` an extra menu
+    // bar height downward. Fall back to the icon height only when the menu bar
+    // is auto-hidden (`work_area_y <= monitor_top`).
+    let y = if work_area_y > monitor_top {
+        work_area_y
+    } else {
+        monitor_top + icon_height
+    };
+    (x, y)
+}
+
+#[cfg(target_os = "macos")]
 fn position_popover(app: &AppHandle, rect: tauri::Rect, pointer: tauri::PhysicalPosition<f64>) {
     let Some(window) = app.get_webview_window(MENU_BAR_POPOVER_LABEL) else {
         return;
@@ -471,18 +513,17 @@ fn position_popover(app: &AppHandle, rect: tauri::Rect, pointer: tauri::Physical
     let scale = monitor.scale_factor();
     let icon_position = rect.position.to_physical::<f64>(scale);
     let icon_size = rect.size.to_physical::<f64>(scale);
-    let popup_width = MENU_BAR_POPOVER_WIDTH * scale;
     let work_area = monitor.work_area();
-    // The window's side gutters are transparent, so the screen margin is
-    // measured against the visible card rather than the window box.
-    let edge_margin = (8.0 - MENU_BAR_GUTTER_X) * scale;
-    let work_left = work_area.position.x as f64 + edge_margin;
-    let work_right =
-        (work_area.position.x as f64 + work_area.size.width as f64) - popup_width - edge_margin;
-    let x = (icon_position.x + icon_size.width / 2.0 - popup_width / 2.0)
-        .clamp(work_left, work_right.max(work_left));
-    // MENU_BAR_GUTTER_TOP is the visible gap between the tray icon and the card.
-    let y = icon_position.y + icon_size.height;
+    let (x, y) = popover_origin(
+        icon_position.x,
+        icon_size.width,
+        icon_size.height,
+        monitor.position().y as f64,
+        work_area.position.x as f64,
+        work_area.position.y as f64,
+        work_area.size.width as f64,
+        scale,
+    );
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
@@ -509,8 +550,10 @@ fn toggle_popover(app: &AppHandle, rect: tauri::Rect, pointer: tauri::PhysicalPo
             }
         },
     };
-    position_popover(app, rect, pointer);
+    // Resize before positioning so AppKit's frame origin stays anchored under
+    // the menu bar when the popover height differs from the initial window.
     resize_popover(app);
+    position_popover(app, rect, pointer);
     let _ = window.show();
     let _ = window.set_focus();
     app.state::<MenuBarController>()
@@ -833,19 +876,19 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn popover_height_caps_visible_jobs() {
-        // gutters 8 + 24, header 44, footer 40 -> 116 plus the rows.
-        assert_eq!(popover_height(&snapshot_with_jobs(&[])), 116.0);
+        // gutters 6 + 28, header 42, footer 38 -> 114 plus the rows.
+        assert_eq!(popover_height(&snapshot_with_jobs(&[])), 114.0);
         assert_eq!(popover_height(&snapshot_with_jobs(&["running"])), 168.0);
         assert_eq!(
             popover_height(&snapshot_with_jobs(&["running", "running"])),
-            220.0
+            222.0
         );
         // Capped at four rows, plus the 32px "+N more" row.
         assert_eq!(
             popover_height(&snapshot_with_jobs(&[
                 "running", "running", "running", "running", "running"
             ])),
-            356.0
+            362.0
         );
         // A waiting row with an inline approval adds its 92px block.
         let mut waiting = snapshot_with_jobs(&["waiting", "running"]);
@@ -864,5 +907,18 @@ mod tests {
         assert_eq!(popover_height(&waiting), 300.0);
         waiting.jobs.pop();
         assert_eq!(popover_height(&waiting), 268.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn popover_origin_anchors_directly_below_menu_bar() {
+        // Standard Retina display with visible 37pt (74px) menu bar.
+        let (x, y) = popover_origin(2000.0, 56.0, 74.0, 0.0, 0.0, 74.0, 3024.0, 2.0);
+        assert_eq!(x, 2000.0 + 28.0 - (MENU_BAR_POPOVER_WIDTH * 2.0) / 2.0);
+        assert_eq!(y, 74.0);
+
+        // Auto-hidden menu bar where work_area starts at monitor top.
+        let (_, auto_hide_y) = popover_origin(2000.0, 56.0, 50.0, 0.0, 0.0, 0.0, 3024.0, 2.0);
+        assert_eq!(auto_hide_y, 50.0);
     }
 }

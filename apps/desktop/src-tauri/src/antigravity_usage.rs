@@ -18,7 +18,7 @@ use std::{
     collections::HashSet,
     io::Read,
     process::Stdio,
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -28,18 +28,25 @@ const ANTIGRAVITY_USAGE_CLI_TIMEOUT: Duration = Duration::from_secs(20);
 const ANTIGRAVITY_USAGE_HOLD: Duration = Duration::from_secs(300);
 const ANTIGRAVITY_FRESH_USAGE_MAX_AGE: Duration = Duration::from_secs(60);
 
+fn poll() -> MutexGuard<'static, usage_poll::UsagePoll<ProviderUsageSnapshot>> {
+    static POLL: OnceLock<Mutex<usage_poll::UsagePoll<ProviderUsageSnapshot>>> = OnceLock::new();
+    POLL.get_or_init(|| Mutex::new(usage_poll::UsagePoll::holding(ANTIGRAVITY_USAGE_HOLD)))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Drop the held answer: a sign-in may have fixed a failure or changed account.
+pub(crate) fn forget_antigravity_usage() {
+    poll().forget();
+}
+
 /// Read Antigravity's plan windows, coalescing repeat hovers and window polls.
 pub(crate) fn fetch_antigravity_provider_usage(
     provider_id: &str,
     fresh: bool,
 ) -> Result<ProviderUsageSnapshot, String> {
-    static POLL: OnceLock<Mutex<usage_poll::UsagePoll<ProviderUsageSnapshot>>> = OnceLock::new();
-    let mut poll = POLL
-        .get_or_init(|| Mutex::new(usage_poll::UsagePoll::holding(ANTIGRAVITY_USAGE_HOLD)))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let max_age = fresh.then_some(ANTIGRAVITY_FRESH_USAGE_MAX_AGE);
-    poll.read_within(Instant::now(), max_age, |_| {
+    poll().read_within(Instant::now(), max_age, |_| {
         fetch_antigravity_provider_usage_once(provider_id)
     })
 }

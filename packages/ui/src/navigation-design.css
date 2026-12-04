@@ -701,7 +701,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 28px 28px;
   align-items: center;
-  gap: var(--gyro-space-compact);
+  gap: var(--gyro-space-compact) 0;
   padding: var(--gyro-space-standard) 0 var(--gyro-space-comfortable);
   margin: 0;
 }
@@ -720,10 +720,10 @@
   > button {
   width: 100%;
   font-weight: 500;
-  gap: var(--gyro-space-compact);
+  gap: var(--gyro-space-standard);
   grid-template-columns: 16px minmax(0, 1fr);
   padding-block: 0;
-  padding-inline-end: var(--gyro-space-compact);
+  padding-inline-end: 0;
 }
 
 :root[data-theme]
@@ -807,7 +807,7 @@
 }
 
 :root[data-theme] .gyro-sidebar .gyro-sidebar-recents-empty {
-  padding-left: calc(var(--gyro-space-standard) + 24px);
+  padding-left: calc(var(--gyro-space-standard) + 25px);
 }
 
 /* Settings reads at the same size and weight as the rows above it. */

@@ -386,7 +386,7 @@ impl RunnerHost for CliRunnerHost {
                     }
                 }
                 if let Some(delta) = delta.as_deref().filter(|_| !self.json) {
-                    print!("{}", gyro_core::sanitize_harness_text(delta));
+                    print!("{}", gyro_core::sanitize_provider_response_text(delta));
                     let _ = io::stdout().flush();
                     self.streamed.store(true, Ordering::Relaxed);
                 }
@@ -961,7 +961,7 @@ pub(super) fn execute(
         return Err(super::cli_failure(category, detail));
     }
     let output = result?;
-    let response = gyro_core::sanitize_harness_text(output.response.trim());
+    let response = gyro_core::sanitize_provider_response_text(output.response.trim());
     let payload = super::cli_provider_run_payload(
         turn,
         attempt_id,

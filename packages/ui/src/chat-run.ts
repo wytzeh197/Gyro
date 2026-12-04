@@ -17,6 +17,7 @@ import {
 import { FILE_REVIEW_SCHEMA } from "./types.ts";
 import { reconcileCapabilityCalls } from "./capability-call-lifecycle.ts";
 import {
+  commandEditFiles,
   isAppliedFileMutationEvent,
   measuredFileCounts,
   turnFileChangeCounts,
@@ -1050,6 +1051,14 @@ export function buildRunModel(
         step.item.additions = counts.additions;
         step.item.deletions = counts.deletions;
       }
+    }
+  }
+
+  // Commands name no paths of their own, so their edits reach the card only
+  // through the runner's receipt. Files without line counts are listed too.
+  for (const file of events.flatMap(commandEditFiles)) {
+    if (!files.some((existing) => existing.path === file.path)) {
+      files.push({ ...file, status: "done" });
     }
   }
 

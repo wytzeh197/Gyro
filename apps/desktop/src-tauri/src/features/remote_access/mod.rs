@@ -87,6 +87,21 @@ pub(super) fn store() -> Result<Store, String> {
 }
 impl RemoteAccess {
     pub(super) async fn ensure(&self, app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
+        self.ensure_with_interaction(app, false).await
+    }
+
+    pub(super) async fn ensure_interactive(
+        &self,
+        app: &tauri::AppHandle,
+    ) -> Result<Arc<Runtime>, String> {
+        self.ensure_with_interaction(app, true).await
+    }
+
+    async fn ensure_with_interaction(
+        &self,
+        app: &tauri::AppHandle,
+        interactive: bool,
+    ) -> Result<Arc<Runtime>, String> {
         let mut slot = self.runtime.lock().await;
         if self.disabled.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("Remote access is disabled on this Mac".into());
@@ -103,8 +118,12 @@ impl RemoteAccess {
         })
         .await
         .map_err(err)??;
-        let secret = tauri::async_runtime::spawn_blocking(|| {
-            gyro_core::keychain::remote_device_identity(iroh_secret).map_err(err)
+        let secret = tauri::async_runtime::spawn_blocking(move || {
+            if interactive {
+                gyro_core::keychain::remote_device_identity_interactive(iroh_secret).map_err(err)
+            } else {
+                gyro_core::keychain::remote_device_identity(iroh_secret).map_err(err)
+            }
         })
         .await
         .map_err(err)??;

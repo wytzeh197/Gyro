@@ -6,6 +6,7 @@ import {
   isChatQuestionDismissed,
   setChatQuestionDismissed,
   subscribeChatQuestionDismissals,
+  isCommitQuestionDecision,
   latestChatQuestions,
   parseChatAnswers,
   parseChatQuestions,
@@ -143,6 +144,59 @@ for (const answer of [...commitQuestion.options, undefined]) {
     "answering or skipping clears the commit question",
   );
 }
+
+// The same ask drawn as a decision artifact still opens the question dock
+// and leaves any other decision artifact alone.
+const commitArtifact = {
+  id: "commit-artifact",
+  kind: "assistant-message",
+  message: "Fixed the zoom hunks.",
+  payload: {
+    artifacts: [
+      {
+        id: "commit",
+        kind: "decision",
+        title: "Should I commit these changes?",
+        options: [
+          { id: "commit", label: "Commit changes (local only)" },
+          { id: "review", label: "Review first" },
+          { id: "later", label: "Not now" },
+        ],
+      },
+      {
+        id: "keep",
+        kind: "decision",
+        title: "Which database?",
+        options: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+      },
+    ],
+  },
+};
+assert.equal(isCommitQuestionDecision(commitArtifact.payload.artifacts[0]), true);
+assert.equal(isCommitQuestionDecision(commitArtifact.payload.artifacts[1]), false);
+assert.deepEqual(
+  latestChatQuestions([commitArtifact]).questions[0],
+  questionsFromPayload(commitPayload)[0],
+);
+assert.equal(
+  latestChatQuestions([
+    commitArtifact,
+    { kind: "user-message", message: "Not now" },
+  ]),
+  undefined,
+);
+const otherDecision = {
+  id: "other-decision",
+  kind: "assistant-message",
+  message: "Two stored options.",
+  payload: {
+    artifacts: [commitArtifact.payload.artifacts[1]],
+  },
+};
+assert.equal(latestChatQuestions([otherDecision]), undefined);
 
 // Answers travel as one message and fold back into the transcript row.
 const answered = formatChatAnswers(

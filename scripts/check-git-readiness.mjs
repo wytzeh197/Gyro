@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  gitSetupMessage, hasOnlyGitWarnings, preparationStatusLabel, reconcileGitPreparation, retainGitSnapshot,
+  gitSetupMessage, hasOnlyGitWarnings, preparationErrorText, preparationStatusLabel, preparationSummary, reconcileGitPreparation, retainGitSnapshot,
 } from "../packages/ui/src/workspace-preparation.ts";
 
 const base = {
@@ -48,6 +48,15 @@ assert.equal(progress.errors.find((error) => error.gitCheck === "status").messag
 assert.equal(reconcileGitPreparation(undefined, request, ready), undefined);
 assert.equal(gitSetupMessage("ready"), undefined);
 assert.equal(preparationStatusLabel({ ...base, gitRetrying: true }), "Checking Git");
+assert.equal(preparationSummary(base, 100), "Everything else is ready");
+assert.equal(preparationSummary({ ...base, status: "preparing" }, 40), "40%");
+assert.equal(preparationSummary({ ...base, status: "failed" }, 40), "Preparation stopped");
+for (const [message, text] of [
+  ["could not inspect Git status timed out", "Reading changes took too long."],
+  ["Branch inspection timed out", "Reading branches took too long."],
+  ["Branch inspection: Branch data changed during inspection; retry to refresh", "Branches changed during the check."],
+  ["could not inspect Git status exited with Some(128)", "Could not inspect Git status exited with Some(128)"],
+]) assert.equal(preparationErrorText({ phase: "git", message }), text);
 const previous = { available: true, workspacePath: "/project", readState: "ready",
   files: [{ path: "pending.txt" }], lastCheckedAt: "old" };
 const failed = { available: false, workspacePath: "/project/", readState: "failed", files: [], error: "transport" };

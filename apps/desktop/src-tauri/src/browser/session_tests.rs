@@ -508,7 +508,13 @@ fn whole_page_observation_rejects_resource_replacement() {
 
 #[test]
 fn successful_action_receipt_survives_its_navigation_without_stale_metadata() {
-    for method in ["click", "type", "formInput", "backgroundPointer"] {
+    for method in [
+        "click",
+        "type",
+        "formInput",
+        "backgroundPointer",
+        "pointerOutcome",
+    ] {
         let manager = SessionBrowserManager::default();
         manager
             .inner

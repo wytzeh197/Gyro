@@ -1,4 +1,6 @@
 type Rect = { left: number; right: number; top: number; bottom: number };
+type Cutout = { rect: DOMRect; radius: number };
+type Hole = Rect & { radius: number };
 
 function overlaps(a: Rect, b: Rect) {
   return (
@@ -6,45 +8,92 @@ function overlaps(a: Rect, b: Rect) {
   );
 }
 
-function rectangle({ left, right, top, bottom }: Rect) {
-  return `M${left} ${top}H${right}V${bottom}H${left}Z`;
+function round(value: number) {
+  return Math.round(value * 100) / 100;
 }
 
-function cutoutPath(bounds: DOMRect, cutouts: DOMRect[]) {
+function rectangle({ left, right, top, bottom }: Rect) {
+  return `M${round(left)} ${round(top)}H${round(right)}V${round(bottom)}H${round(left)}Z`;
+}
+
+function roundedRectangle({ left, right, top, bottom, radius }: Hole) {
+  const width = right - left;
+  const height = bottom - top;
+  if (width <= 0 || height <= 0) return "";
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  if (r <= 0.5) return rectangle({ left, right, top, bottom });
+  const l = round(left);
+  const t = round(top);
+  const ri = round(right);
+  const b = round(bottom);
+  const rad = round(r);
+  return (
+    `M${round(left + r)} ${t}` +
+    `H${round(right - r)}` +
+    `A${rad} ${rad} 0 0 1 ${ri} ${round(top + r)}` +
+    `V${round(bottom - r)}` +
+    `A${rad} ${rad} 0 0 1 ${round(right - r)} ${b}` +
+    `H${round(left + r)}` +
+    `A${rad} ${rad} 0 0 1 ${l} ${round(bottom - r)}` +
+    `V${round(top + r)}` +
+    `A${rad} ${rad} 0 0 1 ${round(left + r)} ${t}Z`
+  );
+}
+
+function cutoutPath(bounds: DOMRect, cutouts: Cutout[]) {
   const paths = [
     rectangle({ left: 0, top: 0, right: bounds.width, bottom: bounds.height }),
   ];
-  const holes = cutouts
-    .filter((rect) => overlaps(rect, bounds))
-    .map((rect) => ({
-      left: Math.max(0, rect.left - bounds.left),
-      top: Math.max(0, rect.top - bounds.top),
-      right: Math.min(bounds.width, rect.right - bounds.left),
-      bottom: Math.min(bounds.height, rect.bottom - bounds.top),
-    }));
+  // Inset by 1px inside each popup's border so rounded corners never expose
+  // un-tinted native glass outside the popup edge.
+  const inset = 1;
+  const holes: Hole[] = cutouts
+    .filter(({ rect }) => overlaps(rect, bounds))
+    .map(({ rect, radius }) => ({
+      left: Math.max(0, rect.left - bounds.left + inset),
+      top: Math.max(0, rect.top - bounds.top + inset),
+      right: Math.min(bounds.width, rect.right - bounds.left - inset),
+      bottom: Math.min(bounds.height, rect.bottom - bounds.top - inset),
+      radius: Math.max(0, radius - inset),
+    }))
+    .filter((hole) => hole.right > hole.left && hole.bottom > hole.top);
   if (!holes.length) return "";
 
-  // Union rectangles in horizontal bands. Even-odd fill would otherwise
-  // repaint the intersection of two overlapping popup cutouts.
-  const edges = [
-    ...new Set(holes.flatMap(({ top, bottom }) => [top, bottom])),
-  ].sort((a, b) => a - b);
-  for (let i = 0; i + 1 < edges.length; i++) {
-    const top = edges[i]!;
-    const bottom = edges[i + 1]!;
-    const intervals = holes
-      .filter((hole) => hole.top <= top && hole.bottom >= bottom)
-      .sort((a, b) => a.left - b.left);
-    let merged: Rect | undefined;
-    for (const interval of intervals) {
-      if (merged && interval.left <= merged.right) {
-        merged.right = Math.max(merged.right, interval.right);
-      } else {
-        if (merged) paths.push(rectangle(merged));
-        merged = { left: interval.left, right: interval.right, top, bottom };
-      }
+  const overlapping: Hole[] = [];
+  for (let i = 0; i < holes.length; i++) {
+    const hole = holes[i]!;
+    const collides = holes.some((other, j) => i !== j && overlaps(hole, other));
+    if (collides) {
+      overlapping.push(hole);
+    } else {
+      const path = roundedRectangle(hole);
+      if (path) paths.push(path);
     }
-    if (merged) paths.push(rectangle(merged));
+  }
+
+  // Union overlapping rectangles in horizontal bands. Even-odd fill would
+  // otherwise repaint the intersection of two overlapping popup cutouts.
+  if (overlapping.length) {
+    const edges = [
+      ...new Set(overlapping.flatMap(({ top, bottom }) => [top, bottom])),
+    ].sort((a, b) => a - b);
+    for (let i = 0; i + 1 < edges.length; i++) {
+      const top = edges[i]!;
+      const bottom = edges[i + 1]!;
+      const intervals = overlapping
+        .filter((hole) => hole.top <= top && hole.bottom >= bottom)
+        .sort((a, b) => a.left - b.left);
+      let merged: Rect | undefined;
+      for (const interval of intervals) {
+        if (merged && interval.left <= merged.right) {
+          merged.right = Math.max(merged.right, interval.right);
+        } else {
+          if (merged) paths.push(rectangle(merged));
+          merged = { left: interval.left, right: interval.right, top, bottom };
+        }
+      }
+      if (merged) paths.push(rectangle(merged));
+    }
   }
   return `path(evenodd, "${paths.join("")}")`;
 }
@@ -73,7 +122,11 @@ export function observeGlassOverlays(shell: HTMLElement) {
           (popup) => !shell.contains(popup) && popup.getClientRects().length,
         )
       : [];
-    const rects = popups.map((popup) => popup.getBoundingClientRect());
+    const cutouts: Cutout[] = popups.map((popup) => ({
+      rect: popup.getBoundingClientRect(),
+      radius: parseFloat(window.getComputedStyle(popup).borderTopLeftRadius) || 0,
+    }));
+    const rects = cutouts.map(({ rect }) => rect);
     const dialogs = popups.length
       ? [...body.querySelectorAll(".gyro-dialog[data-open]")].map((dialog) =>
           dialog.getBoundingClientRect(),
@@ -90,8 +143,8 @@ export function observeGlassOverlays(shell: HTMLElement) {
       if (!marked.includes(popup)) popup.setAttribute("data-glass-backed", "");
     marked = next;
 
-    const clip = rects.length
-      ? cutoutPath(shell.getBoundingClientRect(), rects)
+    const clip = cutouts.length
+      ? cutoutPath(shell.getBoundingClientRect(), cutouts)
       : "";
     if (clip !== previous) {
       if (clip) shell.style.setProperty(property, clip);

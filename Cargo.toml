@@ -14,7 +14,7 @@ homepage = "https://usegyro.io/"
 license = "Apache-2.0"
 repository = "https://github.com/wytzeh197/Gyro"
 rust-version = "1.91"
-version = "0.2.0"
+version = "0.2.1"
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -25,6 +25,7 @@ clap_complete = "4.5"
 ctrlc = "3.4"
 dirs = "5.0"
 diffy = "0.4"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 keyring = { version = "3.6", features = ["apple-native"] }
 libc = "0.2"
 notify = "7.0"

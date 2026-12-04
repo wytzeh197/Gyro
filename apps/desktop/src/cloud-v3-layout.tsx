@@ -340,9 +340,11 @@ export function CloudAccountPage({
         value={
           usage?.policy.id === "plus"
             ? "Gyro Plus"
-            : usage?.active
-              ? "Gyro Cloud"
-              : "No active plan"
+            : usage?.policy.id === "pro"
+              ? "Gyro Pro"
+              : usage?.active
+                ? "Gyro Cloud"
+                : "No active plan"
         }
         onClick={() => onPanel("billing")}
       />

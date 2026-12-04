@@ -11,6 +11,8 @@ pub mod document;
 use crate::security::redact_secrets;
 use anyhow::{anyhow, Result};
 use std::io::Read;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::OnceLock;
 use std::time::Duration;
 use url::Url;
 
@@ -49,13 +51,7 @@ pub fn fetch_text_with_redirect_policy(
 ) -> Result<WebFetchPage> {
     validate_fetch_url(url)?;
     let max_bytes = max_bytes.clamp(1, MAX_WEB_FETCH_BYTES);
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(CONNECT_TIMEOUT)
-        .timeout_read(REQUEST_TIMEOUT)
-        .timeout_write(REQUEST_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .redirects(0)
-        .build();
+    let agent = fetch_agent();
     let mut current_url = url.clone();
     let mut redirects = 0;
     let response = loop {
@@ -121,6 +117,21 @@ pub fn fetch_text_with_redirect_policy(
     })
 }
 
+pub(crate) fn fetch_agent() -> ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(CONNECT_TIMEOUT)
+                .timeout_read(REQUEST_TIMEOUT)
+                .timeout_write(REQUEST_TIMEOUT)
+                .timeout(REQUEST_TIMEOUT)
+                .redirects(0)
+                .build()
+        })
+        .clone()
+}
+
 fn validate_fetch_url(url: &Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
         return Err(anyhow!("web fetch needs an http or https URL"));
@@ -128,7 +139,82 @@ fn validate_fetch_url(url: &Url) -> Result<()> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(anyhow!("web fetch refuses credential-bearing URLs"));
     }
+    if !fetch_host_is_allowed(url) {
+        let host = url.host_str().unwrap_or("that host");
+        return Err(anyhow!(
+            "web fetch refuses private or metadata hosts ({})",
+            redact_secrets(host)
+        ));
+    }
     Ok(())
+}
+
+/// Loopback stays available for local tools. Link-local, carrier-grade NAT,
+/// private ranges, and metadata names do not: a model-supplied URL must not
+/// read cloud credentials or an internal admin page.
+fn fetch_host_is_allowed(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => ipv4_is_allowed(address),
+        Some(url::Host::Ipv6(address)) => ipv6_is_allowed(address),
+        Some(url::Host::Domain(domain)) => domain_is_allowed(domain),
+        None => false,
+    }
+}
+
+fn ipv4_is_allowed(address: Ipv4Addr) -> bool {
+    address.is_loopback() || ipv4_is_public(address)
+}
+
+fn ipv4_is_public(address: Ipv4Addr) -> bool {
+    !matches!(
+        address.octets(),
+        [0 | 10 | 127 | 224..=255, ..]
+            | [100, 64..=127, ..]
+            | [169, 254, ..]
+            | [172, 16..=31, ..]
+            | [192, 0 | 168, ..]
+            | [192, 88, 99, _]
+            | [198, 18 | 19, ..]
+            | [198, 51, 100, _]
+            | [203, 0, 113, _]
+    )
+}
+
+fn ipv6_is_allowed(address: Ipv6Addr) -> bool {
+    if let Some(mapped) = address.to_ipv4_mapped() {
+        return ipv4_is_allowed(mapped);
+    }
+    if address.is_loopback() {
+        return true;
+    }
+    let octets = address.octets();
+    let unique_local = (octets[0] & 0xfe) == 0xfc;
+    let link_local = octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80;
+    let site_local = octets[0] == 0xfe && (octets[1] & 0xc0) == 0xc0;
+    let documentation =
+        octets[0] == 0x20 && octets[1] == 0x01 && octets[2] == 0x0d && octets[3] == 0xb8;
+    !unique_local
+        && !link_local
+        && !site_local
+        && !documentation
+        && !address.is_unspecified()
+        && !address.is_multicast()
+}
+
+fn domain_is_allowed(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    if host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "metadata"
+        || host.bytes().all(|byte| byte.is_ascii_digit())
+        || (host.starts_with("0x") && host[2..].bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    true
 }
 
 fn content_type_is_text(value: &str) -> bool {
@@ -398,6 +484,57 @@ mod tests {
             .to_string();
         server.join().unwrap();
         assert!(error.contains("redirect limit"), "{error}");
+    }
+
+    #[test]
+    fn fetch_allows_public_and_loopback_hosts_and_refuses_private_ones() {
+        for raw in [
+            "https://93.184.216.34/doc",
+            "https://1.1.1.1/",
+            "http://127.0.0.1:9/",
+            // Decimal spelling of 127.0.0.1. The URL parser resolves it before the check.
+            "http://2130706433/",
+            "http://localhost:11434/",
+            "http://[::1]/",
+        ] {
+            assert!(fetch_host_is_allowed(&Url::parse(raw).unwrap()), "{raw}");
+        }
+        for raw in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.1.2.3/",
+            "http://192.168.1.1/",
+            "http://172.16.0.5/",
+            "http://100.64.0.1/",
+            "http://0.0.0.0/",
+            "http://192.0.2.1/",
+            "http://203.0.113.9/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            // Decimal and hex spellings of 169.254.169.254.
+            "http://2852039166/",
+            "http://0xA9FEA9FE/",
+            "http://printer.local/",
+            "http://[fe80::1]/",
+            "http://[fd00::1]/",
+        ] {
+            assert!(!fetch_host_is_allowed(&Url::parse(raw).unwrap()), "{raw}");
+        }
+    }
+
+    #[test]
+    fn fetch_refuses_a_metadata_redirect_without_dialing_it() {
+        let response = b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let (url, server) = serve_once(response);
+        let started = std::time::Instant::now();
+        let error = fetch_text(&url, MAX_WEB_FETCH_BYTES)
+            .unwrap_err()
+            .to_string();
+        let elapsed = started.elapsed();
+        server.join().unwrap();
+        assert!(error.contains("private or metadata"), "{error}");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "metadata redirect took {elapsed:?}"
+        );
     }
 
     #[test]

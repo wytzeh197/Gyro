@@ -1,4 +1,4 @@
-import type { GitReadState, SourceControlState, WorkspacePreparationProgress } from "./types";
+import type { GitReadState, SourceControlState, WorkspacePreparationError, WorkspacePreparationProgress } from "./types";
 
 export function gitSetupMessage(state?: GitReadState): string | undefined {
   if (state === "not-repository") return "Git isn’t set up for this folder.";
@@ -20,8 +20,26 @@ export function preparationStatusLabel(progress: WorkspacePreparationProgress): 
 
 export function preparationMessage(progress: WorkspacePreparationProgress): string {
   if (progress.gitRetrying) return "Refreshing Git";
-  if (hasOnlyGitWarnings(progress)) return "Workspace ready · Git needs attention";
+  if (hasOnlyGitWarnings(progress)) return "Git needs attention";
   return progress.message;
+}
+
+/** What sits beside the workspace name under the title. */
+export function preparationSummary(progress: WorkspacePreparationProgress, percent: number): string {
+  if (progress.status === "preparing") return `${percent}%`;
+  if (progress.status === "failed") return "Preparation stopped";
+  return hasOnlyGitWarnings(progress) ? "Everything else is ready" : "Preparation complete";
+}
+
+/** Plain wording for known Git read failures; anything else keeps its own text. */
+export function preparationErrorText(error: WorkspacePreparationError): string {
+  const message = error.message.trim();
+  if (error.phase === "git") {
+    if (/^could not inspect Git status timed out$/i.test(message)) return "Reading changes took too long.";
+    if (/^Branch inspection timed out$/i.test(message)) return "Reading branches took too long.";
+    if (/Branch data changed during inspection/i.test(message)) return "Branches changed during the check.";
+  }
+  return message.charAt(0).toUpperCase() + message.slice(1);
 }
 
 type GitReadResult = {

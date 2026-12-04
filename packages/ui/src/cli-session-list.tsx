@@ -18,6 +18,16 @@ const statusLabels: Record<SessionStatus, string> = {
   idle: "Idle",
 };
 
+const HOME_DIR_PATTERN =
+  /^(?:~|\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)$/;
+
+export function formatCliSessionFolder(directory?: string): string | undefined {
+  const trimmed = directory?.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return undefined;
+  if (HOME_DIR_PATTERN.test(trimmed)) return "~";
+  return trimmed.split(/[\\/]/).pop() || undefined;
+}
+
 export function CliSessionList({
   items,
   selectedId,
@@ -50,10 +60,7 @@ export function CliSessionList({
       {items.map(({ pane, status, icon }) => {
         const title = pane.taskTitle ?? pane.title;
         const directory = pane.workingDirectory || pane.projectPath;
-        const folder = directory
-          ?.replace(/[\\/]+$/, "")
-          .split(/[\\/]/)
-          .pop();
+        const folder = formatCliSessionFolder(directory);
         return (
           <div className="gyro-cli-sidebar-item" key={pane.id}>
             <button

@@ -1,19 +1,18 @@
 {
   "checkedAt": "2026-10-23",
-  "contextRecheckedAt": "2026-11-08",
+  "contextRecheckedAt": "2026-11-30",
   "contextVerification": "OpenAI signed-in model cache; Claude Code model-config documentation; Kimi Code models; Grok Build slash-command docs; DeepSeek pricing; Mistral known-limitations; all 12 curated OpenRouter ids matched /api/v1/models. These are connection baselines; runtime allocations override them. Mistral's Large 4 card advertises 1M but does not establish the latest alias target; live endpoint metadata remains authoritative.",
   "vocabulary": "Gyro's positive effort levels only. none/minimal and thinking toggles are not exposed.",
   "sources": {
     "openai": "Codex 0.169.0 signed-in catalog on 2026-11-17: GPT-6.2 Astra serves 272000 and GPT-6.2 Sol serves 500000 by default. Both default to low and support low through ultra. Codex signed-in model cache checked 2026-10-30: gpt-6.1-terra has a 500000 context window, low default effort, and low through ultra effort levels. Codex 0.163.0 signed-in catalog rechecked 2026-10-23: 500000 for gpt-6.1-sol, 272000 for the other models then available. A logged-out `codex debug models` prints the bundled 272000 stub for Sol. API maxima are separate. https://learn.chatgpt.com/docs/models",
-    "anthropic": "https://code.claude.com/docs/en/model-config#extended-context checked 2026-11-08: Fable, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later use native 1M context without a [1m] suffix. Opus 5.5, Opus 5 and Opus 4.8 therefore default to 1000000; Haiku 4.5 stays 200000. claude-fable-5-2 checked 2026-11-10 with `claude -p ok --model claude-fable-5-2 --output-format json` on Claude Code 2.1.319 and 2.1.322: both run it but do not recognize the id yet and report contextWindow 200000, so its baseline is 200000 until a CLI release serves 1M. Runtime reports preserve smaller limits from older clients, account restrictions or CLAUDE_CODE_DISABLE_1M_CONTEXT.",
-    "kimi": "https://www.kimi.com/code/docs/en/kimi-code/models.html rechecked 2026-10-23. k3 and k3.1-pro are 262144 on Plus/Moderato and 1048576 on Pro/Allegretto. k3.1-pro-highspeed is Pro/Allegretto only at 1048576. The offline baseline is the lower ceiling; the runtime window wins. Efforts are low/high/max; K3.1 defaults to max. https://www.kimi.com/code/docs/en/kimi-code/whats-new.html",
+    "anthropic": "https://code.claude.com/docs/en/model-config checked 2026-11-30: Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later use native 1M context without a [1m] suffix. Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 default to medium. Claude Code 2.1.332 reports context.window 1e6 (1000000) for claude-fable-5-2. Builds 2.1.319, 2.1.322, and 2.1.325 reported 200000. Fable is included on Max, Ultra, and Team Premium up to half the weekly limit, and bills to usage credits on Pro and Team Standard. Runtime reports preserve smaller limits.",
+    "kimi": "https://www.kimi.com/code/docs/en/kimi-code/models.html rechecked 2026-11-30. Current plans are Plus, Pro, Max, and Ultra. Legacy plans remain Moderato, Allegretto, and above. k3 and k3.1-pro are 262144 on Plus and Moderato, and 1048576 on Pro and above and on Allegretto and above. k3.1-pro-highspeed is those higher tiers at 1048576. k3-256k is a fixed 262144 on Plus and Moderato and above. kimi-for-coding is 1048576 on Plus and above. kimi-for-coding-highspeed is 262144 on Pro and above and on Allegretto and above. K3.1 defaults to high. The offline baseline for the plan-split models is the lower ceiling.",
     "xai": "Grok Build CLI 1.0.67 models cache, fetched 2026-10-23 from https://cli-chat-proxy.grok.com/v1/models. context_window is 256000 for grok-4.7, grok-4.6, grok-4.5, and grok-4.7-build-fast. 500000 is only the optional larger CLI window. This connection is not the public API.",
-    "antigravity": "Official Google Antigravity ACP 1.3.0 handshake; models discovered after authentication. No fixed context or effort advertised by the agent; catalog efforts, defaults and the one published window (Gemini 4 Neon, 512K) from https://antigravity.google/docs/models/ and https://antigravity.google/docs/enterprise/. Others publish no context window.",
-    "cursor": "Configured externally; no fixed context or effort advertised.",
+    "antigravity": "https://antigravity.google/docs/models checked 2026-11-30. Free and Google AI Plus get Hydrogen and, until November 30, Gemini 3.8 Flash. Paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise add Neon, Carbon, and, until November 30, Argon. Hydrogen is the default on Free, Plus, and a standard Pro trial. Medium is the documented default effort; Neon and Hydrogen also offer xhigh. agy 1.5.20 on 2026-11-30 reports usage_update size 1048576 for gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, and gemini-4-argon. The Neon product section says up to 512K; the signed-in Ultra CLI does not. gemini-3.8-flash stays at the earlier 1000000 baseline. Live ACP discovery still drops models the signed-in plan does not advertise.",
     "opencode": "Configured externally; no fixed context or effort advertised.",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing/ rechecked 2026-10-23. Both models publish a 1M context length, stored as 1000000.",
     "mistral": "https://docs.mistral.ai/resources/known-limitations rechecked 2026-10-23. 256k for Medium 3.5, Large 3, and Small 4; 128k for Codestral. mistral-large-latest still resolves to Large 3. Large 4 is a separate 1M id and is not in the picker.",
-    "openrouter": "https://openrouter.ai/api/v1/models fetched 2026-10-23. context_length and top_provider.context_length agree for every curated id. moonshotai/kimi-k3.1-pro is 1048576 with efforts max/high/low (none omitted) and default max. No separate highspeed model id. Rechecked 2026-11-23: google/gemini-4-neon, google/gemini-4-carbon, google/gemini-4-argon and google/gemini-4-hydrogen are 1048576 (context_length and top_provider agree) and accept reasoning_effort; their effort levels and defaults follow Google's per-model Antigravity levels."
+    "openrouter": "https://openrouter.ai/api/v1/models fetched 2026-11-30. context_length and top_provider.context_length agree for every curated id. google/gemini-4-neon and google/gemini-4-hydrogen default to medium, with efforts low/medium/high/xhigh. google/gemini-4-carbon and google/gemini-4-argon default to medium, with efforts low/medium/high. All four are 1048576. moonshotai/kimi-k3.1-pro stays 1048576 with default max."
   },
   "columns": [
     "providerId",
@@ -93,13 +92,12 @@
       ["low", "medium", "high", "xhigh", "max"],
       "medium"
     ],
-    ["openai", "gpt-5.5", 272000, ["low", "medium", "high", "xhigh"], "medium"],
     [
       "anthropic",
       "claude-fable-5-2",
-      200000,
+      1000000,
       ["low", "medium", "high", "xhigh", "max"],
-      "high"
+      "medium"
     ],
     [
       "anthropic",
@@ -158,22 +156,20 @@
       "medium"
     ],
     ["anthropic", "claude-haiku-4-5", 200000, [], null],
-    ["kimi", "k3.1-pro", 262144, ["low", "high", "max"], "max"],
-    ["kimi", "k3.1-pro-highspeed", 1048576, ["low", "high", "max"], "max"],
+    ["kimi", "k3.1-pro", 262144, ["low", "high", "max"], "high"],
+    ["kimi", "k3.1-pro-highspeed", 1048576, ["low", "high", "max"], "high"],
     ["kimi", "k3", 262144, ["low", "high", "max"], "high"],
+    ["kimi", "k3-256k", 262144, ["low", "high", "max"], "high"],
+    ["kimi", "kimi-for-coding", 1048576, ["low", "high", "max"], "max"],
+    ["kimi", "kimi-for-coding-highspeed", 262144, ["low", "high", "max"], "max"],
     ["xai", "grok-4.7", 256000, ["low", "medium", "high", "xhigh"], "high"],
     ["xai", "grok-4.6", 256000, ["low", "medium", "high", "xhigh"], "high"],
     ["xai", "grok-4.5", 256000, ["low", "medium", "high"], "high"],
-    ["antigravity", "antigravity-default", null, [], null],
-    ["antigravity", "gemini-4-neon", 512000, ["low", "medium", "high", "xhigh"], "high"],
-    ["antigravity", "gemini-4-carbon", null, ["low", "medium", "high"], "medium"],
-    ["antigravity", "gemini-4-argon", null, ["low", "medium", "high"], "medium"],
-    ["antigravity", "gemini-4-hydrogen", null, ["low", "medium", "high", "xhigh"], "high"],
-    ["antigravity", "gemini-3.8-flash", null, ["low", "medium", "high"], "medium"],
-    ["antigravity", "gemini-3.1-pro-preview", null, ["low", "high"], "high"],
-    ["antigravity", "claude-opus-5-5", null, ["low", "medium", "high", "max"], "medium"],
-    ["antigravity", "claude-sonnet-5-5", null, ["low", "medium", "high", "max"], "medium"],
-    ["cursor", "cursor-default", null, [], null],
+    ["antigravity", "gemini-4-neon", 1048576, ["low", "medium", "high", "xhigh"], "medium"],
+    ["antigravity", "gemini-4-carbon", 1048576, ["low", "medium", "high"], "medium"],
+    ["antigravity", "gemini-4-hydrogen", 1048576, ["low", "medium", "high", "xhigh"], "medium"],
+    ["antigravity", "gemini-4-argon", 1048576, ["low", "medium", "high"], "medium"],
+    ["antigravity", "gemini-3.8-flash", 1000000, ["low", "medium", "high"], "medium"],
     ["opencode", "opencode-default", null, [], null],
     ["deepseek", "deepseek-flash", 1000000, ["low", "high", "max"], "high"],
     ["deepseek", "deepseek-v4-pro", 1000000, ["low", "high", "max"], "high"],
@@ -209,10 +205,10 @@
       ["low", "medium", "high", "xhigh"],
       "xhigh"
     ],
-    ["openrouter", "google/gemini-4-neon", 1048576, ["low", "medium", "high", "xhigh"], "high"],
+    ["openrouter", "google/gemini-4-neon", 1048576, ["low", "medium", "high", "xhigh"], "medium"],
     ["openrouter", "google/gemini-4-carbon", 1048576, ["low", "medium", "high"], "medium"],
     ["openrouter", "google/gemini-4-argon", 1048576, ["low", "medium", "high"], "medium"],
-    ["openrouter", "google/gemini-4-hydrogen", 1048576, ["low", "medium", "high", "xhigh"], "high"],
+    ["openrouter", "google/gemini-4-hydrogen", 1048576, ["low", "medium", "high", "xhigh"], "medium"],
     [
       "openrouter",
       "google/gemini-3.8-flash",

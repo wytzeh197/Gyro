@@ -61,6 +61,7 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         || normalized.contains("dns")
         || normalized.contains("eof while")
         || normalized.contains("unexpected eof")
+        || normalized.contains("closed unexpectedly")
         || [
             "http 408", "http 429", "http 500", "http 502", "http 503", "http 504", "http 529",
         ]
@@ -77,6 +78,16 @@ fn kimi_subscription_denial_does_not_prompt_reauthentication() {
     let error = "Authentication required: 403 Your current subscription does not have access to Kimi Code right now.";
     assert_eq!(provider_failure_recovery(error).0, "provider-config");
     assert!(!is_transient_provider_error(error));
+}
+
+#[test]
+fn classifies_unexpected_server_exit_and_oversized_frames() {
+    assert!(is_transient_provider_error(
+        "Codex app server closed unexpectedly"
+    ));
+    assert!(!is_transient_provider_error(
+        "Google Antigravity ACP frame exceeded its size limit"
+    ));
 }
 
 pub fn is_rate_limit_error(error: &str) -> bool {
@@ -110,6 +121,7 @@ pub fn is_hopeless_provider_timeout(error: &str) -> bool {
         || normalized.contains("acp run became inactive")
         || normalized.contains("exceeded gyro's tool-call limit")
         || normalized.contains("output exceeded")
+        || normalized.contains("frame exceeded")
 }
 
 /// Tool rounds one turn may run, as `usageGuard.maxToolRounds` configures it.

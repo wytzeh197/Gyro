@@ -9,6 +9,14 @@ import {
 } from "../packages/ui/src/workbench-state.ts";
 import { newChatDefaultSelection } from "../apps/desktop/src/new-chat-defaults.ts";
 import {
+  applyChatAccessToConfig,
+  configWithDefaultApprovalMode,
+  migrateDraftAccessOverride,
+  resolveEffectiveChatAccess,
+  resolveTurnChatAccess,
+  withChatAccessOverride,
+} from "../apps/desktop/src/chat-access-mode.ts";
+import {
   completedCheckReminder,
   createCheckReminderTracker,
 } from "../apps/desktop/src/check-reminder.ts";
@@ -328,6 +336,107 @@ await assert.rejects(() =>
     throw Error("offline");
   }),
 );
+// Default access mode + per-chat composer overrides.
+{
+  const baseConfig = {
+    telemetryEnabled: false,
+    requireCommandApproval: true,
+    requireFileEditApproval: true,
+    fullAccess: false,
+    modelProviders: [],
+    commandProfiles: [],
+  };
+  const autoDefault = configWithDefaultApprovalMode(baseConfig, "auto");
+  assert.equal(autoDefault.requireCommandApproval, false);
+  assert.equal(autoDefault.requireFileEditApproval, false);
+  assert.equal(autoDefault.fullAccess, false);
+
+  const fullDefault = configWithDefaultApprovalMode(baseConfig, "direct");
+  assert.equal(fullDefault.requireCommandApproval, false);
+  assert.equal(fullDefault.requireFileEditApproval, false);
+  assert.equal(fullDefault.fullAccess, true);
+
+  const askDefault = configWithDefaultApprovalMode(fullDefault, "gated");
+  assert.equal(askDefault.requireCommandApproval, true);
+  assert.equal(askDefault.requireFileEditApproval, true);
+  assert.equal(askDefault.fullAccess, false);
+
+  const sessionA = {
+    id: "sess-a",
+    title: "Chat A",
+    providerId: "openai",
+    workspacePath: "/repo/a",
+    workspaceIdentity: { revision: 1 },
+  };
+  const sessionB = {
+    id: "sess-b",
+    title: "Chat B",
+    providerId: "openai",
+    workspacePath: "/repo/a",
+    workspaceIdentity: { revision: 1 },
+  };
+
+  // Per-chat override only affects that chat; other chats and new drafts keep the saved default.
+  let overrides = withChatAccessOverride({}, sessionA.id, { mode: "auto" });
+  assert.deepEqual(
+    resolveEffectiveChatAccess(askDefault, overrides, sessionA, sessionA.id),
+    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveChatAccess(askDefault, overrides, sessionB, sessionB.id),
+    { requireCommandApproval: true, requireFileEditApproval: true, fullAccess: false },
+  );
+  assert.deepEqual(
+    resolveEffectiveChatAccess(fullDefault, overrides, sessionB, sessionB.id),
+    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: true },
+  );
+  // Explicit per-chat override survives global default change.
+  assert.deepEqual(
+    resolveEffectiveChatAccess(fullDefault, overrides, sessionA, sessionA.id),
+    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: false },
+  );
+
+  // Per-chat Full Access grant is bound to provider + workspace + revision.
+  overrides = withChatAccessOverride({}, sessionA.id, {
+    mode: "direct",
+    grant: { providerId: "openai", workspacePath: "/repo/a", workspaceRevision: 1 },
+  });
+  assert.equal(
+    applyChatAccessToConfig(askDefault, overrides, sessionA, sessionA.id).fullAccess,
+    true,
+  );
+  assert.equal(
+    applyChatAccessToConfig(
+      askDefault,
+      overrides,
+      { ...sessionA, providerId: "anthropic" },
+      sessionA.id,
+    ).fullAccess,
+    false,
+  );
+
+  // Per-chat Full Access drops back to saved regular mode on queued/retry delivery,
+  // while a saved Full Access default remains active unless overridden.
+  assert.deepEqual(
+    resolveTurnChatAccess(askDefault, overrides, sessionA, sessionA.id, {
+      queuedDelivery: true,
+    }),
+    { requireCommandApproval: true, requireFileEditApproval: true, fullAccess: false },
+  );
+  assert.deepEqual(
+    resolveTurnChatAccess(fullDefault, {}, sessionB, sessionB.id, {
+      queuedDelivery: true,
+    }),
+    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: true },
+  );
+
+  // Draft override migrates to persisted session ID and clears the draft key.
+  const draftOverrides = withChatAccessOverride({}, "draft:1", { mode: "auto" });
+  const migrated = migrateDraftAccessOverride(draftOverrides, "draft:1", sessionA.id);
+  assert.equal(migrated["draft:1"], undefined);
+  assert.deepEqual(migrated[sessionA.id], { mode: "auto" });
+}
+
 console.log(
   "Settings upgrade: transfer validation, legacy defaults, draft isolation, reminder lifecycle and billing contract checks passed.",
 );

@@ -100,6 +100,29 @@ try {
   assert.match(await popover(), /Couldn’t refresh Git branches/);
   await click("Recover branches only");
   assert.equal(await state(), "ready · 0 warnings");
+  // Wide enough that the footer status keeps its label.
+  await call("Emulation.setDeviceMetricsOverride", { width: 1100, height: 620, deviceScaleFactor: 2, mobile: false });
+  await click("Native Git errors");
+  assert.match(await popover(), /Reading changes took too long\.Branches changed during the check\./);
+  assert.doesNotMatch(await popover(), /could not inspect|Branch inspection/);
+  assert.equal(await evaluate("Boolean(document.querySelector('.gyro-workspace-preparation-bar'))"), false,
+    "A finished run must not keep its progress bar");
+  for (const theme of ["dark", "light"]) {
+    await evaluate(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+    await pause(400);
+    await capture("native-errors-" + theme);
+  }
+  await evaluate("document.documentElement.dataset.theme = 'dark'");
+  await pause(400);
+  // Hold the fixture's recovery timer so the checking state can be inspected.
+  await evaluate("window.realSetTimeout = window.setTimeout; window.setTimeout = (fn, ms, ...args) => window.realSetTimeout(fn, ms === 250 ? 1500 : ms, ...args)");
+  await click("Retry Git");
+  assert.equal(await evaluate("document.querySelector('.gyro-workspace-preparation-retry').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('.gyro-workspace-preparation-button').dataset.status"), "checking");
+  await capture("checking-dark");
+  await until(async () => (await state()) === "ready · 0 warnings", "native error recovery");
+  await evaluate("window.setTimeout = window.realSetTimeout");
+  await call("Emulation.setDeviceMetricsOverride", { width: 860, height: 620, deviceScaleFactor: 1, mobile: false });
   await click("Git and watcher warnings");
   await click("Recover status only");
   await click("Recover branches only");

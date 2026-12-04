@@ -6,7 +6,7 @@ import { ComposerReviewerPicker, connectedReviewerOptions } from "./composer-rev
 import { secondOpinionCommand, type ComposerReviewer, InlineCommandText, useInlineCommandDraft, type InlineCommandDraft } from "./composer-inline-draft";
 import { SurfacePresence } from "./surface-presence";
 import { forwardRef, useImperativeHandle, type ForwardedRef } from "react";
-import { gitSetupMessage, hasOnlyGitWarnings, preparationMessage, preparationStatusLabel } from "./workspace-preparation";
+import { gitSetupMessage, hasOnlyGitWarnings, preparationErrorText, preparationMessage, preparationStatusLabel, preparationSummary } from "./workspace-preparation";
 import type { GithubSetupAction } from "./github-setup";
 import { ProjectMemoryPanel } from "./project-memory/panel";
 import type { ProjectMemoryRuntime } from "./project-memory/types";
@@ -121,6 +121,7 @@ import {
   Fragment,
   memo,
   useCallback,
+  createContext,
   useContext,
   useDeferredValue,
   useEffect,
@@ -181,6 +182,7 @@ import {
   isCitedImageTarget,
   linkedChatFile,
   markdownImageTargets,
+  parseChatEmphasis,
   parseChatMarkdownLink,
 } from "./chat-file-links";
 import { createTranscriptTurnCache } from "./chat-history-efficiency";
@@ -202,6 +204,7 @@ import {
   isChatQuestionDismissed,
   setChatQuestionDismissed,
   subscribeChatQuestionDismissals,
+  isCommitQuestionDecision,
   latestChatQuestions,
   parseChatAnswers,
 } from "./chat-questions";
@@ -216,10 +219,8 @@ import {
 } from "./chat-session-drag";
 import {
   ChatEventTaskSuggestions,
-  ChatStartTaskSuggestions,
   ChatTaskOriginRow,
   ChatTaskSuggestionsContext,
-  type ChatStartTaskSuggestionsSource,
   type ChatTaskOrigin,
   type ChatTaskSuggestionHandlers,
   type ChatTaskSuggestionsController,
@@ -295,6 +296,7 @@ import {
   type RenderScheduleIndex,
 } from "./scheduled-work.ts";
 import {
+  SettingsChoice,
   SettingsGroup,
   SettingsEmptyState,
   SettingsMore,
@@ -414,6 +416,7 @@ import {
   chatArtifactsFromEvent,
   type ChatArtifactActions,
 } from "./chat-artifacts";
+import { registerCanvasAgentPrepare } from "./canvas-agent";
 import { mergeSessionCanvasArtifacts } from "./chat-canvas";
 import { ChatCanvas, type CanvasDrafts } from "./chat-canvas-view";
 import {
@@ -990,6 +993,9 @@ type AppChromeProps = {
   };
   onProviderReadinessAction?: () => void;
   workspaceSidebarHidden?: boolean;
+  /** Focused chat companion, toggled from the hidden-sidebar title strip. */
+  companionDockOpen?: boolean;
+  onToggleCompanionDock?: () => void;
   workspaceSidebarWidth?: number;
   /** Saved width of the Sessions sidebar outside the code view. */
   chatSidebarWidth?: number;
@@ -1462,6 +1468,12 @@ const settingsSearchEntries: SettingsSearchEntry[] = [
     section: "permissions",
     label: "Permissions",
     detail: "Agent approvals and workspace protection",
+  },
+  {
+    section: "permissions",
+    label: "Default access mode",
+    detail: "Choose the default permission mode for new chats",
+    keywords: "ask approval approve for me full access default mode permissions",
   },
   {
     section: "permissions",
@@ -2000,6 +2012,23 @@ function ProviderReadinessBanner({
   );
 }
 
+/** Where the window's top bar shows the open chat. Null outside AppChrome, in
+    Workspace, over remote chats, and in compact windows: the chat then keeps
+    its title in its own header. */
+const TitlebarTitleSlot = createContext<HTMLElement | null>(null);
+
+function TitlebarTitle({
+  children,
+  isTiled,
+}: {
+  children: ReactNode;
+  /** Split chats each name themselves; one bar cannot title them all. */
+  isTiled: boolean;
+}) {
+  const slot = useContext(TitlebarTitleSlot);
+  return slot && !isTiled ? createPortal(children, slot) : <>{children}</>;
+}
+
 /** Keep local UI state without letting its inactive DOM affect shell :has() styles. */
 function PreservedLocalWorkspace({
   active,
@@ -2068,6 +2097,8 @@ export function AppChrome({
   providerReadinessNotice,
   onProviderReadinessAction,
   workspaceSidebarHidden,
+  companionDockOpen = false,
+  onToggleCompanionDock,
   workspaceSidebarWidth,
   chatSidebarWidth,
   onSelectSession: selectLocalSession,
@@ -2252,6 +2283,11 @@ export function AppChrome({
     activeDestination === "workspace" && activeWorkspaceLayout === "code";
   const [localSidebarHidden, setLocalSidebarHidden] = useState(false);
   const [isCompactNavigationOpen, setIsCompactNavigationOpen] = useState(false);
+  const [isCompactWindow, setIsCompactWindow] = useState(
+    () => window.matchMedia("(max-width: 780px)").matches,
+  );
+  const [titlebarTitleSlot, setTitlebarTitleSlot] =
+    useState<HTMLElement | null>(null);
   const compactNavigationId = useId();
   const compactNavigationButtonRef = useRef<HTMLButtonElement>(null);
   const compactSidebarRef = useRef<HTMLElement>(null);
@@ -2385,6 +2421,7 @@ export function AppChrome({
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 780px)");
     const onChange = () => {
+      setIsCompactWindow(compact.matches);
       if (!compact.matches) setIsCompactNavigationOpen(false);
     };
     compact.addEventListener("change", onChange);
@@ -2696,7 +2733,11 @@ export function AppChrome({
   return (
     <div
       className={`gyro-app-shell is-chat-shell is-workspace-shell ${activeDestination === "settings" ? "is-settings-layout" : ""} ${
-        activeDestination === "artifacts" ? "is-artifacts-layout" : ""
+        activeDestination === "artifacts"
+          ? "is-artifacts-layout"
+          : activeDestination !== "workspace" && activeDestination !== "settings"
+            ? "is-artifacts-layout is-page-layout"
+            : ""
       } ${
         activeDestination === "workspace" && activeWorkspaceLayout === "thread"
           ? "is-thread-layout"
@@ -2787,51 +2828,97 @@ export function AppChrome({
         onSelectView={onSelectIdeView}
         onShowSidebar={() => setIsSidebarHidden(false)}
       />
-      {isSidebarHidden && !isCompactNavigationOpen ? (
-        <div className="gyro-sidebar-restore-cluster">
+      {!isCompactNavigationOpen &&
+      activeDestination === "workspace" &&
+      activeWorkspaceLayout === "thread" &&
+      onToggleCompanionDock ? (
+        <button
+          aria-label={companionDockOpen ? "Hide companion" : "Show companion"}
+          aria-pressed={companionDockOpen}
+          className="gyro-titlebar-side-panel"
+          data-tour={companionDockOpen ? undefined : "panel.launcher"}
+          onClick={onToggleCompanionDock}
+          title={companionDockOpen ? "Hide companion" : "Show companion"}
+          type="button"
+        >
+          {companionDockOpen ? (
+            <PanelRight aria-hidden="true" size={16} strokeWidth={1.5} />
+          ) : (
+            <PanelRightClosed aria-hidden="true" size={16} strokeWidth={1.5} />
+          )}
+        </button>
+      ) : null}
+      {/* The top bar is part of the window, not of the sidebar: every control
+          in it keeps its pixel whether the sidebar is open or closed. */}
+      {!isCompactNavigationOpen ? (
+        <div className="gyro-sidebar-restore-cluster" data-tauri-drag-region>
           <div className="gyro-sidebar-window-actions">
-            <button
-              aria-label="Show sidebar"
-              className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
-              onClick={() => setIsSidebarHidden(false)}
-              title="Show sidebar"
-              type="button"
-            >
-              <PanelLeftClosed size={16} strokeWidth={1.5} />
-            </button>
-            {/* With the sidebar hidden, its New Session button goes with it;
-                starting a chat should not require bringing the sidebar back. */}
-            {!isIdeSurface && activeDestination !== "settings" ? (
+            {isSidebarHidden ? (
               <button
-                aria-label="New session"
-                className="gyro-sidebar-restore-button gyro-sidebar-new-session-shortcut"
-                onClick={onCreateSession}
-                title="New session"
+                aria-label="Show sidebar"
+                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                key="sidebar-toggle"
+                onClick={() => setIsSidebarHidden(false)}
+                title="Show sidebar"
                 type="button"
               >
-                <SquarePen size={16} strokeWidth={1.5} />
+                <PanelLeftClosed size={16} strokeWidth={1.5} />
               </button>
-            ) : null}
+            ) : (
+              <button
+                aria-label="Hide sidebar"
+                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                key="sidebar-toggle"
+                onClick={() => setIsSidebarHidden(true)}
+                title="Hide sidebar"
+                type="button"
+              >
+                <PanelLeft size={16} strokeWidth={1.5} />
+              </button>
+            )}
           </div>
-          {/* Workspace hides only its view panel; the surface switch stays. */}
-          {isIdeSurface ? (
+          {activeDestination !== "settings" ? (
             <PrimarySurfaceSwitch
-              isIdeSidebar
+              isCliSidebar={
+                activeDestination === "workspace" &&
+                activeWorkspaceLayout === "terminal-grid"
+              }
+              isIdeSidebar={isIdeSurface}
               onSelectSessions={onSelectSessions}
               onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
             />
           ) : null}
-          <WorkspacePreparationControl
-            isOpen={isWorkspacePreparationOpen}
-            onClose={() => setIsWorkspacePreparationOpen(false)}
-            onRetry={onRetryWorkspacePreparation}
-            onToggle={() =>
-              setIsWorkspacePreparationOpen((current) => !current)
-            }
-            progress={workspacePreparation}
+          {!isIdeSurface && activeDestination !== "settings" ? (
+            <button
+              aria-label="New session"
+              className="gyro-sidebar-restore-button gyro-sidebar-new-session-shortcut"
+              onClick={onCreateSession}
+              title="New session"
+              type="button"
+            >
+              <SquarePen size={16} strokeWidth={1.5} />
+            </button>
+          ) : null}
+          <div
+            className="gyro-titlebar-title"
+            data-tauri-drag-region
+            ref={setTitlebarTitleSlot}
           />
+          {/* The sidebar footer shows this while the sidebar is open. */}
+          {isSidebarHidden ? (
+            <WorkspacePreparationControl
+              isOpen={isWorkspacePreparationOpen}
+              onClose={() => setIsWorkspacePreparationOpen(false)}
+              onRetry={onRetryWorkspacePreparation}
+              onToggle={() =>
+                setIsWorkspacePreparationOpen((current) => !current)
+              }
+              progress={workspacePreparation}
+            />
+          ) : null}
         </div>
-      ) : (
+      ) : null}
+      {!isSidebarHidden || isCompactNavigationOpen ? (
         <aside
           aria-label={isCompactNavigationOpen ? "Navigation" : undefined}
           aria-modal={isCompactNavigationOpen ? true : undefined}
@@ -2989,10 +3076,10 @@ export function AppChrome({
                 (onSettingsBack ?? (() => onSelectDestination("workspace")))();
               }}
               onSectionChange={onSettingsSectionChange}
-              onToggleSidebar={() =>
+              onToggleSidebar={
                 isCompactNavigationOpen
-                  ? setIsCompactNavigationOpen(false)
-                  : setIsSidebarHidden(true)
+                  ? () => setIsCompactNavigationOpen(false)
+                  : undefined
               }
             />
           ) : (
@@ -3088,10 +3175,10 @@ export function AppChrome({
               onToggleChatsCollapsed={onToggleChatsCollapsed}
               onToggleSourceControlFile={onToggleSourceControlFile}
               onDiscardSourceControlFile={onDiscardSourceControlFile}
-              onToggleSidebar={() =>
+              onToggleSidebar={
                 isCompactNavigationOpen
-                  ? setIsCompactNavigationOpen(false)
-                  : setIsSidebarHidden(true)
+                  ? () => setIsCompactNavigationOpen(false)
+                  : undefined
               }
               pinnedSessionIds={pinnedSessionIds}
               openChatSessionIds={openChatSessionIds}
@@ -3216,7 +3303,7 @@ export function AppChrome({
             />
           ) : null}
         </aside>
-      )}
+      ) : null}
       <main className="gyro-main" tabIndex={-1}>
         {failureNotices.length > 0 ||
         (!remoteActive &&
@@ -3265,7 +3352,18 @@ export function AppChrome({
           />
         ) : null}
         <PreservedLocalWorkspace active={!remoteActive}>
-          {children}
+          <TitlebarTitleSlot.Provider
+            value={
+              !remoteActive &&
+              !isCompactWindow &&
+              activeDestination === "workspace" &&
+              activeWorkspaceLayout === "thread"
+                ? titlebarTitleSlot
+                : null
+            }
+          >
+            {children}
+          </TitlebarTitleSlot.Provider>
         </PreservedLocalWorkspace>
         <RemoteAccessSlots.Provider
           value={{
@@ -3325,7 +3423,9 @@ export function WorkspacePreparationControl({
   if (!progress) return null;
   const failedPhases = new Set(progress.errors.map((error) => error.phase));
   const message = preparationMessage(progress);
-  const completionLabel = progress.status === "preparing" ? `${percent}%` : "Preparation complete";
+  const completionLabel = preparationSummary(progress, percent);
+  // A running Git check is progress, so it drops the warning colour.
+  const displayStatus = progress.gitRetrying ? "checking" : progress.status;
   const gitSetup = gitSetupMessage(progress.gitState);
   const phaseIndex = workspacePreparationStages.findIndex(
     (stage) => stage.id === progress.phase,
@@ -3337,22 +3437,24 @@ export function WorkspacePreparationControl({
       <Popover.Trigger
         aria-label={`${message}, ${completionLabel}`}
         className="gyro-workspace-preparation-button"
-        data-status={progress.status}
+        data-status={displayStatus}
         title={`${message} · ${completionLabel}`}
         type="button"
       >
-        <span
-          aria-hidden="true"
-          className="gyro-workspace-preparation-ring"
-          style={
-            { "--gyro-preparation-progress": `${percent}%` } as CSSProperties
-          }
-        >
-          {progress.status === "ready" ? <Check size={9} /> : null}
-          {progress.status === "degraded" || progress.status === "failed" ? (
-            <TriangleAlert size={9} />
-          ) : null}
-        </span>
+        {progress.gitRetrying ? <Spinner decorative /> : (
+          <span
+            aria-hidden="true"
+            className="gyro-workspace-preparation-ring"
+            style={
+              { "--gyro-preparation-progress": `${percent}%` } as CSSProperties
+            }
+          >
+            {progress.status === "ready" ? <Check size={9} /> : null}
+            {progress.status === "degraded" || progress.status === "failed" ? (
+              <TriangleAlert size={9} />
+            ) : null}
+          </span>
+        )}
         <span>
           {progress.status === "preparing" ? `${percent}%` : preparationStatusLabel(progress)}
         </span>
@@ -3360,7 +3462,7 @@ export function WorkspacePreparationControl({
         <Popover.Content
           aria-label="Workspace preparation details"
           className="gyro-workspace-preparation-popover"
-          data-status={progress.status}
+          data-status={displayStatus}
           align="start"
           side="top"
           sideOffset={8}
@@ -3376,27 +3478,34 @@ export function WorkspacePreparationControl({
               <X aria-hidden="true" size={13} />
             </Popover.Close>
           </header>
-          <div
-            aria-label="Workspace preparation progress"
-            aria-valuemax={100}
-            aria-valuemin={0}
-            aria-valuenow={percent}
-            className="gyro-workspace-preparation-bar"
-            role="progressbar"
-          >
-            <span style={{ width: `${percent}%` }} />
-          </div>
-          <div className="gyro-workspace-preparation-stages">
+          {progress.status === "preparing" ? (
+            <div
+              aria-label="Workspace preparation progress"
+              aria-valuemax={100}
+              aria-valuemin={0}
+              aria-valuenow={percent}
+              className="gyro-workspace-preparation-bar"
+              role="progressbar"
+            >
+              <span style={{ width: `${percent}%` }} />
+            </div>
+          ) : null}
+          <div className="gyro-workspace-preparation-stages" role="status">
             {workspacePreparationStages.map((stage, index) => {
               const isFailed = failedPhases.has(stage.id);
               const isSkipped = stage.id === "git" && Boolean(gitSetup) && !isFailed;
               const isDone = index < progress.completedSteps && !isFailed && !isSkipped;
+              const isChecking = stage.id === "git" && Boolean(progress.gitRetrying);
               const isActive =
-                progress.status === "preparing" && index === phaseIndex;
+                isChecking ||
+                (progress.status === "preparing" && index === phaseIndex);
+              const stageErrors = progress.errors.filter((error) => error.phase === stage.id);
               return (
                 <div
                   data-state={
-                    isFailed
+                    isChecking
+                      ? "active"
+                      : isFailed
                       ? "failed"
                       : isSkipped
                         ? "skipped"
@@ -3408,7 +3517,9 @@ export function WorkspacePreparationControl({
                   }
                   key={stage.id}
                 >
-                  {isFailed ? (
+                  {isChecking || (isActive && !isFailed) ? (
+                    <Spinner decorative />
+                  ) : isFailed ? (
                     <TriangleAlert size={12} />
                   ) : isDone ? (
                     <Check size={12} />
@@ -3416,22 +3527,29 @@ export function WorkspacePreparationControl({
                     <CircleDashed size={12} />
                   )}
                   <span>{isSkipped ? "Git · optional, not set up" : stage.label}</span>
+                  {stageErrors.length > 0 ? (
+                    <ul>
+                      {stageErrors.map((error) => (
+                        <li key={`${error.gitCheck ?? ""}:${error.message}`} title={error.message}>
+                          {preparationErrorText(error)}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </div>
               );
             })}
           </div>
           {gitSetup ? <p role="status" data-kind="optional">{gitSetup}</p> : null}
-          {progress.errors.length > 0 ? (
-            <p role="status">{progress.errors.map((error) => error.message).join(" · ")}</p>
-          ) : null}
           {progress.status === "degraded" || progress.status === "failed" ? (
             <Button
-              size="sm"
+              className="gyro-workspace-preparation-retry"
+              leading={<RefreshCw aria-hidden="true" size={12} />}
+              loading={progress.gitRetrying}
               onClick={onRetry}
-              disabled={progress.gitRetrying}
-              type="button"
+              size="sm"
+              variant="outline"
             >
-              <RefreshCw size={12} />
               {progress.gitRetrying ? "Checking Git…" : hasOnlyGitWarnings(progress) ? "Retry Git" : "Retry preparation"}
             </Button>
           ) : null}
@@ -3631,7 +3749,8 @@ function SettingsSidebarContent({
   backLabel: string;
   onBack: () => void;
   onSectionChange?: (section: SettingsSectionId) => void;
-  onToggleSidebar: () => void;
+  /** Only the compact overlay closes itself; the top bar owns the toggle. */
+  onToggleSidebar?: () => void;
   /** True while an update is downloading, ready, or waiting for a retry, so
       the Updates row is findable without opening the page. */
   pendingUpdate?: boolean;
@@ -3639,27 +3758,29 @@ function SettingsSidebarContent({
   return (
     <>
       <div className="gyro-sidebar-persistent-header is-settings">
-        <div
-          className="gyro-sidebar-windowbar is-settings"
-          aria-label="Settings navigation"
-        >
-          <div className="gyro-sidebar-window-actions">
-            <button
-              aria-label="Hide sidebar"
-              title="Hide sidebar"
-              className="gyro-sidebar-toggle-button"
-              onClick={onToggleSidebar}
-              type="button"
-            >
-              <PanelLeft size={16} strokeWidth={1.5} />
-            </button>
-          </div>
+        {onToggleSidebar ? (
           <div
-            aria-hidden="true"
-            className="gyro-sidebar-titlebar-drag-region"
-            data-tauri-drag-region
-          />
-        </div>
+            className="gyro-sidebar-windowbar is-settings"
+            aria-label="Settings navigation"
+          >
+            <div className="gyro-sidebar-window-actions">
+              <button
+                aria-label="Hide sidebar"
+                title="Hide sidebar"
+                className="gyro-sidebar-toggle-button"
+                onClick={onToggleSidebar}
+                type="button"
+              >
+                <PanelLeft size={16} strokeWidth={1.5} />
+              </button>
+            </div>
+            <div
+              aria-hidden="true"
+              className="gyro-sidebar-titlebar-drag-region"
+              data-tauri-drag-region
+            />
+          </div>
+        ) : null}
         <button
           aria-label={`Back to ${backLabel}`}
           className="gyro-settings-back-button has-label"
@@ -4835,8 +4956,6 @@ type ChatSurfaceProps = {
   taskSuggestions?: ChatTaskSuggestionHandlers;
   /** Set on a chat a suggested task started. */
   taskOrigin?: ChatTaskOrigin;
-  /** Pending suggestions from the project's chats, above the new-chat composer. */
-  startTaskSuggestions?: ChatStartTaskSuggestionsSource;
   workspacePath?: string;
   config: GyroConfig;
   providerReadiness?: ProviderReadiness;
@@ -5283,7 +5402,6 @@ export function ChatSurface({
   onPlanEditorRequestHandled,
   taskSuggestions,
   taskOrigin,
-  startTaskSuggestions,
 }: ChatSurfaceProps) {
   const sharedCompanion = useChatCompanionHost();
   // Turn token and reviewer labels use the same provider catalog across all rows.
@@ -5766,6 +5884,13 @@ export function ChatSurface({
     },
     [onSelectChatPanel],
   );
+  useEffect(() => {
+    return registerCanvasAgentPrepare((sessionId, artifactId) => {
+      if (transcriptSessionId && sessionId !== transcriptSessionId) return;
+      if (artifactId) openCanvas(artifactId);
+      else onSelectChatPanel?.("canvas");
+    });
+  }, [onSelectChatPanel, openCanvas, transcriptSessionId]);
   const storedSessionArtifacts = useSessionArtifacts({
     runtime: artifactsRuntime,
     sessionId: transcriptSessionId,
@@ -5899,8 +6024,10 @@ export function ChatSurface({
   );
   // A native Codex thread or a completed reply gives compaction something
   // to preserve. Other providers restart from a bounded local checkpoint.
+  // A running turn can always ask: it compacts at the next safe boundary.
   const canCompactContext = useMemo(
     () =>
+      isComposerSending ||
       transcriptEvents.some((event) => {
         if (event.kind === "assistant-message" && event.message.trim()) {
           return true;
@@ -5909,7 +6036,7 @@ export function ChatSurface({
         const cursor = recordFromUnknown(payload?.resumeCursor);
         return cursor?.kind === "codex-session";
       }),
-    [transcriptEvents],
+    [isComposerSending, transcriptEvents],
   );
   const transcriptTurnCache = useMemo(
     () => createTranscriptTurnCache<ChatTranscriptTurn>(),
@@ -6186,8 +6313,6 @@ export function ChatSurface({
               onProviderApprovalAction={onProviderApprovalAction}
               onProviderStatusAction={onProviderStatusAction}
               onReusePrompt={onReusePrompt}
-              onCompactContext={turn.id === activeTurnId && onComposerAction
-                ? () => onComposerAction("compact-context") : undefined}
               onContinueChat={
                 // Only the latest turn needs Continue — older ones clutter the rail
                 // and imply unfinished work on already-finished messages.
@@ -6784,21 +6909,6 @@ export function ChatSurface({
                 <span>What should we work on?</span>
               )}
             </h1>
-            {startTaskSuggestions && startProjectLabel && !isTiled ? (
-              <ChatStartTaskSuggestions
-                choice={
-                  sessionModel?.providerId && sessionModel.modelId
-                    ? {
-                        providerId: sessionModel.providerId,
-                        modelId: sessionModel.modelId,
-                        reasoningEffort: sessionModel.reasoningEffort,
-                      }
-                    : undefined
-                }
-                source={startTaskSuggestions}
-                workspacePath={workspacePath!}
-              />
-            ) : null}
           </div>
           {/* The outcome is drawn on the composer itself rather than above it,
               so the start screen and a running chat show the goal the same
@@ -6909,41 +7019,43 @@ export function ChatSurface({
       onDropCapture={handleMediaDrop}
     >
       <div className="gyro-chat-thread-topbar">
-        <div className="gyro-chat-thread-identity">
-          {onReturnToSourceDiff ? (
-            <button
-              className="gyro-chat-surface-button"
-              type="button"
-              title="Back to diff"
-              aria-label="Back to diff"
-              onClick={onReturnToSourceDiff}
+        <TitlebarTitle isTiled={isTiled}>
+          <div className="gyro-chat-thread-identity">
+            {onReturnToSourceDiff ? (
+              <button
+                className="gyro-chat-surface-button"
+                type="button"
+                title="Back to diff"
+                aria-label="Back to diff"
+                onClick={onReturnToSourceDiff}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+              </button>
+            ) : null}
+            {chatSwitcher ? <ChatSwitcher chatSwitcher={chatSwitcher} /> : null}
+            <Folder
+              aria-hidden="true"
+              className="gyro-thread-project-icon"
+              size={16}
+            />
+            <strong
+              data-chat-pane-drag={paneKey}
+              title={sessionTitle ?? "Gyro session"}
             >
-              <ArrowLeft size={15} aria-hidden="true" />
-            </button>
-          ) : null}
-          {chatSwitcher ? <ChatSwitcher chatSwitcher={chatSwitcher} /> : null}
-          <Folder
-            aria-hidden="true"
-            className="gyro-thread-project-icon"
-            size={16}
-          />
-          <strong
-            data-chat-pane-drag={paneKey}
-            title={sessionTitle ?? "Gyro session"}
-          >
-            {sessionTitle ?? "Gyro session"}
-          </strong>
-          {workspaceMode === "worktree" ? (
-            <span
-              className="gyro-thread-mode-badge is-agent-workspace"
-              title={workspaceModeTechnicalHint("worktree")}
-            >
-              <GitBranch aria-hidden="true" size={11} />
-              Agent workspace
-              {worktreeName ? <em>{worktreeName}</em> : null}
-            </span>
-          ) : null}
-        </div>
+              {sessionTitle ?? "Gyro session"}
+            </strong>
+            {workspaceMode === "worktree" ? (
+              <span
+                className="gyro-thread-mode-badge is-agent-workspace"
+                title={workspaceModeTechnicalHint("worktree")}
+              >
+                <GitBranch aria-hidden="true" size={11} />
+                Agent workspace
+                {worktreeName ? <em>{worktreeName}</em> : null}
+              </span>
+            ) : null}
+          </div>
+        </TitlebarTitle>
         <div className="gyro-thread-topbar-actions">
           {backupReview?.available || backupUploading ? (
             <button
@@ -18794,6 +18906,7 @@ export type SettingsSurfaceProps = {
   onMenuBarVisibilityChange?: (visible: boolean) => void;
   onSectionChange?: (section: SettingsSectionId) => void;
   onConfigChange?: (config: GyroConfig) => void;
+  onDefaultApprovalModeChange?: (mode: import("./types").ApprovalMode) => void;
   onEfficiencyChange?: (
     value: import("./types").EfficiencyConfig,
   ) => Promise<void>;
@@ -19153,6 +19266,7 @@ export function SettingsSurface({
   onMenuBarVisibilityChange,
   onSectionChange,
   onConfigChange,
+  onDefaultApprovalModeChange,
   onEfficiencyChange,
   onEfficiencyRoute,
   onCheckForUpdates,
@@ -20443,20 +20557,62 @@ export function SettingsSurface({
             </SettingsSection>
           ) : null}
 
-          {activeSection === "permissions" ? (
+          {activeSection === "permissions" ? (() => {
+            const defaultApprovalMode = approvalModeForConfig(config);
+            const defaultApprovalDetail =
+              defaultApprovalMode === "direct"
+                ? "New chats start in Full Access with unrestricted file and network access. Plan, Council, Goal, and unattended runs stay bounded."
+                : defaultApprovalMode === "auto"
+                  ? "New chats start in Approve for Me. Routine work runs without prompts; switching mode in a chat only overrides that chat."
+                  : defaultApprovalMode === "custom"
+                    ? "Using custom command and file-edit approval switches below. Switching mode in a chat only overrides that chat."
+                    : "New chats start in Ask for Approval. Switching mode in a chat’s composer only overrides that chat.";
+            const applyDefaultApprovalMode = (value: string) => {
+              if (value !== "gated" && value !== "auto" && value !== "direct") return;
+              if (onDefaultApprovalModeChange) {
+                onDefaultApprovalModeChange(value);
+                return;
+              }
+              onConfigChange?.({
+                ...config,
+                requireCommandApproval: value === "gated",
+                requireFileEditApproval: value === "gated",
+                fullAccess: value === "direct",
+              });
+            };
+            return (
             <SettingsSection
               icon={LockKeyhole}
               title="Permissions"
-              description="Choose when Gyro asks before running commands or editing files."
+              description="Choose the default access mode for new chats and when Gyro asks before running commands or editing files."
             >
               <SettingsGroup id="agent-approvals" label="Agent approvals">
+                <SettingsRow
+                  label="Default access mode"
+                  detail={defaultApprovalDetail}
+                >
+                  <SettingsChoice
+                    aria-label="Default access mode"
+                    disabled={!onDefaultApprovalModeChange && !onConfigChange}
+                    value={defaultApprovalMode}
+                    onValueChange={applyDefaultApprovalMode}
+                    options={[
+                      { value: "gated", label: APPROVAL_MODE_LABELS.gated },
+                      { value: "auto", label: APPROVAL_MODE_LABELS.auto },
+                      { value: "direct", label: APPROVAL_MODE_LABELS.direct },
+                      ...(defaultApprovalMode === "custom"
+                        ? [{ value: "custom", label: "Custom", disabled: true }]
+                        : []),
+                    ]}
+                  />
+                </SettingsRow>
                 <SettingsRow
                   label="Ask before running commands"
                   detail="Ask before the configured provider runs commands."
                 >
                   <SettingsSwitch
                     label="Require command approval"
-                    checked={config.requireCommandApproval}
+                    checked={!config.fullAccess && config.requireCommandApproval}
                     onChange={(checked) =>
                       onConfigChange?.({
                         ...config,
@@ -20472,7 +20628,7 @@ export function SettingsSurface({
                 >
                   <SettingsSwitch
                     label="Require file edit approval"
-                    checked={config.requireFileEditApproval}
+                    checked={!config.fullAccess && config.requireFileEditApproval}
                     onChange={(checked) =>
                       onConfigChange?.({
                         ...config,
@@ -20562,7 +20718,8 @@ export function SettingsSurface({
                 </SettingsGroup>
               }
             </SettingsSection>
-          ) : null}
+            );
+          })() : null}
 
           {activeSection === "updates" ? (
             <SettingsSection
@@ -20921,9 +21078,13 @@ export function SettingsPanel({ config }: SettingsPanelProps) {
           <ShieldCheck size={15} />
           <span>Approvals</span>
           <strong>
-            {config.requireCommandApproval && config.requireFileEditApproval
-              ? "required"
-              : "custom"}
+            {config.fullAccess
+              ? APPROVAL_MODE_LABELS.direct
+              : config.requireCommandApproval && config.requireFileEditApproval
+                ? "required"
+                : !config.requireCommandApproval && !config.requireFileEditApproval
+                  ? APPROVAL_MODE_LABELS.auto
+                  : "custom"}
           </strong>
         </div>
         <div>
@@ -22146,48 +22307,49 @@ function approvalModeForConfig(config: GyroConfig) {
  * `grok.rs`, `antigravity_cli.rs`, and the capability broker.
  */
 function providerApprovalDetails(providerId: ProviderId | undefined) {
-  const gyroTools =
-    "Gyro runs bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts. HTTPS commands, deletes, and Git commits still ask.";
+  const stillAsks =
+    "Sensitive files, writes outside the project, pushes/publishes, and system commands still ask.";
+  const gyroTools = `Gyro runs workspace file and local Git ops, bounded and HTTPS commands, tasks, tests, terminals, web fetch, and browser checks without prompts. ${stillAsks}`;
   switch (providerId) {
     case "openai":
       return {
         gated: "Ask before commands and file edits in this workspace",
-        auto: "Codex works in the workspace sandbox without prompts. Commands that leave the sandbox are blocked; edits outside it still ask.",
+        auto: `Codex works in the workspace sandbox with network access and auto-approves routine work. ${stillAsks}`,
       };
     case "anthropic":
       return {
         gated: "Ask before commands and file edits in this workspace",
-        auto: "Claude's auto mode runs routine work without prompts. Anything outside it still asks.",
+        auto: `Claude runs routine edits, commands, web access, and non-sensitive reads without prompts. ${stillAsks}`,
       };
     case "xai":
       return {
         gated: "Ask before Grok's commands and file edits",
-        auto: "Grok runs routine work in the workspace sandbox without prompts. Anything outside it still asks.",
+        auto: `Grok runs routine work in the workspace sandbox without prompts. ${stillAsks}`,
       };
     case "kimi":
       return {
         gated: "Ask before Kimi's commands and file edits",
-        auto: "Kimi's auto mode runs safe operations without prompts. Anything it escalates still asks.",
+        auto: `Kimi runs routine edits, commands, and reads without prompts. ${stillAsks}`,
       };
     case "gemini":
       return {
         gated: "Ask before Gemini's commands and file edits",
-        auto: "Gemini works in its sandbox, and Gyro approves its tool requests without prompts.",
+        auto: `Gemini works in its sandbox, and Gyro auto-approves routine requests without prompts. ${stillAsks}`,
       };
     case "cursor":
       return {
         gated: "Ask before Cursor's commands and file edits",
-        auto: "Cursor works in its sandbox without prompts. Anything that needs to leave the sandbox still asks.",
+        auto: `Cursor works in its sandbox and auto-approves routine work without prompts. ${stillAsks}`,
       };
     case "antigravity":
       return {
         gated: "Ask before Antigravity's commands and file edits",
-        auto: "Antigravity runs routine edits and safe commands in Google's sandbox without prompts. Anything it escalates still asks.",
+        auto: `Antigravity runs routine edits, commands, and reads in Google's sandbox without prompts. ${stillAsks}`,
       };
     case "opencode":
       return {
         gated: "Ask before OpenCode's commands and file edits",
-        auto: "OpenCode edits and reads the project without prompts. Shell commands, web access, and paths outside the project still ask.",
+        auto: `OpenCode runs project edits, reads, web access, and routine shell commands without prompts. ${stillAsks}`,
       };
     default:
       // Ollama, DeepSeek, Mistral, OpenRouter, and custom providers have no
@@ -25808,7 +25970,6 @@ function ChatTurnView({
   onProviderStatusAction,
   onReusePrompt,
   onContinueChat,
-  onCompactContext,
   isPlanInPanel = false,
   onOpenPlanPanel,
   plan,
@@ -25851,7 +26012,6 @@ function ChatTurnView({
   ) => void | Promise<string | void>;
   onReusePrompt?: (message: string) => void;
   onContinueChat?: () => void;
-  onCompactContext?: () => void;
   isPlanInPanel?: boolean;
   onOpenPlanPanel?: () => void;
   plan?: SessionPlan;
@@ -26104,12 +26264,6 @@ function ChatTurnView({
           aggregateFileStats={aggregateFileStats}
           headerActions={
             <>
-              {isRunning && onCompactContext ? (
-                <button type="button" onClick={onCompactContext}
-                  title="Compact at the next safe tool or response boundary">
-                  Compact context
-                </button>
-              ) : null}
               {showTokenCount && (isRunning || !responseEvent) &&
               turn.turnTokens &&
               turn.turnTokens.totalTokens > 0 ? (
@@ -26287,7 +26441,6 @@ function ChatTurnView({
         ))}
         {!isRunning ? (
           <ChatRunChangeSummary
-            onContinue={showFollowUp && hasResponse ? onContinueChat : undefined}
             decisions={fileReviewRecords}
             files={changedFiles}
             isReviewable={Boolean(fileReview)}
@@ -26304,18 +26457,14 @@ function ChatTurnView({
             })) : []}
           />
         ) : null}
-        {showFollowUp && !(hasResponse && changedFiles.length) ? (
+        {showFollowUp && !hasResponse ? (
           <footer
             aria-label="Follow-up actions"
             className="gyro-chat-turn-actions"
           >
             <button
               onClick={onContinueChat}
-              title={
-                hasResponse
-                  ? "Continue this chat"
-                  : "Resume this turn from where it left off"
-              }
+              title="Resume this turn from where it left off"
               type="button"
             >
               Continue <ArrowRight aria-hidden="true" size={14} />
@@ -26362,7 +26511,6 @@ function LiveFileChanges({
  * would imply it is waiting on something.
  */
 function ChatRunChangeSummary({
-  onContinue,
   onReviewWithAgent,
   decisions,
   files,
@@ -26374,7 +26522,6 @@ function ChatRunChangeSummary({
   summaries,
   recordedEdits,
 }: {
-  onContinue?: () => void;
   onReviewWithAgent?: () => void;
   decisions?: Map<string, FileReviewRecord>;
   files: Array<{
@@ -26410,7 +26557,6 @@ function ChatRunChangeSummary({
   const totals = totalFileChangeCounts(files);
   const fileLabel = files.length === 1 ? "file" : "files";
   const menuItems: ComposerPopoverItem[] = [
-    ...(onContinue ? [{ action: "continue-chat", icon: ArrowRight, label: "Continue this chat" }] : []),
     ...recordedEdits.map((edit) => ({
       action: edit.id,
       icon: RotateCcw,
@@ -26494,7 +26640,6 @@ function ChatRunChangeSummary({
                   onAction={(action) => {
                     setIsMenuOpen(false);
                     triggerRef.current?.focus();
-                    if (action === "continue-chat") onContinue?.();
                     if (action === "second-opinion") onReviewWithAgent?.();
                     const edit = recordedEdits.find((item) => item.id === action);
                     if (edit && !undoing) {
@@ -26840,7 +26985,7 @@ type AssistantResponseBlock =
   | { kind: "quote"; lines: string[] }
   | { kind: "commands"; items: string[] }
   | AssistantResponseHeading
-  | { kind: "list"; items: string[] }
+  | { kind: "list"; items: string[]; depth?: number }
   | { kind: "ordered-list"; items: string[]; start: number }
   | {
       align: AssistantResponseTableAlign[];
@@ -26888,7 +27033,8 @@ export function AssistantResponse({
   const artifacts = useMemo(
     () =>
       chatArtifactsFromEvent(event).filter(
-        (artifact) => artifact.kind !== "completion",
+        (artifact) =>
+          artifact.kind !== "completion" && !isCommitQuestionDecision(artifact),
       ),
     [event],
   );
@@ -26941,7 +27087,6 @@ export function AssistantResponse({
         artifacts={artifacts}
         previewCapture={previewCapture}
       />
-      {isStreaming ? null : <ChatEventTaskSuggestions event={event} />}
       <footer className="gyro-response-actions">
         <MessageCopyButton label="Copy response" message={visibleMessage} />
         {tokenReading?.available ? (
@@ -26950,6 +27095,7 @@ export function AssistantResponse({
           </span>
         ) : null}
       </footer>
+      {isStreaming ? null : <ChatEventTaskSuggestions event={event} />}
     </div>
   );
 }
@@ -27318,7 +27464,11 @@ function AssistantResponseBlockView({
       : block.items;
     if (items.length === 0) return null;
     return (
-      <ul>
+      <ul
+        className={
+          block.depth ? `is-nested is-depth-${block.depth}` : undefined
+        }
+      >
         {items.map((item, index) => (
           <li key={`${item}-${index}`}>
             {inline(item)}
@@ -27553,6 +27703,7 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
   const blocks: AssistantResponseBlock[] = [];
   const paragraphLines: string[] = [];
   const listItems: string[] = [];
+  let listDepth = 0;
   const orderedListItems: string[] = [];
   let orderedListStart = 1;
   const commandItems: string[] = [];
@@ -27574,8 +27725,13 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
     if (listItems.length === 0) {
       return;
     }
-    blocks.push({ kind: "list", items: [...listItems] });
+    blocks.push(
+      listDepth > 0
+        ? { kind: "list", items: [...listItems], depth: listDepth }
+        : { kind: "list", items: [...listItems] },
+    );
     listItems.length = 0;
+    listDepth = 0;
   };
   const flushOrderedList = () => {
     if (orderedListItems.length === 0) {
@@ -27667,9 +27823,19 @@ function assistantResponseBlocks(message: string): AssistantResponseBlock[] {
 
     const bullet = trimmed.match(/^[-*]\s+(.+)$/);
     if (bullet) {
+      const leadingSpaces = (line.match(/^(\s*)/)?.[1] ?? "").replace(
+        /\t/g,
+        "  ",
+      ).length;
+      const nextDepth =
+        leadingSpaces >= 2 ? (leadingSpaces >= 5 ? 2 : 1) : 0;
       flushParagraph();
       flushOrderedList();
       flushCommands();
+      if (listItems.length > 0 && listDepth !== nextDepth) {
+        flushList();
+      }
+      listDepth = nextDepth;
       listItems.push(bullet[1] ?? "");
       continue;
     }
@@ -27739,8 +27905,18 @@ function renderAssistantInlineContent(
           </code>
         );
       }
-      if (part.startsWith("**") && part.endsWith("**")) {
-        return <strong key={`${part}-${index}`}>{part.slice(2, -2)}</strong>;
+      const emphasis = parseChatEmphasis(part);
+      if (emphasis) {
+        const Tag = emphasis.tag;
+        return (
+          <Tag key={`${part}-${index}`}>
+            {renderAssistantInlineContent(
+              emphasis.content,
+              onOpenBrowserUrl,
+              renderLink,
+            )}
+          </Tag>
+        );
       }
       const link = parseChatMarkdownLink(part);
       if (link && !link.image && renderLink) {
@@ -28894,15 +29070,6 @@ function commandProfilesWithDefaults(
       workingDirectory: "Workspace",
       providerId: "kimi",
       defaultModel: "k3",
-    },
-    {
-      id: "cursor",
-      displayName: "Cursor Agent",
-      command: "cursor-agent",
-      args: [],
-      workingDirectory: "Workspace",
-      providerId: "cursor",
-      defaultModel: "cursor-default",
     },
     {
       id: "opencode",

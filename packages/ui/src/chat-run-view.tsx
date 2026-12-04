@@ -356,12 +356,23 @@ export function ChatRun({
                   return null;
                 }
                 const { summarized, visible } = partitionSegmentCalls(calls);
+                // With nothing finished to summarize, the failures speak for
+                // themselves: "Tool calls · 1 failed" would only hide them.
+                const onlyFailures =
+                  summarized.length > 0 &&
+                  summarized.every((call) => call.item.status === "failed");
                 return (
                   <li
                     className="gyro-run-row-item gyro-run-segment-item"
                     key={segment.id}
                   >
-                    {summarized.length > 0 ? (
+                    {onlyFailures ? (
+                      <RunCalls
+                        aggregateFileStats={aggregateFileStats}
+                        calls={summarized}
+                        onOpenChanges={onOpenChanges}
+                      />
+                    ) : summarized.length > 0 ? (
                       <RunSegmentSummary
                         aggregateFileStats={aggregateFileStats}
                         calls={summarized}
@@ -635,9 +646,7 @@ function RunSegmentSummary({
           className="gyro-run-segment-chevron"
           size={13}
         />
-        <span className="gyro-run-segment-label">
-          {lead || "Tool calls"}
-        </span>
+        <span className="gyro-run-segment-label">{lead}</span>
         {lineStats ? (
           <span className="gyro-run-row-stat">
             {lineStats.additions > 0 ? (

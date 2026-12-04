@@ -62,15 +62,22 @@ pub fn open_private_database(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+fn reject_future_schema(version: i64) -> Result<()> {
+    let supported = i64::from(crate::sessions::SESSION_STORE_SCHEMA_VERSION);
+    anyhow::ensure!(
+        version <= supported,
+        "This database uses schema version {version}, but this Gyro build supports up to {supported}. Open it with a newer Gyro version; no schema migration was performed."
+    );
+    Ok(())
+}
+
 /// Check before any schema maintenance, including on a reused connection.
 pub(crate) fn ensure_supported_schema(conn: &Connection) -> Result<i32> {
     let version: i32 = with_busy_retry(|| {
         conn.query_row("pragma user_version", [], |row| row.get(0))
             .context("read sqlite user_version")
     })?;
-    anyhow::ensure!(version <= crate::sessions::SESSION_STORE_SCHEMA_VERSION,
-        "This database uses schema version {version}, but this Gyro build supports up to {}. Open it with a newer Gyro version; no schema migration was performed.",
-        crate::sessions::SESSION_STORE_SCHEMA_VERSION);
+    reject_future_schema(i64::from(version))?;
     Ok(version)
 }
 
@@ -156,24 +163,23 @@ impl PooledConnection {
         schema: StoreSchema,
         initialize: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        ensure_supported_schema(self)?;
         let key = (self.path.clone(), schema);
-        let current = match self.identity {
-            Some(identity) => {
-                let stamp = self.schema_stamp()?;
-                let ensured = connection_pool().ensured.get(&key) == Some(&(identity, stamp));
-                if ensured {
-                    return Ok(());
-                }
-                Some(identity)
-            }
-            None => None,
+        // One stamp read carries both the planner schema and user_version.
+        // The hot path used to read user_version twice more on every open.
+        let Some(identity) = self.identity else {
+            ensure_supported_schema(self)?;
+            initialize()?;
+            return Ok(());
         };
-        initialize()?;
-        if let Some(identity) = current {
-            let stamp = self.schema_stamp()?;
-            connection_pool().ensured.insert(key, (identity, stamp));
+        let stamp = self.schema_stamp()?;
+        reject_future_schema(stamp.1)?;
+        if connection_pool().ensured.get(&key) == Some(&(identity, stamp)) {
+            return Ok(());
         }
+        initialize()?;
+        let stamp = self.schema_stamp()?;
+        reject_future_schema(stamp.1)?;
+        connection_pool().ensured.insert(key, (identity, stamp));
         Ok(())
     }
 
@@ -260,7 +266,9 @@ pub(crate) fn open_pooled_database(path: &Path) -> Result<PooledConnection> {
     };
     drop(stale);
     if let Some(idle) = reused {
-        ensure_supported_schema(&idle.conn)?;
+        // Version and migration checks live in `ensure_schema`, which every
+        // store runs before using the connection. Repeating them here was an
+        // extra query on the open path.
         return Ok(PooledConnection {
             conn: Some(idle.conn),
             path: idle.path,

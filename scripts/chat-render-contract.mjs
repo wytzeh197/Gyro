@@ -108,9 +108,14 @@ export function measureChatContract() {
         const header = find(".gyro-chat-thread-topbar");
         if (!header) return null;
         const style = getComputedStyle(header);
-        const launcher = header.querySelector(
-          'button[aria-label="Show companion"]',
-        );
+        // The title strip's toggle replaces the header copy in wide windows,
+        // so test whichever one is on screen.
+        const launcher = [
+          ...header.querySelectorAll('button[aria-label="Show companion"]'),
+          ...document.querySelectorAll(
+            '.gyro-titlebar-side-panel[aria-label="Show companion"]',
+          ),
+        ].find((node) => node.getClientRects().length > 0);
         const launcherBox = box(launcher);
         return {
           bounds: box(header),
@@ -391,7 +396,7 @@ export function checkChatContract(state, panes) {
     }
     for (const list of pane.lists) {
       if (
-        Math.abs(list.inset - (list.ordered ? 24 : 16) * pane.scale) > 0.15 ||
+        Math.abs(list.inset - (list.ordered ? 24 : 20) * pane.scale) > 0.15 ||
         Math.abs(list.gap - 8 * pane.scale) > 0.15 ||
         list.marker !== (list.ordered ? "decimal" : "disc")
       )

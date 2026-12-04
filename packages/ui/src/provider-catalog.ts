@@ -1,6 +1,16 @@
+import { isAntigravityGeminiModel } from "./antigravity-model-names.ts";
 import { humanModelName } from "./model-name.ts";
 import { retiredModelReplacement } from "./model-retirements.ts";
-import { getLiveModelContext, liveModelContextTokens } from "./live-model-context.ts";
+import {
+  isRetiredCommandProfile,
+  isRetiredProviderId,
+  retiredProviderReplacement,
+} from "./retired-providers.ts";
+import {
+  getLiveModelContext,
+  getLiveProviderInventory,
+  liveModelContextTokens,
+} from "./live-model-context.ts";
 import type {
   GyroConfig,
   ModelProviderConfig,
@@ -131,7 +141,6 @@ export function providerSupportsApiKey(providerId: string) {
     providerId === "anthropic" ||
     providerId === "xai" ||
     providerId === "kimi" ||
-    providerId === "cursor" ||
     providerId === "deepseek" ||
     providerId === "mistral" ||
     providerId === "openrouter" ||
@@ -151,8 +160,6 @@ export function providerApiKeyEnvName(providerId: string) {
       return "XAI_API_KEY";
     case "kimi":
       return "MOONSHOT_API_KEY";
-    case "cursor":
-      return "CURSOR_API_KEY";
     case "deepseek":
       return "DEEPSEEK_API_KEY";
     case "mistral":
@@ -237,16 +244,6 @@ export const providerCatalog: ProviderCatalogEntry[] = [
         contextWindowTokens: 272_000,
         defaultReasoningEffort: "medium",
         supportedReasoningEfforts: GPT_LUNA_REASONING_EFFORTS,
-      },
-      {
-        id: "gpt-5.5",
-        displayName: "GPT-5.5",
-        description:
-          "Codex CLI. Flagship model for complex reasoning and coding.",
-        // What Codex serves; the API window is larger.
-        contextWindowTokens: 272_000,
-        defaultReasoningEffort: "medium",
-        supportedReasoningEfforts: LEGACY_OPENAI_REASONING_EFFORTS,
       },
     ],
     effort: "extra-high",
@@ -365,31 +362,56 @@ export const providerCatalog: ProviderCatalogEntry[] = [
         id: "k3.1-pro",
         displayName: "Kimi K3.1 Pro",
         description:
-          "Kimi Code. Flagship of the K3.1 series. Up to 1M context on Pro and Allegretto; Plus and Moderato stay at 262,144. Thinking is required.",
-        // Plus and Moderato are capped at 262,144. Pro and Allegretto receive
-        // 1,048,576. A session's runtime-reported window takes precedence.
+          "Kimi Code. Flagship of the K3.1 series. Plus and above, or legacy Moderato and above. Context is 262,144 on Plus and Moderato, and 1,048,576 on Pro, Max, Ultra, and legacy Allegretto and above. Thinking is required.",
+        // The offline baseline is the lower ceiling. A session's
+        // runtime-reported window takes precedence.
         contextWindowTokens: 262_144,
-        defaultReasoningEffort: "max",
+        defaultReasoningEffort: "high",
         supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
       },
       {
         id: "k3.1-pro-highspeed",
         displayName: "Kimi K3.1 Pro Highspeed",
         description:
-          "Kimi Code. The same K3.1 Pro model, about 2-3x faster. Pro and Allegretto only, with a 1,048,576 context window.",
+          "Kimi Code. The same K3.1 Pro model, about 2-3x faster. Pro, Max, and Ultra, and legacy Allegretto and above. Context is 1,048,576.",
         contextWindowTokens: 1_048_576,
-        defaultReasoningEffort: "max",
+        defaultReasoningEffort: "high",
         supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
       },
       {
         id: "k3",
         displayName: "Kimi K3",
         description:
-          "Kimi Code. Previous flagship coding model. Up to 1M context on eligible plans. The OpenRouter API row is a separate 1,048,576.",
-        // Plus and Moderato are capped at 262,144. Pro and Allegretto receive
-        // 1,048,576. A session's runtime-reported window takes precedence.
+          "Kimi Code. Previous flagship. Plus and above, or legacy Moderato and above. Context is 262,144 on Plus and Moderato, and 1,048,576 on Pro and above and on legacy Allegretto and above. The OpenRouter API row is a separate 1,048,576.",
         contextWindowTokens: 262_144,
         defaultReasoningEffort: "high",
+        supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
+      },
+      {
+        id: "k3-256k",
+        displayName: "Kimi K3 256K",
+        description:
+          "Kimi Code. Fixed 262,144 context version of K3. Plus and above, or legacy Moderato and above. Uses less quota than k3.",
+        contextWindowTokens: 262_144,
+        defaultReasoningEffort: "high",
+        supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
+      },
+      {
+        id: "kimi-for-coding",
+        displayName: "Kimi K2.8 Preview",
+        description:
+          "Kimi Code. K2.8 Preview for code completion and routine development. Plus and above, or legacy Moderato and above. Context is 1,048,576.",
+        contextWindowTokens: 1_048_576,
+        defaultReasoningEffort: "max",
+        supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
+      },
+      {
+        id: "kimi-for-coding-highspeed",
+        displayName: "Kimi K2.7 Code Highspeed",
+        description:
+          "Kimi Code. K2.7 Code Highspeed, about 5-6x faster. Pro, Max, and Ultra, and legacy Allegretto and above. Context is 262,144.",
+        contextWindowTokens: 262_144,
+        defaultReasoningEffort: "max",
         supportedReasoningEfforts: KIMI_K3_REASONING_EFFORTS,
       },
     ],
@@ -458,8 +480,11 @@ export const providerCatalog: ProviderCatalogEntry[] = [
     authMode: "cli",
     authStatus: "not-connected",
     baseUrl: null,
-    defaultModelId: "antigravity-default",
-    selectedModelId: "antigravity-default",
+    defaultModelId: "gemini-4-neon",
+    selectedModelId: "gemini-4-neon",
+    // Neon, Carbon, Hydrogen, Argon, and 3.8 Flash all default to medium.
+    // A saved selection still wins.
+    selectedReasoningEffort: "medium",
     capabilities: {
       executionKind: "antigravity-cli",
       executable: true,
@@ -472,42 +497,56 @@ export const providerCatalog: ProviderCatalogEntry[] = [
     },
     models: [
       {
-        id: "antigravity-default",
-        displayName: "Automatic",
-        description: "Gyro runs Gemini models through Antigravity. Connect to discover them, then pick a Gemini model.",
+        id: "gemini-4-neon",
+        displayName: "Gemini 4 Neon",
+        description:
+          "Antigravity CLI. Flagship coding model on paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise. Not on Free or Google AI Plus. Hydrogen is the default on those plans.",
+        // agy 1.5.20 usage_update size on 2026-11-30. The product page
+        // says Neon is up to 512K; the signed-in CLI reports 1048576.
+        // Plan-scoped runtime readings still override this baseline.
+        contextWindowTokens: 1_048_576,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "gemini-4-carbon",
+        displayName: "Gemini 4 Carbon",
+        description:
+          "Antigravity CLI. Deepest planning and reasoning. Paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise. Not on Free or Google AI Plus.",
+        contextWindowTokens: 1_048_576,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+      {
+        id: "gemini-4-hydrogen",
+        displayName: "Gemini 4 Hydrogen",
+        description:
+          "Antigravity CLI. Fast implementer for everyday coding. Every plan, including Free and Google AI Plus, and the default on Free, Plus, and a standard Pro trial.",
+        contextWindowTokens: 1_048_576,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "gemini-4-argon",
+        displayName: "Gemini 4 Argon",
+        description:
+          "Antigravity CLI. Balanced planner. Paid Google AI Pro, an eligible Pro trial, Ultra, and Enterprise until it leaves on November 30, 2026.",
+        contextWindowTokens: 1_048_576,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+      {
+        id: "gemini-3.8-flash",
+        displayName: "Gemini 3.8 Flash",
+        description:
+          "Antigravity CLI. Previous-generation Flash model on every plan until it leaves on November 30, 2026.",
+        contextWindowTokens: 1_000_000,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
       },
     ],
     effort: "medium",
     allowedTools: [],
-  },
-  {
-    id: "cursor",
-    displayName: "Cursor",
-    apiKeyRef: "provider-cli:cursor-agent",
-    enabled: false,
-    authMode: "cli",
-    authStatus: "not-connected",
-    baseUrl: null,
-    defaultModelId: "cursor-default",
-    selectedModelId: "cursor-default",
-    capabilities: {
-      executionKind: "acp-cli",
-      executable: true,
-      supportsApprovals: true,
-      supportsImages: true,
-      supportsResume: true,
-      supportsUsage: false,
-      visibility: "standard",
-    },
-    models: [
-      {
-        id: "cursor-default",
-        displayName: "Cursor default",
-        description: "Uses the model configured in your local Cursor CLI.",
-      },
-    ],
-    effort: "medium",
-    allowedTools: ["files", "terminal", "diff"],
   },
   {
     id: "opencode",
@@ -1091,14 +1130,13 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
     const liveModels = new Map(
       (savedProvider?.models ?? []).map((model) => [model.id, model]),
     );
+    const usesApiKey = savedProvider?.authMode === "env";
+    const isAllowedModelId = (id: string) =>
+      !isPickerHiddenModel(catalogProvider.id, id) &&
+      !retiredModelReplacement(catalogProvider.id, id, usesApiKey) &&
+      (catalogProvider.id !== "antigravity" || isAntigravityGeminiModel(id));
     const retainedModels = (savedProvider?.models ?? []).filter(
-      (model) =>
-        !model.catalogManaged &&
-        !retiredModelReplacement(
-          catalogProvider.id,
-          model.id,
-          savedProvider?.authMode === "env",
-        ),
+      (model) => !model.catalogManaged && isAllowedModelId(model.id),
     );
     const savedModels = new Map(
       retainedModels.map((model) => [model.id, model]),
@@ -1106,9 +1144,14 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
     const catalogModelIds = new Set(
       catalogProvider.models.map((model) => model.id),
     );
-    const models = [
+    const providerBaseUrl = savedProvider?.baseUrl ?? catalogProvider.baseUrl ?? null;
+    const liveInventory = getLiveProviderInventory(
+      catalogProvider.id,
+      providerBaseUrl,
+    );
+    const candidateModels = [
       ...catalogProvider.models
-        .filter((model) => !isPickerHiddenModel(catalogProvider.id, model.id))
+        .filter((model) => isAllowedModelId(model.id))
         .map((model) => {
           const baseUrl = savedProvider?.baseUrl ?? catalogProvider.baseUrl;
           const liveContextWindow = getLiveModelContext(catalogProvider.id, model.id, baseUrl)
@@ -1127,7 +1170,7 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
         .filter(
           (model) =>
             !catalogModelIds.has(model.id) &&
-            !isPickerHiddenModel(catalogProvider.id, model.id),
+            isAllowedModelId(model.id),
         )
         .map((model) => {
         const baseUrl = savedProvider?.baseUrl ?? catalogProvider.baseUrl ?? null;
@@ -1139,16 +1182,51 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
         };
       }),
     ];
-    const defaultModelId =
-      savedProvider?.defaultModelId &&
-      models.some((model) => model.id === savedProvider.defaultModelId)
-        ? savedProvider.defaultModelId
-        : catalogProvider.defaultModelId;
-    const selectedModelId =
-      savedProvider?.selectedModelId &&
-      models.some((model) => model.id === savedProvider.selectedModelId)
-        ? savedProvider.selectedModelId
-        : defaultModelId;
+    // Reconcile catalog entries against a fresh authoritative live inventory so
+    // models a connected provider has decommissioned drop out immediately.
+    // Manual user-added models stay intact, and pruning never empties the list.
+    const liveInventoryApplies =
+      liveInventory &&
+      candidateModels.some((model) =>
+        liveInventory.has(model.id.trim().toLowerCase()),
+      );
+    const prunedModels = liveInventoryApplies
+      ? candidateModels.filter(
+          (model) =>
+            liveInventory.has(model.id.trim().toLowerCase()) ||
+            (!catalogModelIds.has(model.id) &&
+              !model.catalogManaged &&
+              !model.cliDiscovered),
+        )
+      : candidateModels;
+    const models = prunedModels.length > 0 ? prunedModels : candidateModels;
+    const resolveFallbackModelId = (requested: string | undefined, fallback: string) => {
+      if (requested && models.some((model) => model.id === requested)) {
+        return requested;
+      }
+      if (requested) {
+        const replacement = retiredModelReplacement(
+          catalogProvider.id,
+          requested,
+          usesApiKey,
+        );
+        if (replacement && models.some((model) => model.id === replacement)) {
+          return replacement;
+        }
+      }
+      if (models.some((model) => model.id === fallback)) {
+        return fallback;
+      }
+      return models[0]?.id ?? fallback;
+    };
+    const defaultModelId = resolveFallbackModelId(
+      savedProvider?.defaultModelId,
+      catalogProvider.defaultModelId,
+    );
+    const selectedModelId = resolveFallbackModelId(
+      savedProvider?.selectedModelId,
+      defaultModelId,
+    );
     const authStatus =
       savedProvider?.authStatus ??
       (savedProvider?.enabled ? "connected" : catalogProvider.authStatus);
@@ -1202,7 +1280,7 @@ export function providersForConfig(config: GyroConfig): ModelProviderConfig[] {
   const catalogIds = new Set(providerCatalog.map((provider) => provider.id));
   // Retired built-ins must not return as user-defined endpoints on old installs.
   const customProviders = config.modelProviders
-    .filter((provider) => provider.id !== "gemini" && !catalogIds.has(provider.id))
+    .filter((provider) => !isRetiredProviderId(provider.id) && !catalogIds.has(provider.id))
     .map(customProviderForConfig);
 
   const removed = new Set(config.removedProviderIds ?? []);
@@ -1264,9 +1342,9 @@ export function normalizedConfig(config: GyroConfig): GyroConfig {
   // provider in catalog order so a restored installation can start a new chat
   // with the default model it already configured. The native config migration
   // makes the same choice, and future saves preserve it.
-  const requestedProviderId = config.selectedProviderId === "gemini"
-    ? "antigravity"
-    : config.selectedProviderId;
+  const requestedProviderId = retiredProviderReplacement(
+    config.selectedProviderId,
+  );
   const selectedProviderId =
     isProviderId(requestedProviderId) &&
     providers.some(
@@ -1286,8 +1364,8 @@ export function normalizedConfig(config: GyroConfig): GyroConfig {
     accountSession: config.accountSession ?? { signedIn: false },
     selectedProviderId,
     modelProviders: providers,
-    commandProfiles: (config.commandProfiles ?? []).filter((profile) =>
-      profile.providerId !== "gemini" && !["gemini", "gemini-cli"].includes(profile.id),
+    commandProfiles: (config.commandProfiles ?? []).filter(
+      (profile) => !isRetiredCommandProfile(profile),
     ),
   };
 }

@@ -1,46 +1,50 @@
 # Chat permissions
 
-A new installation starts in **Ask for Approval**. The approval preference applies
-to ordinary chat turns. The composer shows the permissions for the selected
-provider and workspace. Plan, Council, and unattended runs retain their own
-limits.
+A new installation starts in **Ask for Approval**. Choose the default access mode
+for new chats in **Settings → Permissions** (**Ask for Approval**, **Approve for
+Me**, or **Full Access** with confirmation). Switching mode in a chat's composer
+overrides permissions for that chat only without changing the saved default. The
+composer shows the permissions for the selected provider and workspace. Plan,
+Council, Goal, and unattended runs retain their own limits.
 
 | Mode | Behavior |
 | --- | --- |
 | Ask for Approval | Review commands and edits before they run on every provider. |
 | Approve for Me | Routine work runs without prompts; riskier actions still ask. What counts as routine depends on the provider (see below). |
-| Full Access | Explicitly grant broader file and network access to a saved chat until Gyro quits. Changing the workspace or provider ends the grant. New chats begin with the regular approval preference. |
+| Full Access | Broader file, command, and network access without the usual approvals. Can be set as the default for new ordinary chats in **Settings → Permissions** (with confirmation), or granted per chat from the composer until Gyro quits (changing the workspace or provider ends a per-chat grant). |
 
 Approve for Me by provider:
 
 | Provider | What runs without prompts | What still asks |
 | --- | --- | --- |
-| Codex | Commands and edits in the `workspace-write` sandbox | Edits outside the project ask; commands that leave the sandbox are blocked |
-| Claude | Claude's `auto` permission mode | Anything outside auto mode |
-| Grok | `auto` mode in the workspace sandbox | Anything Grok escalates |
-| Kimi | Kimi's `auto` ACP mode (safe operations) | Anything Kimi escalates |
-| Gemini | Edits (`auto_edit`) inside `--sandbox`; Gyro approves Gemini's other tool requests | Nothing native; Gyro tools follow project policy |
-| Cursor | Tools inside Cursor's sandbox (`--sandbox enabled`) | Anything that needs to run outside the sandbox |
-| Antigravity | Antigravity's `auto` ACP mode inside `--sandbox` (edits and safe commands) | Irreversible actions Antigravity escalates |
-| OpenCode | Edits and reads in the project, plus `git status`, `git diff`, `git log`, `ls`, `pwd` | Other shell commands, web fetch and search, and paths outside the project; `.env` files are never read |
-| Ollama, DeepSeek, Mistral, OpenRouter, custom | Bounded workspace commands, tasks, tests, terminals, and in-project file edits through Gyro | HTTPS commands, deletes, undo, and Git commits |
+| Codex | Commands and edits in the `workspace-write` sandbox (with network access) plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Claude | Claude's `auto` mode plus routine in-workspace/non-sensitive read callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Grok | `auto` mode in the workspace sandbox plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Kimi | Kimi's `auto` ACP mode plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Gemini | Edits (`auto_edit`) inside `--sandbox` plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Cursor | Tools inside Cursor's sandbox (`--sandbox enabled`) plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Antigravity | Antigravity's `auto` ACP mode inside `--sandbox` plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| OpenCode | Project edits, reads (never `.env`), web fetch/search, and routine shell commands | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
+| Ollama, DeepSeek, Mistral, OpenRouter, custom | In-project file and local Git ops, opening folders, bounded and declared HTTPS commands, tasks, tests, terminals, web fetch, and browser/preview checks | Sensitive files, live editor buffers, GitHub writes, pushes/publishes, and system/destructive commands |
 
-On every provider, Approve for Me applies Gyro's own in-project file edits
-immediately: replacing a file, replacing text inside one, and the recoverable
-path changes that stay inside the project (create, rename, move, duplicate).
-Delete, undo, and Git commit still ask. A project deny still blocks the write.
-Plan and Council do not apply these edits. Ask for Approval still reviews them.
+On every provider, Approve for Me applies Gyro's own local workspace mutations
+immediately: file edits, create, rename, move, duplicate, delete, undo, local
+Git commits, and opening workspace folders. Sensitive paths (`.env*`,
+credentials, `.git/`), live unsaved editor buffers, and GitHub writes still ask.
+A project deny still blocks the action. Plan and Council do not apply writes.
+Ask for Approval still reviews them.
 
-Under Ask for Approval and Approve for Me, HTTPS commands still need
-one-invocation approval. Approve for Me makes one exception:
-`git pull --ff-only` of the current branch from its configured remote, and only
-to that remote's host. Ask for Approval still asks for that pull. Full Access
-runs commands unrestricted with direct network access and no prompt. Other Gyro
-tools follow the project's capability policy.
+Under Approve for Me, declared HTTPS workspace commands (such as package
+installs and `git fetch`/`pull`) run without prompts unless the command hits
+Approve for Me's high-risk list (`git push`, `gh` writes, package publishing,
+`sudo`/system changes, destructive commands outside the workspace, or sensitive
+files). Ask for Approval still asks for every command. Full Access runs commands
+unrestricted with direct network access and no prompt. Other Gyro tools follow
+the project's capability policy.
 
-Upgrading from a configuration with global Full Access restores **Ask for
-Approval**. The chat grant is held in memory. Queued submissions and recovered
-turns re-enter under the regular permissions.
+Per-chat composer overrides and per-chat Full Access grants are held in memory.
+When Full Access is granted only for one chat (not as the saved default), queued
+submissions and recovered turns re-enter under the regular saved default.
 
 Changing the mode during an ordinary response updates Gyro tools in that response
 and in its active sub-agents. Gyro rechecks waiting tool approvals against the
@@ -62,10 +66,10 @@ required. Model terminals can host loopback preview servers. Their outbound
 access stays blocked in bounded mode.
 
 Provider sign-in and model traffic follow their own policies. In ordinary chats,
-**Approve for Me** lets the agent open, search, read, and interact with sites in
-Gyro Browser without a site prompt or a saved site grant. A project deny still
-blocks the action. **Ask for Approval** uses the project's site permissions.
-Standalone web fetch and native app previews keep their own approval checks.
+**Approve for Me** lets the agent open, search, read, fetch, and interact with
+sites in Gyro Browser, `gyro_web_fetch`, and native app previews without a site
+prompt or a saved site grant. A project deny still blocks the action. **Ask for
+Approval** uses the project's site permissions.
 **Allow for this chat**
 remembers a site in the current chat until Gyro quits. **Allow for project**
 covers the next matching action in the same response and saves the site across chats. Open **Settings → Permissions → Saved sites**

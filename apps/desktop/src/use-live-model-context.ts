@@ -2,7 +2,7 @@ import { routineRefresh } from "./mac-resources";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  applyModelContextWindows, providersForConfig,
+  applyModelContextWindows, getProviderCatalogEntry, providersForConfig,
   type GyroConfig, type ModelContextWindow, type ProviderChatStreamEvent,
 } from "@gyro-dev/ui";
 
@@ -29,7 +29,11 @@ export function useLiveModelContext(
       const key = JSON.stringify([provider.id, provider.baseUrl, provider.models.map((model) => model.id), force]);
       const existing = pending.current.get(key);
       if (existing) return existing;
-      const modelIds = provider.models.map((model) => model.id);
+      const catalogModelIds =
+        getProviderCatalogEntry(provider.id)?.models.map((model) => model.id) ?? [];
+      const modelIds = Array.from(
+        new Set([...provider.models.map((model) => model.id), ...catalogModelIds]),
+      );
       const batches = Array.from({ length: Math.ceil(modelIds.length / 500) }, (_, index) =>
         modelIds.slice(index * 500, (index + 1) * 500),
       );

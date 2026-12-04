@@ -539,6 +539,27 @@ pub(crate) fn persist_browser_preview_capture(
     height: u32,
     created_at: chrono::DateTime<chrono::Utc>,
 ) -> Result<BrowserPreviewCapture, String> {
+    persist_prefixed_preview_capture(paths, png, width, height, created_at, "browser-preview")
+}
+
+pub(crate) fn persist_canvas_preview_capture(
+    paths: &GyroPaths,
+    png: &[u8],
+    width: u32,
+    height: u32,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Result<BrowserPreviewCapture, String> {
+    persist_prefixed_preview_capture(paths, png, width, height, created_at, "canvas-preview")
+}
+
+fn persist_prefixed_preview_capture(
+    paths: &GyroPaths,
+    png: &[u8],
+    width: u32,
+    height: u32,
+    created_at: chrono::DateTime<chrono::Utc>,
+    prefix: &str,
+) -> Result<BrowserPreviewCapture, String> {
     const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if !png.starts_with(PNG_SIGNATURE) {
         return Err("browser screenshot did not contain valid PNG data".into());
@@ -548,7 +569,7 @@ pub(crate) fn persist_browser_preview_capture(
     }
     ensure_private_browser_capture_directory(&paths.browser_captures_dir)?;
     let timestamp = created_at.format("%Y%m%dT%H%M%S%3fZ");
-    let filename = format!("browser-preview-{timestamp}-{}.png", Uuid::new_v4());
+    let filename = format!("{prefix}-{timestamp}-{}.png", Uuid::new_v4());
     let path = paths.browser_captures_dir.join(&filename);
     let temporary_path = paths
         .browser_captures_dir
@@ -572,7 +593,9 @@ pub(crate) fn persist_browser_preview_capture(
         let _ = fs::remove_file(&temporary_path);
         return Err(format!("could not save browser screenshot: {error}"));
     }
-    if let Err(error) = prune_browser_preview_captures(&paths.browser_captures_dir) {
+    if let Err(error) =
+        prune_prefixed_preview_captures(&paths.browser_captures_dir, &format!("{prefix}-"))
+    {
         let _ = fs::remove_file(&path);
         return Err(error);
     }
@@ -607,17 +630,15 @@ pub(crate) fn ensure_private_browser_capture_directory(directory: &Path) -> Resu
     Ok(())
 }
 
-pub(crate) fn prune_browser_preview_captures(directory: &Path) -> Result<(), String> {
+fn prune_prefixed_preview_captures(directory: &Path, prefix: &str) -> Result<(), String> {
     let mut captures = fs::read_dir(directory)
         .map_err(to_string)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let filename = entry.file_name().to_string_lossy().into_owned();
             let file_type = entry.file_type().ok()?;
-            (file_type.is_file()
-                && filename.starts_with("browser-preview-")
-                && filename.ends_with(".png"))
-            .then_some((filename, entry.path()))
+            (file_type.is_file() && filename.starts_with(prefix) && filename.ends_with(".png"))
+                .then_some((filename, entry.path()))
         })
         .collect::<Vec<_>>();
     captures.sort_by(|left, right| right.0.cmp(&left.0));

@@ -38,7 +38,7 @@ function Preview() {
         .header-preview > header { display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--gyro-border);font-size:12px; }
         .header-preview > header strong { margin-right:auto; }
         .header-preview > header button { border:1px solid var(--gyro-border);border-radius:6px;background:var(--gyro-pane);color:inherit;font:inherit;padding:6px 10px; }
-        .header-preview > .gyro-app-shell { min-height:0;height:100%;position:relative; }
+        :root[data-theme] .header-preview > .gyro-app-shell.is-chat-shell { min-height:0;height:100%;position:relative; }
         .header-preview .gyro-workspace-route { height:100%; }
         .header-preview .gyro-sidebar-restore-cluster { position:absolute;left:calc(-1 * var(--gyro-workspace-activity-rail-width)); }
         .header-preview .gyro-main { height:100%;min-height:0; }

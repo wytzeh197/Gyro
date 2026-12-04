@@ -3042,6 +3042,29 @@ fn chat_artifact_canvas_preserves_content_and_rejects_invalid_formats() {
 }
 
 #[test]
+fn strips_multiline_pretty_printed_control_markers_without_leaking_json() {
+    let response = concat!(
+        "GYRO_ARTIFACTS:\n",
+        "{\n",
+        "  \"items\": [\n",
+        "    {\n",
+        "      \"id\": \"minimal-canvas\",\n",
+        "      \"kind\": \"canvas\",\n",
+        "      \"title\": \"Minimal Canvas\",\n",
+        "      \"format\": \"html\",\n",
+        "      \"content\": \"<div>ok</div>\"\n",
+        "    }\n",
+        "  ]\n",
+        "}\n",
+        "Here is the minimal prototype."
+    );
+    let extracted = extract_chat_artifact_marker(response);
+    assert_eq!(extracted.items.len(), 1);
+    assert_eq!(extracted.items[0]["id"], "minimal-canvas");
+    assert_eq!(extracted.message, "Here is the minimal prototype.");
+}
+
+#[test]
 fn provider_text_delta_sanitization_preserves_stream_spacing() {
     assert_eq!(sanitize_provider_text_delta(" hello "), " hello ");
     assert_eq!(sanitize_provider_chat_response(" hello "), "hello");

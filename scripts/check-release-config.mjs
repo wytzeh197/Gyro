@@ -319,6 +319,7 @@ for (const marker of [
   "updater_suffix: x64",
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
+  "runner: macos-26",
   "runner: macos-15",
   "runner: macos-15-intel",
   "cargo build --locked --release -p gyro-cli --target ${{ matrix.target }}",

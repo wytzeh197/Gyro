@@ -117,11 +117,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Build with the macOS 26 SDK so macOS 26+ renders native Liquid Glass
+          # traffic lights and window corners while keeping minos 14.0.
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             updater_suffix: aarch64
           - target: x86_64-apple-darwin
-            runner: macos-15
+            runner: macos-26
             updater_suffix: x64
     steps:
       - uses: actions/checkout@v4

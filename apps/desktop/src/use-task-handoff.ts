@@ -1,11 +1,9 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   getProviderModel,
   providersForConfig,
   type ChatMode,
-  type ChatStartTaskSuggestion,
-  type ChatStartTaskSuggestionsSource,
   type ChatTaskOrigin,
   type ChatTaskStart,
   type ChatTaskStatus,
@@ -117,16 +115,6 @@ export function useTaskHandoff({
   notify: (kind: "command-failed", title: string, detail: string) => void;
 }) {
   const [stored, setStored] = useState(readStored);
-  const storedRef = useRef(stored);
-  storedRef.current = stored;
-  /** The chat and reply behind each row the new-chat screen offered. */
-  const startSourcesRef = useRef<
-    Record<
-      string,
-      { id: string; title: string; workspacePath: string; reply: string }
-    >
-  >({});
-  const loadGeneration = useRef(0);
   const update = useCallback((change: (current: Stored) => Stored) => {
     setStored((current) => {
       const next = change(current);
@@ -220,50 +208,6 @@ export function useTaskHandoff({
     [config, notify, refreshSessions, send, update],
   );
 
-  const loadStartSuggestions = useCallback(
-    async (workspacePath: string): Promise<ChatStartTaskSuggestion[]> => {
-      const generation = ++loadGeneration.current;
-      if (!isTauriRuntime()) return [];
-      let rows: Array<{
-        id: string;
-        title: string;
-        prompt: string;
-        why?: string;
-        sourceSessionId: string;
-        sourceTitle: string;
-        reply: string;
-      }> = [];
-      try {
-        rows = await invoke("list_start_task_suggestions", {
-          workspacePath,
-          excludeIds: Object.keys(storedRef.current.tasks),
-        });
-      } catch {
-        rows = [];
-      }
-      if (generation !== loadGeneration.current) return [];
-      const sources: typeof startSourcesRef.current = {};
-      const tasks = rows.map((row) => {
-        sources[row.id] = {
-          id: row.sourceSessionId,
-          title: row.sourceTitle,
-          workspacePath,
-          reply: row.reply,
-        };
-        return {
-          id: row.id,
-          title: row.title,
-          prompt: row.prompt,
-          ...(row.why ? { why: row.why } : {}),
-          sourceTitle: row.sourceTitle,
-        };
-      });
-      startSourcesRef.current = sources;
-      return tasks;
-    },
-    [],
-  );
-
   const dismissTask = useCallback(
     (task: ChatTaskSuggestion) =>
       update((current) => ({
@@ -273,50 +217,18 @@ export function useTaskHandoff({
     [update],
   );
 
-  const startTaskSuggestions: ChatStartTaskSuggestionsSource = {
-    load: loadStartSuggestions,
-    onStart: (task, choice) => {
-      const source = startSourcesRef.current[task.id];
-      if (!source) {
-        notify(
-          "command-failed",
-          "Task not started",
-          "That suggestion is no longer available.",
-        );
-        return;
-      }
-      void startTask(
-        {
-          id: source.id,
-          title: source.title,
-          workspacePath: source.workspacePath,
-        },
-        {
-          task,
-          start: { ...choice, prompt: task.prompt, includeContext: true },
-          reply: source.reply,
-        },
-      ).then((sessionId) => {
-        if (sessionId) selectSession(sessionId);
-      });
-    },
-    onDismiss: dismissTask,
-  };
-
   const chatProps = (
     session?: Session,
   ): {
     taskSuggestions?: ChatTaskSuggestionHandlers;
     taskOrigin?: ChatTaskOrigin;
-    startTaskSuggestions?: ChatStartTaskSuggestionsSource;
   } => {
-    if (!session) return { startTaskSuggestions };
+    if (!session) return {};
     const origin = stored.origins[session.id];
     const source = origin
       ? sessions.find((item) => item.id === origin.sourceSessionId)
       : undefined;
     return {
-      startTaskSuggestions,
       taskSuggestions: {
         statusFor: (taskId) => {
           const status = stored.tasks[taskId];

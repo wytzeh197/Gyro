@@ -23,11 +23,12 @@ const events = [
     label: "node scripts/check-theme.mjs",
     note: "Exit code: 1\nError: Chromium executable was not found.\n<test-output> is plain text.",
   }),
-  event("command-passed", {
-    kind: "provider-activity", activityKind: "command", status: "done",
-    label: "node scripts/check-theme.mjs",
-  }),
 ];
+// With nothing finished, the failed calls stand on their own.
+if (query.get("state") !== "failed") events.push(event("command-passed", {
+  kind: "provider-activity", activityKind: "command", status: "done",
+  label: "node scripts/check-theme.mjs",
+}));
 if (query.get("state") === "running") events.push(event("running", {
   kind: "provider-activity", activityKind: "command", status: "running",
   label: "node scripts/check-focus.mjs",

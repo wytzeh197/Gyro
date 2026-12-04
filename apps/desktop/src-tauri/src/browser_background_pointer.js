@@ -69,7 +69,7 @@
       hoverAt(x, y, target);
       return { ok: true };
     }
-    if (!["hover", "click", "secondary-click", "drag"].includes(action))
+    if (!["hover", "click", "double-click", "secondary-click", "drag"].includes(action))
       return { ok: false, error: "unsupported browser pointer action" };
     const points =
       action === "drag"
@@ -257,6 +257,21 @@
             x,
             y,
           );
+          if (action === "double-click") {
+            // The first click can rerender the page or reveal a blocked target.
+            const error = check(x, y);
+            if (error || document.elementFromPoint(x, y) !== target)
+              return {
+                ok: false,
+                error:
+                  error ||
+                  "the first click ran, then the target changed; observe the page before retrying",
+              };
+            for (const type of ["pointerdown", "mousedown"])
+              sendButton(target, type, x, y, 1);
+            for (const type of ["pointerup", "mouseup", "click", "dblclick"])
+              sendButton(target, type, x, y);
+          }
         }
         if (nativeRange && target.value !== initialValue)
           target.dispatchEvent(new window.Event("change", { bubbles: true }));

@@ -7,7 +7,7 @@ pub mod transfer;
 #[cfg(test)]
 mod transfer_tests;
 pub const VERSION: &str = "3.0.0";
-pub const POLICY: &str = "2026-11-07-v2";
+pub const POLICY: &str = "2026-11-30-v3";
 pub const LEGACY_POLICY: &str = "2026-11-06-v1";
 pub fn supported_policy(value: &str) -> bool {
     value == POLICY || value == LEGACY_POLICY

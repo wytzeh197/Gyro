@@ -40,6 +40,10 @@ for (const [key, value] of Object.entries({
     "apps/desktop/src-tauri/src/browser_pointer_feedback.js",
     "utf8",
   ),
+  native_pointer: await readFile(
+    "apps/desktop/src-tauri/src/browser_native_pointer.js",
+    "utf8",
+  ),
   background_pointer: await readFile(
     "apps/desktop/src-tauri/src/browser_background_pointer.js",
     "utf8",

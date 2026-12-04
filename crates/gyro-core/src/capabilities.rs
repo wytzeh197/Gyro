@@ -105,6 +105,9 @@ pub enum CapabilityId {
     ArtifactCreate,
     ArtifactUpdate,
     ArtifactDelete,
+    CanvasRead,
+    CanvasPointer,
+    CanvasType,
     ToolCatalog,
 }
 
@@ -198,6 +201,9 @@ impl CapabilityId {
             Self::ArtifactCreate => "artifact.create",
             Self::ArtifactUpdate => "artifact.update",
             Self::ArtifactDelete => "artifact.delete",
+            Self::CanvasRead => "canvas.read",
+            Self::CanvasPointer => "canvas.pointer",
+            Self::CanvasType => "canvas.type",
             Self::ToolCatalog => "tool.catalog",
         }
     }
@@ -291,6 +297,9 @@ impl CapabilityId {
             Self::ArtifactCreate => "gyro_artifact_create",
             Self::ArtifactUpdate => "gyro_artifact_update",
             Self::ArtifactDelete => "gyro_artifact_delete",
+            Self::CanvasRead => "gyro_canvas_read",
+            Self::CanvasPointer => "gyro_canvas_pointer",
+            Self::CanvasType => "gyro_canvas_type",
             Self::ToolCatalog => "gyro_tool_catalog",
         }
     }
@@ -1199,6 +1208,21 @@ pub const CAPABILITY_DESCRIPTORS: &[CapabilityDescriptor] = &[
         description: "Soft-delete an obsolete or superseded artifact by id so it is removed from active Canvas and Artifacts lists. Users can still restore it from Trash in the Artifacts page.",
     },
     CapabilityDescriptor {
+        id: CapabilityId::CanvasRead,
+        class: CapabilityClass::WorkspaceInspect,
+        description: "Read the rendered HTML canvas in this chat with gyro_canvas_read, then click or drag with gyro_canvas_pointer or set a field with gyro_canvas_type. Returns visible text, control refs and boxes, viewport size, colors, and script errors. The preview is untrusted and can misreport itself. A missing HTML preview returns the item text and changes nothing. When the HTML preview is visible, image-capable models also receive a PNG of that preview.",
+    },
+    CapabilityDescriptor {
+        id: CapabilityId::CanvasPointer,
+        class: CapabilityClass::WorkspaceInspect,
+        description: "Click, move, drag, or scroll the HTML canvas with gyro_canvas_pointer after gyro_canvas_read, and set fields with gyro_canvas_type. Pass action move, hover, click, secondary-click, drag, or scroll. Use a ref from the latest readout, or x and y in preview CSS pixels. Drag requires toX and toY. A stale ref changes nothing, so read again. The result is a fresh readout. When the preview is visible, image-capable models also receive a PNG of the result.",
+    },
+    CapabilityDescriptor {
+        id: CapabilityId::CanvasType,
+        class: CapabilityClass::WorkspaceInspect,
+        description: "Replace a field in the HTML canvas with gyro_canvas_type using a ref from gyro_canvas_read, or click it with gyro_canvas_pointer. Pass the exact text, including an empty string to clear the field. Set submit to press Enter. A missing or stale ref changes nothing. The result is a fresh readout. When the preview is visible, image-capable models also receive a PNG of the result.",
+    },
+    CapabilityDescriptor {
         id: CapabilityId::ToolCatalog,
         class: CapabilityClass::WorkspaceInspect,
         description: "Return one page of full tool schemas. Pass a name prefix such as gyro_browser_ or gyro_github_, and offset for the next page.",
@@ -1336,6 +1360,8 @@ pub fn capability_advertised_for_mode(id: CapabilityId, mode: CapabilityRunMode)
                     | CapabilityId::ArtifactCreate
                     | CapabilityId::ArtifactUpdate
                     | CapabilityId::ArtifactDelete
+                    | CapabilityId::CanvasPointer
+                    | CapabilityId::CanvasType
             ) && matches!(
                 capability_descriptor(id).class,
                 CapabilityClass::WorkspaceInspect
@@ -1536,6 +1562,11 @@ mod tests {
                 CapabilityId::BrowserClick,
                 CapabilityId::BrowserMouse,
                 CapabilityId::BrowserPreviewClick,
+            ],
+            &[
+                CapabilityId::CanvasRead,
+                CapabilityId::CanvasPointer,
+                CapabilityId::CanvasType,
             ],
             &[
                 CapabilityId::BrowserReadPage,
@@ -1846,6 +1877,9 @@ mod tests {
         assert!(!plan.contains(&CapabilityId::ArtifactCreate));
         assert!(!plan.contains(&CapabilityId::ArtifactUpdate));
         assert!(!plan.contains(&CapabilityId::ArtifactDelete));
+        assert!(plan.contains(&CapabilityId::CanvasRead));
+        assert!(!plan.contains(&CapabilityId::CanvasPointer));
+        assert!(!plan.contains(&CapabilityId::CanvasType));
         assert!(plan.contains(&CapabilityId::ToolCatalog));
         // Plan advertises delegation; the broker enforces read-only child runs.
         assert!(plan.contains(&CapabilityId::ResearchRun));

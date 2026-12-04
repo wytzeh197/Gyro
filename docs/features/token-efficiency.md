@@ -197,8 +197,12 @@ Compare discovery, retries and cache behavior before enabling it.
   history, user messages, and task records remain outside the system prompt.
   Cache options are confined to the official OpenAI endpoint, based on the
   [documented Chat Completions controls](https://developers.openai.com/api/docs/guides/prompt-caching).
-  OpenRouter's `anthropic/` routes get the
-  [documented automatic cache marker](https://openrouter.ai/docs/features/prompt-caching).
+  On GPT-5.6 and later, an opening request marks the instruction text and leaves
+  the user message out of the cache write, because those models bill a cache
+  write at 1.25× input. A tool round keeps that same instruction marker and
+  uses implicit caching so the appended transcript can be read back. The
+  instruction text itself is unchanged. OpenRouter's `anthropic/` routes get the
+  [documented automatic cache marker](https://openrouter.ai/docs/guides/best-practices/prompt-caching).
   That marker has only offline test coverage so far; it has not been sent to a
   live OpenRouter route, and a rejected marker would fail the request.
   Generic gateways are never assumed to support them. Native histories are not
@@ -293,10 +297,15 @@ The following controls keep the selected model and reasoning effort:
   advisory while the live meter continues to report exact counts. Qualification
   uses `confirmedPrefixReuses`, which requires two completed requests with the
   same preceding messages and tool settings. Provider-reported cache reads are
-  measured separately. The switch applies to the owned API loop.
+  measured separately. The switch applies to the owned API loop. HTTPS routes
+  with a documented prompt cache do this without the switch, because rewriting
+  an earlier tool result makes the provider miss the cache and bill the whole
+  transcript again. The model still sees that evidence. Ollama, unknown
+  gateways, and a harness route with `stableApiPrefix: false` keep the
+  per-round retirement. Context efficiency has to be enabled, which it is by default.
 
-These controls require `enabled`. Repeated-work detection and stable API prefixes
-remain opt-in and have not qualified for default promotion. The fresh-read
+These controls require `enabled`. Repeated-work detection and the manual stable
+API prefix switch remain opt-in. The fresh-read
 default was increased on 2026-11-11 to avoid fragmenting ordinary source reads;
 this is a bounded payload policy, not a measured provider-cost reduction.
 Existing nonzero read-window overrides are preserved. Zero stays omitted from

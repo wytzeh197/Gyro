@@ -47,7 +47,7 @@ const helpArticleGroups: { label: string; articles: HelpArticle[] }[] = [
       {
         title: "What does Approve for Me allow?",
         answer:
-          "Lets routine work run without asking each time, while riskier actions still ask. In-project file edits Gyro applies itself go through on every provider. Codex stays in the project sandbox: commands that leave it are blocked and edits outside it still ask. Claude, Grok, Kimi, and Antigravity run routine edits and safe commands in their auto modes; anything they escalate still asks. Cursor works in its sandbox and asks before leaving it. OpenCode edits and reads the project freely and asks for shell commands, web access, and paths outside the project. Gemini works inside its sandbox, and Gyro approves its other requests for you. Ollama and the other API providers run bounded workspace commands, tasks, tests, terminals, and in-project file edits without prompts; HTTPS commands, deletes, and Git commits still ask.",
+          "Runs routine project work without asking each time across every provider, while high-risk actions still ask. In-project file changes (edits, creates, renames, moves, deletes, undo, local Git commits), opening folders, bounded and declared HTTPS commands, tasks, tests, terminals, web fetch, browser checks, and non-sensitive reads outside the workspace run without prompts. Sensitive files (.env, credentials, live unsaved editor buffers), writes or deletes outside the workspace, external side effects (GitHub writes, git push, package publishing), and system or destructive shell commands still ask. Explicit project denials and Plan/Council limits still apply.",
       },
       {
         title: "What does Full Access allow?",
@@ -57,7 +57,7 @@ const helpArticleGroups: { label: string; articles: HelpArticle[] }[] = [
       {
         title: "Where can I change permissions?",
         answer:
-          "Use the approval menu in the composer to choose a mode. Open Settings → Permissions for individual controls. Provider restrictions and operating-system permissions can still apply.",
+          "Open Settings → Permissions to choose the default access mode for new chats or adjust individual approval switches. Use the approval menu in a chat's composer to override permissions for that chat only. Provider restrictions and operating-system permissions can still apply.",
         section: "permissions",
       },
     ],

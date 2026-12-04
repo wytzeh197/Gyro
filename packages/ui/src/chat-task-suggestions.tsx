@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CornerDownRight,
   Gauge,
   X,
 } from "./icons";
@@ -82,21 +81,6 @@ export type ChatTaskOrigin = {
 };
 
 export const MAX_CHAT_TASK_SUGGESTIONS = 2;
-/** Pending rows under the new-chat composer. */
-export const MAX_START_TASK_SUGGESTIONS = 3;
-
-/** A suggestion still waiting in one of the project's recent chats. */
-export type ChatStartTaskSuggestion = ChatTaskSuggestion & {
-  sourceTitle: string;
-};
-
-/** Pending suggestions offered again under the new-chat composer. */
-export type ChatStartTaskSuggestionsSource = {
-  /** Newest first; resolves empty when there is nothing to offer. */
-  load: (workspacePath: string) => Promise<ChatStartTaskSuggestion[]>;
-  onStart: (task: ChatStartTaskSuggestion, choice: ChatTaskModelChoice) => void;
-  onDismiss: (task: ChatStartTaskSuggestion) => void;
-};
 
 export const ChatTaskSuggestionsContext = createContext<
   ChatTaskSuggestionsController | undefined
@@ -190,80 +174,6 @@ export function ChatTaskSuggestions({
           />
         );
       })}
-    </section>
-  );
-}
-
-/**
- * Tasks earlier replies in this project suggested and nobody started yet,
- * under the new-chat composer. A row starts the task in a chat of its own
- * on the model and effort the composer above shows.
- */
-export function ChatStartTaskSuggestions({
-  choice,
-  source,
-  workspacePath,
-}: {
-  choice?: ChatTaskModelChoice;
-  source: ChatStartTaskSuggestionsSource;
-  workspacePath: string;
-}) {
-  const { load } = source;
-  const [tasks, setTasks] = useState<ChatStartTaskSuggestion[]>([]);
-  useEffect(() => {
-    let current = true;
-    setTasks([]);
-    load(workspacePath).then(
-      (items) => {
-        if (current) setTasks(items);
-      },
-      () => undefined,
-    );
-    return () => {
-      current = false;
-    };
-  }, [load, workspacePath]);
-
-  const shown = tasks.slice(0, MAX_START_TASK_SUGGESTIONS);
-  if (shown.length === 0 || !choice) return null;
-  const remove = (task: ChatStartTaskSuggestion) =>
-    setTasks((items) => items.filter((item) => item.id !== task.id));
-  return (
-    <section aria-label="Suggested tasks" className="gyro-start-tasks">
-      {shown.map((task) => (
-        <div className="gyro-start-task" key={task.id}>
-          <button
-            className="gyro-start-task-main"
-            onClick={() => {
-              remove(task);
-              source.onStart(task, choice);
-            }}
-            title={[task.sourceTitle, task.why ?? task.prompt]
-              .filter(Boolean)
-              .join(" \u2014 ")}
-            type="button"
-          >
-            <CornerDownRight
-              aria-hidden="true"
-              className="gyro-start-task-arrow"
-              size={15}
-              strokeWidth={1}
-            />
-            <span className="gyro-start-task-title">{task.title}</span>
-          </button>
-          <button
-            aria-label={`Dismiss "${task.title}"`}
-            className="gyro-start-task-dismiss"
-            onClick={() => {
-              remove(task);
-              source.onDismiss(task);
-            }}
-            type="button"
-          >
-            <X aria-hidden="true" size={13} />
-          </button>
-        </div>
-      ))}
     </section>
   );
 }

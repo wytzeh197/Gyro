@@ -5,8 +5,8 @@
 // (GYRO_LSP_SMOKE=1), and fails unless both harnesses write an ok report.
 // Both harnesses are #[cfg(debug_assertions)]-only in lib.rs, so the report
 // files double as proof that the env-gated paths still exist and run.
-// OS mouse acceptance requires an unlocked interactive desktop. A locked Mac
-// fails the production foreground guard; do not disable it to make smoke pass.
+// The browser smoke runs as a background app: pointer input must work without
+// activating Gyro or taking the person's mouse and keyboard focus.
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -53,11 +53,15 @@ if (!existsSync(appPath)) {
   process.exit(1);
 }
 
-const fixture = await readFile(
-  resolve(repoRoot, "scripts/fixtures/browser-observation.html"),
-);
+const fixtures = new Map();
+for (const name of ["browser-observation.html", "browser-native-input.html"])
+  fixtures.set(
+    `/${name}`,
+    await readFile(resolve(repoRoot, "scripts/fixtures", name)),
+  );
 const server = createServer((request, response) => {
-  if (request.url?.split("?")[0] !== "/browser-observation.html") {
+  const fixture = fixtures.get(request.url?.split("?")[0]);
+  if (!fixture) {
     response.writeHead(404);
     response.end();
     return;

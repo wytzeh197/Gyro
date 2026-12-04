@@ -9,30 +9,35 @@ use std::{
     sync::OnceLock,
 };
 
-static REDACTION_PATTERNS: OnceLock<[Regex; 10]> = OnceLock::new();
+fn pattern_sources() -> &'static [&'static str] {
+    &[
+        r"sk-[A-Za-z0-9_-]{20,}",
+        r#"(?i)(\"(?:api[_-]?key|token|secret|password)\"\s*:\s*\")[^\"]+"#,
+        r#"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['"]?[^'"\s]+"#,
+        r"(?i)(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+",
+        // Token families that carry no `key=value` or JSON shape, so the
+        // generic patterns above never see them. They reach the model
+        // through tool output, previews, and error text.
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+        r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
+        r"\bAIza[0-9A-Za-z_-]{35}\b",
+        r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b",
+        r"\bxai-[A-Za-z0-9]{20,}\b",
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+        r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{16,}|sb_secret_[A-Za-z0-9_-]{16,})\b",
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        r#"(?i)((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:\s/'"]+:)[^@\s/'"]+(@)"#,
+    ]
+}
 
-fn redaction_patterns() -> &'static [Regex; 10] {
+static REDACTION_PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
+
+fn redaction_patterns() -> &'static [Regex] {
     REDACTION_PATTERNS.get_or_init(|| {
-        [
-            Regex::new(r"sk-[A-Za-z0-9_-]{20,}").expect("valid redaction regex"),
-            Regex::new(r#"(?i)(\"(?:api[_-]?key|token|secret|password)\"\s*:\s*\")[^\"]+"#)
-                .expect("valid redaction regex"),
-            Regex::new(r#"(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*['"]?[^'"\s]+"#)
-                .expect("valid redaction regex"),
-            Regex::new(r"(?i)(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+")
-                .expect("valid redaction regex"),
-            // Token families that carry no `key=value` or JSON shape, so the
-            // generic patterns above never see them. They reach the model
-            // through tool output, previews, and error text.
-            Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
-                .expect("valid redaction regex"),
-            Regex::new(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b").expect("valid redaction regex"),
-            Regex::new(r"\bAIza[0-9A-Za-z_-]{35}\b").expect("valid redaction regex"),
-            Regex::new(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b").expect("valid redaction regex"),
-            Regex::new(r"\bxai-[A-Za-z0-9]{20,}\b").expect("valid redaction regex"),
-            Regex::new(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-                .expect("valid redaction regex"),
-        ]
+        pattern_sources()
+            .iter()
+            .map(|pattern| Regex::new(pattern).expect("valid redaction regex"))
+            .collect()
     })
 }
 
@@ -145,27 +150,7 @@ pub fn redact_secrets(input: &str) -> String {
 }
 
 pub fn redact_secrets_cow(input: &str) -> Cow<'_, str> {
-    let mut current = Cow::Borrowed(input);
-    for regex in redaction_patterns() {
-        if !regex.is_match(current.as_ref()) {
-            continue;
-        }
-        current = Cow::Owned(
-            regex
-                .replace_all(current.as_ref(), |caps: &regex::Captures<'_>| {
-                    if caps.len() > 1 {
-                        format!(
-                            "{}[REDACTED]",
-                            caps.get(1).map(|m| m.as_str()).unwrap_or("")
-                        )
-                    } else {
-                        "[REDACTED]".to_string()
-                    }
-                })
-                .into_owned(),
-        );
-    }
-    current
+    replace_secrets(input, false)
 }
 
 /// Mask secrets without moving the editor positions of the surrounding text.
@@ -176,6 +161,10 @@ pub fn redact_secrets_preserving_positions(input: &str) -> String {
 }
 
 pub fn redact_secrets_preserving_positions_cow(input: &str) -> Cow<'_, str> {
+    replace_secrets(input, true)
+}
+
+fn replace_secrets(input: &str, preserve_positions: bool) -> Cow<'_, str> {
     let mut current = Cow::Borrowed(input);
     for regex in redaction_patterns() {
         if !regex.is_match(current.as_ref()) {
@@ -184,27 +173,64 @@ pub fn redact_secrets_preserving_positions_cow(input: &str) -> Cow<'_, str> {
         current = Cow::Owned(
             regex
                 .replace_all(current.as_ref(), |caps: &regex::Captures<'_>| {
-                    let matched = caps.get(0).expect("redaction match").as_str();
-                    let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-                    let mut masked = prefix.to_owned();
-                    for character in matched[prefix.len()..].chars() {
-                        if matches!(character, '\n' | '\r') {
-                            masked.push(character);
-                        } else if character.len_utf16() == 2 {
-                            // Keep surrogate pairs atomic: two ASCII masks
-                            // would permit a chunk to split within the source
-                            // character's two-column width.
-                            masked.push('🔒');
-                        } else {
-                            masked.push('*');
-                        }
+                    if preserve_positions {
+                        mask_preserving_positions(caps)
+                    } else {
+                        mask_secret(caps)
                     }
-                    masked
                 })
                 .into_owned(),
         );
     }
     current
+}
+
+fn mask_secret(caps: &regex::Captures<'_>) -> String {
+    if caps.len() > 1 {
+        let mut out = caps.get(1).map(|m| m.as_str()).unwrap_or("").to_string();
+        out.push_str("[REDACTED]");
+        if let Some(suffix) = caps.get(2) {
+            out.push_str(suffix.as_str());
+        }
+        out
+    } else {
+        "[REDACTED]".to_string()
+    }
+}
+
+fn mask_preserving_positions(caps: &regex::Captures<'_>) -> String {
+    let matched = caps.get(0).expect("redaction match").as_str();
+    let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    let suffix = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+    let end = matched.len().saturating_sub(suffix.len());
+    let secret = if prefix.len() <= end
+        && matched.is_char_boundary(prefix.len())
+        && matched.is_char_boundary(end)
+    {
+        &matched[prefix.len()..end]
+    } else {
+        matched
+    };
+    let mut masked = if secret.len() == matched.len() {
+        String::new()
+    } else {
+        prefix.to_owned()
+    };
+    for character in secret.chars() {
+        if matches!(character, '\n' | '\r') {
+            masked.push(character);
+        } else if character.len_utf16() == 2 {
+            // Keep surrogate pairs atomic: two ASCII masks would permit a
+            // chunk to split within the source character's two-column width.
+            masked.push('🔒');
+        } else {
+            masked.push('*');
+        }
+    }
+    if secret.len() != matched.len() {
+        masked.push_str(suffix);
+    }
+    masked
 }
 
 #[cfg(test)]
@@ -264,6 +290,32 @@ mod tests {
             assert!(!masked.contains(&token[..12]), "{masked}");
             assert_eq!(source.encode_utf16().count(), masked.encode_utf16().count());
         }
+    }
+
+    #[test]
+    fn redacts_payment_keys_private_keys_and_database_urls() {
+        let stripe = format!("sk_live_{}", "a".repeat(24));
+        let webhook = format!("whsec_{}", "b".repeat(24));
+        let supabase = format!("sb_secret_{}", "c".repeat(24));
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEsecret\n-----END PRIVATE KEY-----";
+        let database = "postgres://app:super-secret-value@db.internal:5432/gyro";
+        for secret in [&stripe, &webhook, &supabase] {
+            let redacted = redact_secrets(&format!("value={secret} end"));
+            assert!(redacted.contains("[REDACTED]"), "{redacted}");
+            assert!(!redacted.contains(&secret[..12]), "{redacted}");
+        }
+        let redacted = redact_secrets(pem);
+        assert!(!redacted.contains("MIIEsecret"), "{redacted}");
+        let redacted = redact_secrets(database);
+        assert_eq!(redacted, "postgres://app:[REDACTED]@db.internal:5432/gyro");
+        let masked = redact_secrets_preserving_positions(database);
+        assert!(!masked.contains("super-secret-value"), "{masked}");
+        assert_eq!(
+            database.encode_utf16().count(),
+            masked.encode_utf16().count()
+        );
+        assert!(masked.contains("postgres://app:"));
+        assert!(masked.contains("@db.internal"));
     }
 
     #[test]

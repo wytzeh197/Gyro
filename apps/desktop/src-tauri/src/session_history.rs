@@ -19,6 +19,9 @@ pub(super) struct SessionEventsReadResult {
     pub(super) has_more_before: bool,
     pub(super) revision: Option<String>,
     pub(super) unchanged: bool,
+    /// Incomplete answer text still held for a reload. Not part of the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) live_partials: Vec<SessionEvent>,
 }
 
 pub(super) fn read_session_events_blocking(
@@ -47,6 +50,7 @@ pub(super) fn read_session_events_blocking(
             has_more_before: page.has_more_before,
             revision: None,
             unchanged: false,
+            live_partials: Vec::new(),
         });
     }
     read_session_events_with_revision(
@@ -79,6 +83,7 @@ fn read_session_events_with_revision(
             has_more_before: false,
             revision: Some(before),
             unchanged: true,
+            live_partials: Vec::new(),
         });
     }
     // Legacy full_history callers force a fresh page, never an unbounded
@@ -110,12 +115,14 @@ fn read_session_events_from_store(
     let has_more_before = content_events >= max_recent_events;
     recover_pending_approvals(store, session_id, &mut events)?;
     annotate_pending_line_counts(store, &mut events);
+    let live_partials = store.live_partial_events(session_id)?;
     Ok(SessionEventsReadResult {
         events,
         context_events,
         has_more_before,
         revision: None,
         unchanged: false,
+        live_partials,
     })
 }
 

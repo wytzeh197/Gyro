@@ -690,12 +690,16 @@ pub(crate) fn handle_desktop_provider_approval_request(
         config.require_command_approval,
         config.require_file_edit_approval,
     );
-    // Claude `auto` already approved the safe set. A prompt that still arrives
-    // is outside that set, so Approve for Me asks instead of allowing it.
-    let required = if posture == gyro_core::ApprovalPosture::ApproveForMe
-        && gyro_core::approve_for_me_keeps_escalations("anthropic")
-    {
-        true
+    // Under Approve for Me, routine / in-workspace / non-sensitive read
+    // requests are auto-approved; only high-risk actions (sensitive files,
+    // writes outside workspace, external pushes/publishes, or system/destructive
+    // commands) show an approval card.
+    let required = if posture == gyro_core::ApprovalPosture::ApproveForMe {
+        gyro_core::approve_for_me_claude_request_requires_prompt(
+            &request.tool_name,
+            &request.input,
+            &workspace,
+        )
     } else {
         match approval_type {
             "command" => config.require_command_approval,

@@ -13,6 +13,25 @@ const COMPANION_MOTION_MS = 160;
 /** Native child views cannot be clipped or faded by the dock's CSS. */
 export const CompanionMotionContext = createContext(false);
 
+/** Focus the Show companion control that is actually on screen.
+ *  The title-strip copy replaces the header one while the sidebar is hidden,
+ *  and querySelector still matches a display:none button. */
+export function focusVisibleCompanionOpener(
+  root: ParentNode | null | undefined,
+) {
+  const candidates = [
+    ...(root?.querySelectorAll<HTMLElement>(
+      'button[aria-label="Show companion"]',
+    ) ?? []),
+    ...document.querySelectorAll<HTMLElement>(
+      '.gyro-titlebar-side-panel[aria-label="Show companion"]',
+    ),
+  ];
+  candidates
+    .find((node) => node.getClientRects().length > 0)
+    ?.focus({ preventScroll: true });
+}
+
 /** Keep the selected tool alive for its exit, without delaying logical close. */
 export function useCompanionPresence<T>(
   current: T | undefined,
@@ -50,11 +69,7 @@ export function useCompanionMotion(
     if (!open && dock.contains(document.activeElement)) {
       const active = document.activeElement;
       if (active instanceof HTMLElement) active.blur();
-      dock.parentElement
-        ?.querySelector<HTMLElement>(
-          '.gyro-chat-surface-controls button[aria-label="Show companion"]',
-        )
-        ?.focus({ preventScroll: true });
+      focusVisibleCompanionOpener(dock.parentElement);
     }
 
     const changed = previousOpen.current !== open;

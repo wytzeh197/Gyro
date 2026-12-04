@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { SegmentedControl } from "./primitives/controls";
+import { Button } from "./primitives/button";
 import { RotateCcw } from "./icons";
 import { canvasPreviewDocument } from "./canvas-preview";
 
@@ -7,10 +8,12 @@ export function CanvasPreview({
   content,
   title,
   artifact = false,
+  frameRef,
 }: {
   content: string;
   title: string;
   artifact?: boolean;
+  frameRef?: React.Ref<HTMLIFrameElement>;
 }) {
   const [size, setSize] = useState("responsive");
   const [restart, setRestart] = useState(0);
@@ -53,16 +56,18 @@ export function CanvasPreview({
             </select>
           </>
         )}
-        <button
-          className={artifact ? "gyro-artifact-toolbar-action" : undefined}
-          type="button"
+        <Button
+          leading={artifact ? <RotateCcw aria-hidden="true" /> : undefined}
           onClick={() => setRestart((value) => value + 1)}
+          size="sm"
+          variant="outline"
         >
-          {artifact && <RotateCcw size={13} />} Restart
-        </button>
+          Restart
+        </Button>
       </div>
       <div className="gyro-canvas-preview-stage">
         <iframe
+          ref={frameRef}
           key={content + restart}
           title={title + " preview"}
           src={src}

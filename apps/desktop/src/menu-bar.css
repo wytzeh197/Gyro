@@ -16,34 +16,32 @@
   /* Geometry — mirrored by popover_height() in menu_bar.rs. Declared here, not
      on the card, because .gyro-menu-bar-shell is the card's parent and has to
      read the gutters too. */
-  --menu-gutter-top: 8px;
-  --menu-gutter-x: 16px;
-  --menu-gutter-bottom: 24px;
-  --menu-header: 44px;
-  --menu-row: 52px;
+  --menu-gutter-top: 6px;
+  --menu-gutter-x: 20px;
+  --menu-gutter-bottom: 28px;
+  --menu-header: 42px;
+  --menu-row: 54px;
   --menu-approval: 92px;
   --menu-question: 100px;
-  --menu-control: 28px;
-  --menu-action-height: 32px;
-  --menu-brand-text: 16px;
-  --menu-status-dot: 8px;
-  --menu-stop-glyph: 12px;
+  --menu-control: 26px;
+  --menu-action-height: 30px;
+  --menu-brand-text: 14px;
+  --menu-status-dot: 6px;
+  --menu-stop-glyph: 10px;
   --menu-overflow: 32px;
-  --menu-footer: 40px;
+  --menu-footer: 38px;
   --menu-inset: 14px;
   --menu-gap: 10px;
-  --menu-tile: 24px;
-  --menu-glyph: 16px;
-  --menu-provider-mark: 19px;
-  --menu-stop: 36px;
-  /* Corners track the app's xl/md/sm ladder in packages/ui/src/styles.css.
-     Kept as literals because this popover is its own window surface; retune
-     them with the ladder so the menu bar never drifts from the app. */
-  --menu-radius: 10px;
-  --menu-radius-sm: 6px;
-  --menu-radius-xs: 4px;
+  --menu-tile: 18px;
+  --menu-glyph: 15px;
+  --menu-provider-mark: 18px;
+  --menu-stop: 34px;
+  /* Native macOS popover corner ladder. */
+  --menu-radius: 12px;
+  --menu-radius-sm: 7px;
+  --menu-radius-xs: 5px;
 
-  /* Type — three sizes, three weights, nothing else. */
+  /* Type — crisp, compact macOS menu bar scale. */
   --menu-text-lg: 14px;
   --menu-text-md: 13px;
   --menu-text-sm: 12px;
@@ -54,6 +52,7 @@
     "cv05" 1,
     "cv11" 1,
     "calt" 1;
+  -webkit-font-smoothing: antialiased;
 }
 
 :root[data-surface="menu-bar"][data-theme="light"] {
@@ -86,13 +85,16 @@
 
 .gyro-menu-bar-popover {
   /* Colour — themed; the light block below re-declares only these. */
-  --menu-bg: #161617;
-  --menu-border: rgba(255, 255, 255, 0.11);
-  --menu-rule: var(--gyro-border);
-  --menu-copy: #f4f4f5;
-  --menu-muted: #b4b4b9;
-  --menu-hover: rgba(255, 255, 255, 0.065);
-  --menu-pressed: rgba(255, 255, 255, 0.095);
+  --menu-bg: #1a1a1c;
+  --menu-border: rgba(255, 255, 255, 0.12);
+  --menu-rule: rgba(255, 255, 255, 0.07);
+  --menu-inset-highlight: rgba(255, 255, 255, 0.06);
+  --menu-stop-border: rgba(255, 255, 255, 0.09);
+  --menu-copy: #f5f5f7;
+  --menu-muted: #98989f;
+  --menu-faint: #7c7c85;
+  --menu-hover: rgba(255, 255, 255, 0.055);
+  --menu-pressed: rgba(255, 255, 255, 0.09);
   --menu-neutral: #77818c;
   --menu-accent: #6f9df4;
   --menu-warn: #e4aa52;
@@ -105,10 +107,11 @@
   background: var(--menu-bg);
   border: 1px solid var(--menu-border);
   border-radius: var(--menu-radius);
-  /* Reach: 20px below, 14px sideways, 8px above — each within its gutter. */
+  /* Reach fits cleanly inside the 20px side / 28px bottom transparent gutter. */
   box-shadow:
-    0 6px 14px rgba(0, 0, 0, 0.34),
-    0 2px 4px rgba(0, 0, 0, 0.2);
+    0 12px 26px rgba(0, 0, 0, 0.44),
+    0 2px 6px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 var(--menu-inset-highlight);
   color: var(--menu-copy);
   display: grid;
   grid-template-rows: calc(var(--menu-header) - 1px) minmax(0, 1fr) auto;
@@ -117,12 +120,16 @@
 }
 
 :root[data-surface="menu-bar"][data-theme="light"] .gyro-menu-bar-popover {
-  --menu-bg: #fdfdfd;
-  --menu-border: rgba(20, 27, 34, 0.13);
-  --menu-copy: #171b20;
-  --menu-muted: #535b66;
-  --menu-hover: rgba(24, 30, 37, 0.06);
-  --menu-pressed: rgba(24, 30, 37, 0.09);
+  --menu-bg: #fcfcfd;
+  --menu-border: rgba(20, 27, 34, 0.12);
+  --menu-rule: rgba(20, 27, 34, 0.07);
+  --menu-inset-highlight: rgba(255, 255, 255, 0.9);
+  --menu-stop-border: rgba(20, 27, 34, 0.11);
+  --menu-copy: #16181d;
+  --menu-muted: #59616c;
+  --menu-faint: #7d8590;
+  --menu-hover: rgba(20, 27, 34, 0.045);
+  --menu-pressed: rgba(20, 27, 34, 0.08);
   --menu-neutral: #8a929b;
   --menu-accent: #3b6fd4;
   --menu-warn: #a8761f;
@@ -130,8 +137,9 @@
   --menu-danger: #c5514e;
 
   box-shadow:
-    0 6px 14px rgba(24, 30, 37, 0.16),
-    0 2px 4px rgba(24, 30, 37, 0.1);
+    0 12px 26px rgba(15, 23, 34, 0.14),
+    0 2px 6px rgba(15, 23, 34, 0.08),
+    inset 0 1px 0 var(--menu-inset-highlight);
 }
 
 /* Buttons are chrome-free; :where() keeps the reset at zero specificity so
@@ -142,23 +150,28 @@
   border: 0;
   color: inherit;
   font: inherit;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 /* Native compact: identity, live status and settings share one header. */
 .gyro-menu-bar-header {
   align-items: center;
   display: grid;
-  gap: var(--menu-gap);
+  gap: 8px;
   grid-template-columns: var(--menu-tile) max-content minmax(0, 1fr) var(
       --menu-control
     );
   min-width: 0;
-  padding: 0 var(--menu-inset);
+  padding: 0 10px 0 var(--menu-inset);
 }
 
 .gyro-menu-bar-header > strong {
   font-size: var(--menu-brand-text);
   font-weight: 600;
+  letter-spacing: -0.015em;
 }
 
 .gyro-menu-bar-brand-mark {
@@ -171,11 +184,13 @@
   align-items: center;
   color: var(--menu-muted);
   display: flex;
-  font-size: var(--menu-text-md);
-  gap: var(--menu-gap);
-  min-width: 0;
+  font-size: var(--menu-text-sm);
+  font-weight: 500;
+  gap: 6px;
   justify-self: end;
   max-width: 100%;
+  min-width: 0;
+  padding-right: 2px;
 }
 
 .gyro-menu-bar-status > span {
@@ -187,7 +202,8 @@
 
 .gyro-menu-bar-status > i {
   background: var(--tone);
-  border-radius: var(--menu-radius-xs);
+  border-radius: 999px;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--tone) 22%, transparent);
   flex: none;
   height: var(--menu-status-dot);
   width: var(--menu-status-dot);
@@ -214,13 +230,17 @@
 
 .gyro-menu-bar-icon-button {
   align-items: center;
-  border-radius: var(--menu-radius-xs);
-  color: var(--menu-muted);
+  border-radius: var(--menu-radius-sm);
+  color: var(--menu-faint);
   display: flex;
   height: var(--menu-control);
   justify-content: center;
   padding: 0;
   width: var(--menu-control);
+}
+
+.gyro-menu-bar-icon-button:hover {
+  color: var(--menu-copy);
 }
 
 .gyro-menu-bar-icon-button svg {
@@ -246,7 +266,11 @@
 
 .gyro-menu-bar-job-row[data-can-stop] {
   grid-template-columns: minmax(0, 1fr) var(--menu-stop);
-  padding-right: var(--menu-gap);
+  padding-right: 8px;
+}
+
+.gyro-menu-bar-job-row[data-can-stop] .gyro-menu-bar-job-main {
+  padding-right: 8px;
 }
 
 .gyro-menu-bar-job-main,
@@ -287,9 +311,10 @@
 }
 
 .gyro-menu-bar-job-copy > strong {
-  font-size: var(--menu-text-lg);
+  font-size: var(--menu-text-md);
   font-weight: 600;
-  line-height: 18px;
+  letter-spacing: -0.01em;
+  line-height: 17px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -305,7 +330,7 @@
 }
 
 .gyro-menu-bar-elapsed {
-  color: var(--menu-muted);
+  color: var(--menu-faint);
   font-size: var(--menu-text-sm);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -322,6 +347,24 @@
   width: var(--menu-glyph);
 }
 
+.gyro-menu-bar-job-main > svg,
+.gyro-menu-bar-outcome > svg,
+.gyro-menu-bar-footer svg,
+.gyro-menu-bar-overflow svg {
+  color: var(--menu-faint);
+  transition:
+    color 120ms ease,
+    transform 120ms ease;
+}
+
+.gyro-menu-bar-job-main:hover > svg,
+.gyro-menu-bar-outcome:hover > svg,
+.gyro-menu-bar-footer > button:hover svg,
+.gyro-menu-bar-overflow:hover svg {
+  color: var(--menu-copy);
+  transform: translateX(1px);
+}
+
 .gyro-menu-bar-outcome {
   border-top: 1px solid var(--menu-rule);
   height: var(--menu-row);
@@ -329,7 +372,7 @@
 
 .gyro-menu-bar-stop {
   align-self: center;
-  border: 1px solid var(--menu-border) !important;
+  border: 1px solid var(--menu-stop-border) !important;
   border-radius: var(--menu-radius-sm);
   color: var(--menu-muted);
   display: grid;
@@ -338,6 +381,11 @@
   padding: 0;
   place-items: center;
   width: var(--menu-control);
+}
+
+.gyro-menu-bar-stop:hover:not(:disabled) {
+  border-color: var(--menu-border) !important;
+  color: var(--menu-copy);
 }
 
 .gyro-menu-bar-stop svg {
@@ -379,20 +427,22 @@
 }
 
 .gyro-menu-bar-question p {
-  font-size: var(--menu-text-lg);
+  font-size: var(--menu-text-md);
 }
 
 .gyro-menu-bar-approval code {
   background: var(--menu-hover);
+  border: 1px solid var(--menu-rule);
   border-radius: var(--menu-radius-sm);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: var(--menu-text-sm);
   padding: 6px var(--menu-gap);
 }
 
 .gyro-menu-bar-actions {
   align-items: center;
   display: flex;
-  gap: var(--menu-gap);
+  gap: 8px;
 }
 
 .gyro-menu-bar-actions button {
@@ -400,12 +450,12 @@
   border: 1px solid var(--menu-border);
   border-radius: var(--menu-radius-sm);
   display: inline-flex;
-  font-size: var(--menu-text-md);
+  font-size: var(--menu-text-sm);
   font-weight: 500;
-  gap: var(--menu-gap);
+  gap: 6px;
   height: var(--menu-action-height);
   justify-content: center;
-  padding: 0 var(--menu-inset);
+  padding: 0 12px;
 }
 
 .gyro-menu-bar-actions button.is-primary {
@@ -442,7 +492,8 @@
 .gyro-menu-bar-footer > button {
   align-items: center;
   display: flex;
-  font-size: var(--menu-text-lg);
+  font-size: var(--menu-text-md);
+  font-weight: 500;
   height: 100%;
   justify-content: space-between;
   padding: 0 var(--menu-inset);

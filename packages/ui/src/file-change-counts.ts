@@ -6,9 +6,36 @@ export function isAppliedFileMutationEvent(event: SessionEvent): boolean {
   return (
     event.kind === "system-event" &&
     payload?.status === "applied" &&
-    ["gyro.mutation.v1", "gyro.provider-approval.v1"].includes(
-      String(payload.schema),
-    )
+    [
+      "gyro.mutation.v1",
+      "gyro.provider-approval.v1",
+      COMMAND_EDITS_SCHEMA,
+    ].includes(String(payload.schema))
+  );
+}
+
+/** Files the turn's shell commands changed, measured by the runner. */
+export const COMMAND_EDITS_SCHEMA = "gyro.command-edits.v1";
+
+/**
+ * Every file a command-edits receipt names. Binary and oversized files have no
+ * line counts, and still changed, so they are listed without any.
+ */
+export function commandEditFiles(
+  event: SessionEvent,
+): Array<{ path: string } & FileChangeCounts> {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  if (
+    !isAppliedFileMutationEvent(event) ||
+    payload?.schema !== COMMAND_EDITS_SCHEMA ||
+    !Array.isArray(payload.fileChanges)
+  ) {
+    return [];
+  }
+  return payload.fileChanges.flatMap((entry) =>
+    entry && typeof entry.path === "string" && entry.path.trim()
+      ? [{ path: entry.path, ...measuredFileCounts(entry) }]
+      : [],
   );
 }
 

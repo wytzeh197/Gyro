@@ -1,6 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CanvasPreview } from "../canvas-preview-view";
-import { Copy, Check, ArrowUp, ArrowDown, Globe2, FileText } from "../icons";
+import {
+  Copy,
+  Check,
+  ArrowUp,
+  ArrowDown,
+  Globe2,
+  FileText,
+  Minus,
+  Plus,
+  ScanLine,
+} from "../icons";
+import { InlineMarkdown } from "../inline-markdown";
+import { Button, IconButton } from "../primitives/button";
 import type { ArtifactCanvasFormat } from "./types";
 
 type ParsedTable = {
@@ -21,6 +33,7 @@ export function ArtifactContentRenderer({
   content,
   viewMode = "preview",
   onOpenExternalUrl,
+  frameRef,
 }: {
   kind: string;
   format?: ArtifactCanvasFormat;
@@ -29,10 +42,11 @@ export function ArtifactContentRenderer({
   content: string;
   viewMode?: "preview" | "code";
   onOpenExternalUrl?: (url: string) => void;
+  frameRef?: React.Ref<HTMLIFrameElement>;
 }) {
   if (kind === "canvas") {
     if (format === "html" && viewMode === "preview") {
-      return <CanvasPreview content={content} title={title} />;
+      return <CanvasPreview content={content} frameRef={frameRef} title={title} />;
     }
     if (format === "markdown" && viewMode === "preview") {
       return <MarkdownArtifactView content={content} />;
@@ -72,13 +86,9 @@ export function ArtifactContentRenderer({
         </div>
         {description ? <p>{description}</p> : null}
         {url && onOpenExternalUrl ? (
-          <button
-            className="gyro-artifact-action"
-            onClick={() => onOpenExternalUrl(url)}
-            type="button"
-          >
+          <Button onClick={() => onOpenExternalUrl(url)} size="sm" variant="outline">
             Open URL
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -137,8 +147,8 @@ function CodeArtifactView({
         <span>
           {lines.length} {lines.length === 1 ? "line" : "lines"}
         </span>
-        <button
-          className="gyro-artifact-icon-action"
+        <IconButton
+          label={copied ? "Copied" : "Copy source"}
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(content);
@@ -148,12 +158,12 @@ function CodeArtifactView({
               setCopied(false);
             }
           }}
-          aria-label="Copy source"
-          title="Copy source"
-          type="button"
+          size="sm"
+          title={copied ? "Copied" : "Copy source"}
+          variant="ghost"
         >
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-        </button>
+          {copied ? <Check /> : <Copy />}
+        </IconButton>
       </div>
       <pre className="gyro-artifact-code-pre">
         <code>{content}</code>
@@ -303,30 +313,8 @@ function parseMarkdownBlocks(source: string): MdBlock[] {
   return blocks;
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith("`")) {
-      parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
-    } else if (token.startsWith("**")) {
-      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("*")) {
-      parts.push(<em key={key++}>{token.slice(1, -1)}</em>);
-    }
-    lastIndex = match.index + token.length;
-  }
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-  return parts;
+function renderInlineMarkdown(text: string): React.ReactNode {
+  return <InlineMarkdown text={text} />;
 }
 
 function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
@@ -388,8 +376,7 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
         <span className="gyro-artifact-meta-pill">
           {visibleRows.length} / {table.rows.length} rows
         </span>
-        <button
-          className="gyro-artifact-action"
+        <Button
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(csv);
@@ -399,10 +386,11 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
               setCopiedCsv(false);
             }
           }}
-          type="button"
+          size="sm"
+          variant="outline"
         >
           {copiedCsv ? "Copied CSV" : "Copy CSV"}
-        </button>
+        </Button>
       </div>
       <div className="gyro-artifact-table-scroll">
         <table className="gyro-artifact-table">
@@ -448,6 +436,14 @@ function InteractiveArtifactTable({ table }: { table: ParsedTable }) {
       </div>
     </div>
   );
+}
+
+const MIN_DIAGRAM_ZOOM = 0.2;
+const MAX_DIAGRAM_ZOOM = 6;
+
+function clampDiagramZoom(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  return Math.min(MAX_DIAGRAM_ZOOM, Math.max(MIN_DIAGRAM_ZOOM, value));
 }
 
 /** Layered SVG diagram layout for structured node/edge artifacts. */
@@ -532,13 +528,168 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
     return { width, height, nodeW, nodeH, positions };
   }, [diagram]);
 
+  const stageRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef({ scale: 1, x: 24, y: 24 });
+  const [view, setView] = useState(viewRef.current);
+  const adjusted = useRef(false);
+  const drag = useRef<{
+    px: number;
+    py: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const commit = (next: { scale: number; x: number; y: number }) => {
+    viewRef.current = next;
+    setView(next);
+  };
+
+  const fit = () => {
+    const stage = stageRef.current;
+    if (!stage || stage.clientWidth < 80 || stage.clientHeight < 80) return;
+    const margin = 48;
+    const scale = clampDiagramZoom(
+      Math.min(
+        (stage.clientWidth - margin) / layout.width,
+        (stage.clientHeight - margin) / layout.height,
+      ),
+    );
+    commit({
+      scale,
+      x: (stage.clientWidth - layout.width * scale) / 2,
+      y: (stage.clientHeight - layout.height * scale) / 2,
+    });
+  };
+
+  const zoomBy = (factor: number) => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    adjusted.current = true;
+    const current = viewRef.current;
+    const scale = clampDiagramZoom(current.scale * factor);
+    const cx = stage.clientWidth / 2;
+    const cy = stage.clientHeight / 2;
+    const ratio = scale / current.scale;
+    commit({
+      scale,
+      x: cx - (cx - current.x) * ratio,
+      y: cy - (cy - current.y) * ratio,
+    });
+  };
+
+  const actualSize = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    adjusted.current = true;
+    commit({
+      scale: 1,
+      x: (stage.clientWidth - layout.width) / 2,
+      y: (stage.clientHeight - layout.height) / 2,
+    });
+  };
+
+  useLayoutEffect(() => {
+    adjusted.current = false;
+    fit();
+  }, [layout.height, layout.width]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(() => {
+      if (!adjusted.current) fit();
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [layout.height, layout.width]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      adjusted.current = true;
+      const rect = stage.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const current = viewRef.current;
+      const scale = clampDiagramZoom(
+        current.scale * (event.deltaY > 0 ? 0.9 : 1.1),
+      );
+      const ratio = scale / current.scale;
+      commit({
+        scale,
+        x: px - (px - current.x) * ratio,
+        y: py - (py - current.y) * ratio,
+      });
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, []);
+
   return (
-    <div className="gyro-artifact-diagram-stage">
+    <div
+      ref={stageRef}
+      className="gyro-artifact-diagram-stage"
+      tabIndex={0}
+      role="application"
+      aria-label="Diagram. Scroll to zoom, drag to pan."
+      onKeyDown={(event) => {
+        if (event.key === "+" || event.key === "=") {
+          event.preventDefault();
+          zoomBy(1.25);
+        } else if (event.key === "-" || event.key === "_") {
+          event.preventDefault();
+          zoomBy(0.8);
+        } else if (event.key === "0") {
+          event.preventDefault();
+          adjusted.current = false;
+          fit();
+        } else if (event.key === "1") {
+          event.preventDefault();
+          actualSize();
+        }
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        if ((event.target as HTMLElement).closest("button")) return;
+        const current = viewRef.current;
+        drag.current = {
+          px: event.clientX,
+          py: event.clientY,
+          x: current.x,
+          y: current.y,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const active = drag.current;
+        if (!active) return;
+        adjusted.current = true;
+        commit({
+          scale: viewRef.current.scale,
+          x: active.x + event.clientX - active.px,
+          y: active.y + event.clientY - active.py,
+        });
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
+    >
       <svg
         className="gyro-artifact-diagram-svg"
+        width={layout.width}
+        height={layout.height}
         viewBox={`0 0 ${layout.width} ${layout.height}`}
         role="img"
         aria-label="Diagram visualization"
+        style={{
+          transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+          transformOrigin: "0 0",
+        }}
       >
         <defs>
           <marker
@@ -606,6 +757,53 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
           </g>
         ))}
       </svg>
+      <div
+        className="gyro-artifact-diagram-controls"
+        role="group"
+        aria-label="Diagram zoom"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <IconButton
+          label="Zoom out"
+          onClick={() => zoomBy(0.8)}
+          size="sm"
+          title="Zoom out"
+          variant="ghost"
+        >
+          <Minus aria-hidden="true" />
+        </IconButton>
+        <Button
+          aria-label={`Actual size, currently ${Math.round(view.scale * 100)} percent`}
+          className="is-percent"
+          onClick={actualSize}
+          size="sm"
+          title="Actual size"
+          variant="ghost"
+        >
+          {Math.round(view.scale * 100)}%
+        </Button>
+        <IconButton
+          label="Zoom in"
+          onClick={() => zoomBy(1.25)}
+          size="sm"
+          title="Zoom in"
+          variant="ghost"
+        >
+          <Plus aria-hidden="true" />
+        </IconButton>
+        <IconButton
+          label="Fit diagram"
+          onClick={() => {
+            adjusted.current = false;
+            fit();
+          }}
+          size="sm"
+          title="Fit"
+          variant="ghost"
+        >
+          <ScanLine aria-hidden="true" />
+        </IconButton>
+      </div>
     </div>
   );
 }

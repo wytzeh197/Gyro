@@ -1,3 +1,4 @@
+import { isRetiredCommandProfile } from "./retired-providers.ts";
 import type { CommandProfile, ModelProviderConfig, ProviderStatus } from "./types";
 
 // Interactive entry points, verified against each provider's CLI docs.
@@ -9,23 +10,19 @@ export function terminalDefaultProfiles(): CommandProfile[] {
     { id: "kimi-code", displayName: "Kimi Code", command: "kimi", args: [], providerId: "kimi" },
     { id: "grok-build", displayName: "Grok Build", command: "grok", args: [], providerId: "xai" },
     { id: "ollama", displayName: "Ollama (local)", command: "ollama", args: ["run"], providerId: "ollama" },
-    { id: "cursor", displayName: "Cursor", command: "cursor-agent", args: [], providerId: "cursor" },
     { id: "opencode", displayName: "OpenCode", command: "opencode", args: [], providerId: "opencode" },
   ];
 }
 
 const aliases: Record<string, string> = {
   claude: "claude-code", kimi: "kimi-code", grok: "grok-build",
-  "cursor-agent": "cursor",
 };
 
 export function terminalLaunchProfiles(
   saved: CommandProfile[], providers: ModelProviderConfig[], statuses: ProviderStatus[],
 ): CommandProfile[] {
   const defaults = terminalDefaultProfiles();
-  const profiles = saved.filter((profile) =>
-    profile.providerId !== "gemini" && !["gemini", "gemini-cli"].includes(profile.id),
-  );
+  const profiles = saved.filter((profile) => !isRetiredCommandProfile(profile));
   for (const entry of defaults) {
     if (!profiles.some((profile) => (aliases[profile.id] ?? profile.id) === entry.id)) profiles.push(entry);
   }

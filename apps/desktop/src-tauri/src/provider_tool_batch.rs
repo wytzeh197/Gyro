@@ -924,6 +924,7 @@ mod tests {
             "gyro_code_",
             "gyro_terminal_",
             "gyro_browser_",
+            "gyro_canvas_",
             "gyro_git_",
             "gyro_ide_",
             "gyro_github_",

@@ -8,7 +8,9 @@ import {
   type ProviderId,
 } from "@gyro-dev/ui";
 
-/** Discover once after connection; explicit refresh retries failed metadata checks. */
+const ANTIGRAVITY_DISCOVERY_REFRESH_MS = 15 * 60 * 1000;
+
+/** Discover after connection and periodically refresh so retired/new models adapt live. */
 export function useGoogleModels(
   config: GyroConfig,
   setConfig: (update: (current: GyroConfig) => GyroConfig) => void,
@@ -19,7 +21,7 @@ export function useGoogleModels(
   const pending = useRef(
     new Map<string, Promise<GoogleModelDiscovery | undefined>>(),
   );
-  const checked = useRef(new Set<string>());
+  const checkedAt = useRef(new Map<string, number>());
   const scopeKey = useMemo(() => JSON.stringify(
     providersForConfig(config)
       .filter(
@@ -52,8 +54,15 @@ export function useGoogleModels(
       ]);
       const running = pending.current.get(key);
       if (running) return running;
-      if (!force && checked.current.has(key)) return undefined;
-      checked.current.add(key);
+      const lastChecked = checkedAt.current.get(key);
+      if (
+        !force &&
+        lastChecked !== undefined &&
+        Date.now() - lastChecked < ANTIGRAVITY_DISCOVERY_REFRESH_MS
+      ) {
+        return undefined;
+      }
+      checkedAt.current.set(key, Date.now());
       const request = invoke<GoogleModelDiscovery>(
         "discover_google_models_command",
         { providerId },
@@ -84,14 +93,27 @@ export function useGoogleModels(
 
   useEffect(() => {
     if (optimizing || !isTauri()) return;
-    for (const provider of providersForConfig(current.current)) {
-      if (
-        (provider.id === "antigravity") &&
-        provider.enabled &&
-        provider.authStatus === "connected"
-      )
-        void refresh(provider.id);
-    }
+    const checkConnected = () => {
+      for (const provider of providersForConfig(current.current)) {
+        if (
+          provider.id === "antigravity" &&
+          provider.enabled &&
+          provider.authStatus === "connected"
+        ) {
+          void refresh(provider.id);
+        }
+      }
+    };
+    checkConnected();
+    const onFocusOrOnline = () => {
+      if (document.visibilityState === "visible") checkConnected();
+    };
+    window.addEventListener("focus", onFocusOrOnline);
+    window.addEventListener("online", onFocusOrOnline);
+    return () => {
+      window.removeEventListener("focus", onFocusOrOnline);
+      window.removeEventListener("online", onFocusOrOnline);
+    };
   }, [scopeKey, optimizing, refresh]);
   return refresh;
 }

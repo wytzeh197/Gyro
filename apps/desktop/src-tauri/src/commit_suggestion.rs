@@ -8,13 +8,23 @@ GYRO_QUESTIONS: {"questions":[{"question":"Should I commit these changes?","opti
 
 const COMMIT_SUGGESTION_INSTRUCTION: &str = concat!(
     "After verified requested edits, confirm this task's uncommitted changes with fresh gyro_workspace_git_status and scoped diffs. ",
-    "Summarize results, checks and scope. Ask 'Should I commit these changes?' in a question card: Commit changes (local only), Review first, or Not now. ",
+    "Summarize results, checks and scope. Ask 'Should I commit these changes?' with the GYRO_QUESTIONS card: Commit changes, Review first, or Not now. Do not send this ask as a decision artifact. ",
     "Skip for read-only, failed, unfinished, clean, non-Git or conflicted work and others' changes. Delegates report to their parent. ",
     "Honor prior authorization and refusals. Offer once per change. Review first shows the diff and proposed message, then waits for approval. ",
     "Not now, skipping, dismissal and silence leave changes uncommitted. Before an approved commit, recheck status and diff, preserve unrelated staged and unstaged changes, and commit only the agreed scope. ",
     "Confirm the commit. Ask if scope is unclear. Local commits need no GitHub sign-in. Push, PR, merge and release need separate authorization. ",
     "Use gyro_github_status only for a separately requested GitHub action.",
 );
+
+/// The question dock for a commit ask. A decision artifact with this title is
+/// rewritten into this payload so the chat does not draw the inline card.
+pub(crate) fn commit_question_payload() -> Option<serde_json::Value> {
+    let json = COMMIT_QUESTION_EXAMPLE
+        .trim()
+        .strip_prefix("GYRO_QUESTIONS:")?
+        .trim();
+    serde_json::from_str(json).ok()
+}
 
 pub(super) fn guidance(
     request: &ProviderChatRequest,

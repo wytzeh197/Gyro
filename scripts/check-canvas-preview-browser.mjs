@@ -130,6 +130,48 @@ try {
   let context = await waitForFrame(
     "document.querySelector('#count')?.textContent === '0 of 3 complete'",
   );
+  const read = await evaluate(`new Promise((resolve, reject) => {
+    const frame = document.querySelector('.gyro-canvas iframe');
+    const id = 'agent-read';
+    const timer = setTimeout(() => { removeEventListener('message', onMessage); reject(new Error('canvas agent read timed out')); }, 4000);
+    function onMessage(event) {
+      if (event.source !== frame.contentWindow) return;
+      const data = event.data;
+      if (!data || data.type !== 'gyro.canvas.agent.result' || data.id !== id) return;
+      clearTimeout(timer);
+      removeEventListener('message', onMessage);
+      resolve(data);
+    }
+    addEventListener('message', onMessage);
+    frame.contentWindow.postMessage({ type: 'gyro.canvas.agent', id, op: 'read' }, '*');
+  })`);
+  assert.equal(read.ok, true);
+  assert.match(read.snapshot.text, /0 of 3 complete/);
+  const finish = read.snapshot.elements.find((item) => item.name === "Mark all complete");
+  assert.ok(finish, "canvas readout names the finish button");
+  const clicked = await evaluate(`new Promise((resolve, reject) => {
+    const frame = document.querySelector('.gyro-canvas iframe');
+    const id = 'agent-click';
+    const timer = setTimeout(() => { removeEventListener('message', onMessage); reject(new Error('canvas agent click timed out')); }, 4000);
+    function onMessage(event) {
+      if (event.source !== frame.contentWindow) return;
+      const data = event.data;
+      if (!data || data.type !== 'gyro.canvas.agent.result' || data.id !== id) return;
+      clearTimeout(timer);
+      removeEventListener('message', onMessage);
+      resolve(data);
+    }
+    addEventListener('message', onMessage);
+    frame.contentWindow.postMessage({ type: 'gyro.canvas.agent', id, op: 'pointer', action: 'click', ref: ${JSON.stringify(finish.ref)} }, '*');
+  })`);
+  assert.equal(clicked.ok, true);
+  assert.match(clicked.snapshot.text, /3 of 3 complete/);
+  assert.equal(
+    await evaluate("!!document.getElementById('gyro-canvas-cursor')", context),
+    true,
+    "The model pointer is visible in the preview",
+  );
+  context = await frameContext();
   await evaluate("document.querySelector('#finish').click()", context);
   assert.equal(
     await evaluate("document.querySelector('#count').textContent", context),

@@ -5614,15 +5614,6 @@ export function defaultCommandProfiles(): CommandProfile[] {
       defaultModel: "k3",
     },
     {
-      id: "cursor",
-      displayName: "Cursor Agent",
-      command: "cursor-agent",
-      args: [],
-      workingDirectory: "Workspace",
-      providerId: "cursor",
-      defaultModel: "cursor-default",
-    },
-    {
       id: "opencode",
       displayName: "OpenCode",
       command: "opencode",

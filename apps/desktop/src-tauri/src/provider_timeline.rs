@@ -61,6 +61,19 @@ pub(crate) struct PartialResponse {
 const PARTIAL_RESPONSE_PREFIX: &str = "Partial response (interrupted):\n\n";
 const MAX_PARTIAL_RESPONSE_BYTES: usize = 32 * 1024;
 
+fn bound_recoverable_answer(mut message: String) -> String {
+    if message.len() <= MAX_PARTIAL_RESPONSE_BYTES {
+        return message;
+    }
+    let mut end = MAX_PARTIAL_RESPONSE_BYTES;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message.truncate(end);
+    message.push_str("\n\n[Partial response truncated]");
+    message
+}
+
 impl ProviderTimeline {
     pub(crate) fn take_partial_response(&mut self) -> Option<PartialResponse> {
         if self.partial_response_taken {
@@ -130,6 +143,30 @@ impl ProviderTimeline {
 
     pub(crate) fn retry_partial_response(&mut self) {
         self.partial_response_taken = false;
+    }
+
+    /// Latest answer text for a crash checkpoint. Unlike
+    /// [`Self::take_partial_response`], this can run on every coalesced save
+    /// and does not consume the failure-path copy.
+    pub(crate) fn recoverable_answer(&self) -> Option<String> {
+        let raw = if self.blocks.first().is_some() {
+            self.text.as_str()
+        } else {
+            self.commentary
+                .iter()
+                .filter_map(|(key, state)| {
+                    let position = self.first_seen.get(key)?;
+                    Some((state.label.as_str(), position.timeline_order))
+                })
+                .max_by_key(|(_, order)| *order)
+                .map(|(label, _)| label)?
+        };
+        let cleaned = strip_hidden_control_markers(raw).message;
+        let cleaned = gyro_core::security::redact_secrets(&cleaned.replace('\0', ""));
+        if cleaned.trim().is_empty() {
+            return None;
+        }
+        Some(bound_recoverable_answer(cleaned))
     }
 
     fn next_position(&mut self) -> TimelinePosition {

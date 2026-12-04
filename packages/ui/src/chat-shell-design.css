@@ -6,7 +6,7 @@
     var(--gyro-surface-under) 68%,
     black
   );
-  --gyro-chat-rim: 6px;
+  --gyro-chat-rim: 10px;
   --gyro-chat-canvas-radius: calc(var(--gyro-radius-md) * 1.3);
   --gyro-shell-open-radius: 0 var(--gyro-chat-canvas-radius) var(--gyro-chat-canvas-radius) 0;
 }
@@ -40,7 +40,7 @@
 
 /* Keep the same separation with native material, including the system's
    reduced-transparency preference, without adding a second sidebar layer. */
-:root[data-native-material="sidebar"][data-theme="light"]
+:root[data-native-material="sidebar"][data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-workspace-chrome-active, .is-settings-layout, .is-artifacts-layout, .is-terminal-grid-layout) {
   --gyro-sidebar-material: color-mix(
     in srgb,
@@ -95,6 +95,8 @@
 
 :root[data-theme] .gyro-app-shell:is(.is-workspace-chrome-active, .is-terminal-grid-layout) > .gyro-main {
   margin: var(--gyro-chat-rim) var(--gyro-chat-rim) var(--gyro-chat-rim) 0;
+  max-height: calc(100vh - 2 * var(--gyro-chat-rim));
+  min-height: 0;
   padding: 0;
   border: var(--gyro-hairline) solid var(--gyro-border-light);
   border-radius: var(--gyro-shell-open-radius);
@@ -181,15 +183,11 @@
   background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
 }
 
-/* Reserve a small left rim below navigation without moving macOS traffic lights. */
-:root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout).is-sidebar-hidden
-  > .gyro-main {
-  padding-left: var(--gyro-chat-rim);
-}
-
+/* Reserve the top window titlebar strip and left rim in compact windows so
+   native traffic lights and the navigation toolbar sit above the cards. */
 @media (max-width: 780px) {
   :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) > .gyro-main {
+    padding-top: var(--gyro-window-header-height);
     padding-left: var(--gyro-chat-rim);
   }
 }
@@ -318,48 +316,84 @@
   padding-block: 0;
 }
 
-/* Workspace's exposed editor strip and rail share the same window baseline. */
+/* Restore controls sit in the top surround strip above the inset cards, so no
+   inline hairline is needed between them and the pane title below. */
 :root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active
-  > .gyro-sidebar::before {
-  height: var(--gyro-window-header-height);
+  .gyro-app-shell.is-thread-layout
+  > .gyro-sidebar-restore-cluster::after {
+  content: none;
 }
 
-:root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active
-  > .gyro-sidebar::after {
-  top: var(--gyro-window-header-height);
+/* Companion toggle shares the traffic-light row, at the window's right edge,
+   above the conversation header. Compact windows keep the header's copy. */
+.gyro-titlebar-side-panel {
+  display: none;
 }
 
-:root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active
-  .gyro-workspace-activity-rail::after {
-  top: calc(
-    var(--gyro-window-header-height) + var(--gyro-workspace-panel-radius)
-  );
+@media (min-width: 781px) {
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-titlebar-side-panel {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-radius: var(--gyro-radius-md);
+    box-shadow: none;
+    color: var(--gyro-muted);
+    display: inline-flex;
+    height: 28px;
+    justify-content: center;
+    padding: 0;
+    pointer-events: auto;
+    position: fixed;
+    right: var(--gyro-traffic-light-inset-x);
+    top: calc(
+      var(--gyro-traffic-light-inset-y) + (var(--gyro-traffic-light-size) / 2) -
+        14px
+    );
+    width: 28px;
+    z-index: 130;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-titlebar-side-panel:hover {
+    background: transparent;
+    color: var(--gyro-text);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-titlebar-side-panel:focus-visible {
+    outline: 2px solid var(--gyro-focus-ring);
+    outline-offset: -2px;
+  }
+
+  :root[data-theme="light"]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-titlebar-side-panel {
+    color: var(--gyro-text-secondary);
+  }
+
+  :root[data-theme="light"]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-titlebar-side-panel:hover {
+    color: var(--gyro-text);
+  }
 }
 
-:root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  > .gyro-workspace-activity-rail::after {
-  top: var(--gyro-window-header-height);
-}
+@media (max-width: 780px) {
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-compact-navigation-toolbar {
+    height: var(--gyro-window-header-height);
+  }
 
-:root[data-theme] .gyro-app-shell .gyro-workspace-activity-rail-drag {
-  flex-basis: var(--gyro-window-header-height);
-}
-
-:root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  .gyro-workspace-route.is-code {
-  --gyro-ide-tab-height: var(--gyro-window-header-height);
-}
-
-:root[data-theme]
-  .gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  .gyro-workspace-route.is-code
-  .gyro-editor-tabs {
-  padding-bottom: var(--gyro-window-header-bottom-inset);
+  :root[data-theme]
+    .gyro-app-shell.is-thread-layout
+    > .gyro-compact-navigation-toolbar::after {
+    content: none;
+  }
 }
 
 /* The 24px visual tile sits inside the existing 28px click target. Content-box

@@ -35,11 +35,13 @@ Gyro currently has no idea what it has spent. It has three separate blind
 spots, and they compound.
 
 **1. Providers report their limits unevenly.** OpenAI's Codex CLI answers
-`account/rateLimits/read` with a used percentage; Anthropic's account API
-answers `/api/oauth/usage` the same way, with `rate_limit_event` frames naming
-windows and resets mid-answer as a fallback; xAI's Grok Build reports a weekly
-credit percentage over ACP `_x.ai/billing`; Kimi answers `/coding/v1/usages`
-with one row per metered window. Gemini reports nothing at all. Because
+`account/rateLimits/read` with a used percentage; the
+Claude Code CLI answers a `get_usage` control request the same way, with
+`rate_limit_event` frames naming windows and resets mid-answer; xAI's Grok Build
+reports a weekly credit percentage over ACP `_x.ai/billing`; Antigravity answers
+`agy -p /usage`. None of these run a model turn, and Gyro reads no CLI
+credentials for them. Kimi's CLI reports session tokens but no plan windows, and
+Gemini reports nothing at all. Because
 `ProviderUsageWindow.usedPercent` is deliberately optional and the ledger
 measures every provider locally, a missing reading shows as unfilled or as
 local spend rather than as an invented number.

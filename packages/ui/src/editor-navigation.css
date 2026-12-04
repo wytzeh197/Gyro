@@ -220,43 +220,6 @@
   box-shadow: none;
 }
 
-.gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  > .gyro-workspace-activity-rail::after {
-  top: 48px;
-}
-
-.gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  .gyro-workspace-route.is-code
-  .gyro-editor-pane:first-child
-  > .gyro-editor-tabs {
-  background: var(--gyro-workspace-chrome);
-  padding-left: calc(210px + 108px * (var(--gyro-ui-scale, 1) - 1));
-}
-
-/* Two narrow panes cannot fit the window controls, the active file and the
-   editor actions on one line. Give both tab strips the row below the titlebar. */
-.gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-  .gyro-ide-editor-stack:has(> .gyro-editor-groups.is-split-right:not([data-group-count="1"])) {
-  container: gyro-split-workspace / inline-size;
-}
-
-@container gyro-split-workspace (max-width: 1040px) {
-  .gyro-editor-groups {
-    padding-top: var(--gyro-window-header-height);
-    --gyro-ide-tab-height: var(--gyro-control-height);
-  }
-
-  :root[data-theme] .gyro-app-shell.is-workspace-chrome-active.is-sidebar-hidden
-    .gyro-workspace-route.is-code .gyro-editor-pane > .gyro-editor-tabs {
-    padding-left: 0;
-    padding-bottom: 0;
-  }
-
-  .gyro-editor-tab-strip > .gyro-preview-tag {
-    display: none;
-  }
-}
-
 .gyro-app-shell.is-workspace-chrome-active .gyro-titlebar-switch {
   border-radius: var(--gyro-radius-md);
   height: calc(26px * var(--gyro-ui-scale, 1));

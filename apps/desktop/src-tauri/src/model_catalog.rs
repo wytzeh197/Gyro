@@ -10,8 +10,9 @@ const MAX_CATALOG_BYTES: u64 = 256 * 1024;
 const CATALOG_SCHEMA: &str = "gyro.model-catalog.v1";
 /// Must match `MODEL_CATALOG_CLIENT_REVISION` in packages/ui, so the runner
 /// and the picker agree on which entries this build can execute.
-const CLIENT_REVISION: u64 = 3;
+const CLIENT_REVISION: u64 = 4;
 const EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const RETIREMENT_SCOPES: [&str; 2] = ["provider", "codex-chatgpt"];
 
 /// What the published catalog says about running one model.
 ///
@@ -32,7 +33,22 @@ pub(crate) struct CatalogModelProfile {
     pub context_window_tokens: Option<u64>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CatalogModelRetirement {
+    pub provider_id: String,
+    pub model_ids: Vec<String>,
+    pub scope: String,
+    pub retired_at: Option<String>,
+    pub replacement: String,
+}
+
 type Profiles = HashMap<(String, String), CatalogModelProfile>;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CatalogState {
+    profiles: Profiles,
+    retirements: Vec<CatalogModelRetirement>,
+}
 
 /// Fetch the published document. Nothing is installed here: the picker
 /// validates it first and hands it back through `install_model_catalog`.
@@ -56,8 +72,8 @@ pub async fn install_model_catalog(raw: String, bucket: u8) -> Result<(), String
         return Err("model catalog: invalid rollout bucket".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let profiles = parse_profiles(&raw, bucket)?;
-        install(profiles);
+        let state = parse_catalog_state(&raw, bucket)?;
+        install(state);
         persist(&raw, bucket);
         Ok(())
     })
@@ -74,11 +90,56 @@ pub(crate) fn catalog_model_profile(
     if model_id.is_empty() {
         return None;
     }
-    profiles()
+    catalog_state()
         .read()
         .ok()?
+        .profiles
         .get(&(provider_id.to_string(), model_id.to_ascii_lowercase()))
         .cloned()
+}
+
+/// Active retirement published by the installed remote catalog, if any.
+pub(crate) fn catalog_retired_model_replacement(
+    provider_id: &str,
+    model_id: &str,
+    uses_api_key: bool,
+) -> Option<String> {
+    let today = chrono::Utc::now().date_naive();
+    let normalized = model_id.trim();
+    catalog_state()
+        .read()
+        .ok()?
+        .retirements
+        .iter()
+        .find(|entry| {
+            entry.provider_id == provider_id
+                && entry
+                    .model_ids
+                    .iter()
+                    .any(|id| id.trim().eq_ignore_ascii_case(normalized))
+                && (entry.scope != "codex-chatgpt" || !uses_api_key)
+                && gyro_core::model_retirements::is_retirement_active_on(
+                    entry.retired_at.as_deref(),
+                    today,
+                )
+        })
+        .map(|entry| entry.replacement.clone())
+}
+
+/// Stop requests for models retired by either bundled facts or the live remote catalog.
+pub(crate) fn validate_provider_model_with_catalog(
+    provider_id: &str,
+    model_id: Option<&str>,
+) -> anyhow::Result<()> {
+    gyro_core::model_retirements::validate_provider_model(provider_id, model_id)?;
+    if let Some(model) = model_id {
+        if let Some(replacement) = catalog_retired_model_replacement(provider_id, model, true) {
+            anyhow::bail!(
+                "{provider_id} retired model {model}. Select {replacement} or another available model."
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The reasoning levels the catalog lists for a model, lowercased.
@@ -91,12 +152,27 @@ pub(crate) fn catalog_reasoning_efforts(
 
 /// Models the installed catalog can run, for the external-agent choice list.
 pub(crate) fn catalog_choice_models() -> Vec<(String, String, Vec<String>)> {
-    profiles()
+    let today = chrono::Utc::now().date_naive();
+    catalog_state()
         .read()
         .ok()
         .map(|guard| {
             guard
+                .profiles
                 .iter()
+                .filter(|((provider_id, model_id), _)| {
+                    !guard.retirements.iter().any(|entry| {
+                        entry.provider_id == *provider_id
+                            && entry
+                                .model_ids
+                                .iter()
+                                .any(|id| id.eq_ignore_ascii_case(model_id))
+                            && gyro_core::model_retirements::is_retirement_active_on(
+                                entry.retired_at.as_deref(),
+                                today,
+                            )
+                    })
+                })
                 .map(|((provider_id, model_id), profile)| {
                     (
                         provider_id.clone(),
@@ -112,9 +188,9 @@ pub(crate) fn catalog_choice_models() -> Vec<(String, String, Vec<String>)> {
         .unwrap_or_default()
 }
 
-fn profiles() -> &'static RwLock<Profiles> {
-    static PROFILES: OnceLock<RwLock<Profiles>> = OnceLock::new();
-    PROFILES.get_or_init(|| {
+fn catalog_state() -> &'static RwLock<CatalogState> {
+    static STATE: OnceLock<RwLock<CatalogState>> = OnceLock::new();
+    STATE.get_or_init(|| {
         let restored = cache_path()
             .and_then(|path| {
                 let raw = std::fs::read_to_string(&path).ok()?;
@@ -125,15 +201,15 @@ fn profiles() -> &'static RwLock<Profiles> {
                     .and_then(|bucket| bucket.trim().parse::<u8>().ok())
                     .filter(|bucket| *bucket <= 99)
                     .unwrap_or(0);
-                parse_profiles(&raw, bucket).ok()
+                parse_catalog_state(&raw, bucket).ok()
             })
             .unwrap_or_default();
         RwLock::new(restored)
     })
 }
 
-fn install(next: Profiles) {
-    if let Ok(mut current) = profiles().write() {
+fn install(next: CatalogState) {
+    if let Ok(mut current) = catalog_state().write() {
         *current = next;
     }
 }
@@ -184,6 +260,10 @@ fn write_atomically(path: &std::path::Path, contents: &str) {
 /// Entries are kept only where the picker offers them: an enabled document,
 /// this installation's rollout bucket, and a client revision this build meets.
 fn parse_profiles(raw: &str, bucket: u8) -> Result<Profiles, String> {
+    parse_catalog_state(raw, bucket).map(|state| state.profiles)
+}
+
+fn parse_catalog_state(raw: &str, bucket: u8) -> Result<CatalogState, String> {
     let invalid = |what: &str| format!("model catalog: invalid {what}");
     if raw.len() as u64 > MAX_CATALOG_BYTES {
         return Err(invalid("size"));
@@ -274,11 +354,69 @@ fn parse_profiles(raw: &str, bucket: u8) -> Result<Profiles, String> {
             },
         ));
     }
+    let mut parsed_retirements = Vec::new();
+    if let Some(retirements) = document.get("retirements") {
+        let list = retirements
+            .as_array()
+            .filter(|list| list.len() <= 200)
+            .ok_or_else(|| invalid("retirements"))?;
+        for item in list {
+            let entry = item.as_object().ok_or_else(|| invalid("retirement"))?;
+            let field = |key: &str| entry.get(key);
+            let provider_id = catalog_text(field("providerId"), 64)
+                .ok_or_else(|| invalid("retirement providerId"))?;
+            let raw_ids = field("modelIds")
+                .and_then(serde_json::Value::as_array)
+                .filter(|ids| !ids.is_empty() && ids.len() <= 100)
+                .ok_or_else(|| invalid("retirement modelIds"))?;
+            let mut seen_ids = std::collections::HashSet::new();
+            let mut model_ids = Vec::with_capacity(raw_ids.len());
+            for raw_id in raw_ids {
+                let id = catalog_text(Some(raw_id), 200)
+                    .filter(|id| catalog_model_id(id))
+                    .ok_or_else(|| invalid("retirement model id"))?;
+                if !seen_ids.insert(id.to_ascii_lowercase()) {
+                    return Err(invalid("duplicate retirement model id"));
+                }
+                model_ids.push(id.to_string());
+            }
+            let scope = match field("scope") {
+                None => "provider".to_string(),
+                Some(value) => value
+                    .as_str()
+                    .filter(|scope| RETIREMENT_SCOPES.contains(scope))
+                    .ok_or_else(|| invalid("retirement scope"))?
+                    .to_string(),
+            };
+            let replacement = catalog_text(field("replacement"), 200)
+                .filter(|id| catalog_model_id(id))
+                .ok_or_else(|| invalid("retirement replacement"))?;
+            let retired_at = match field("retiredAt") {
+                None => None,
+                Some(value) => {
+                    let date = catalog_text(Some(value), 10)
+                        .filter(|date| gyro_core::model_retirements::parse_iso_date(date).is_some())
+                        .ok_or_else(|| invalid("retiredAt"))?;
+                    Some(date.to_string())
+                }
+            };
+            if let Some(source) = field("source") {
+                catalog_text(Some(source), 600).ok_or_else(|| invalid("retirement source"))?;
+            }
+            parsed_retirements.push(CatalogModelRetirement {
+                provider_id: provider_id.to_string(),
+                model_ids,
+                scope,
+                retired_at,
+                replacement: replacement.to_string(),
+            });
+        }
+    }
     catalog_text(document.get("revision"), 120).ok_or_else(|| invalid("revision"))?;
     let rollout = catalog_integer(document.get("rolloutPercentage"), 0, 100)
         .ok_or_else(|| invalid("rolloutPercentage"))?;
     if !enabled || u64::from(bucket) >= rollout {
-        return Ok(profiles);
+        return Ok(CatalogState::default());
     }
     for (key, min_revision, profile) in entries {
         // An entry for a later client describes handling this build lacks, so
@@ -287,7 +425,10 @@ fn parse_profiles(raw: &str, bucket: u8) -> Result<Profiles, String> {
             profiles.insert(key, profile);
         }
     }
-    Ok(profiles)
+    Ok(CatalogState {
+        profiles,
+        retirements: parsed_retirements,
+    })
 }
 
 /// The picker's `text()`: a non-blank string of at most `max` UTF-16 units
@@ -326,7 +467,7 @@ fn catalog_model_id(id: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) fn install_for_test(raw: &str) {
-    install(parse_profiles(raw, 0).expect("test catalog parses"));
+    install(parse_catalog_state(raw, 0).expect("test catalog parses"));
 }
 
 fn fetch_catalog() -> Result<String, String> {
@@ -568,5 +709,47 @@ mod tests {
     fn the_published_catalog_parses() {
         let raw = include_str!("../../../../catalog/model-catalog.json");
         assert!(parse_profiles(raw, 0).is_ok());
+    }
+
+    #[test]
+    fn remote_retirements_parse_and_respect_rollout_and_dates() {
+        let raw = r#"{
+            "schema": "gyro.model-catalog.v1",
+            "revision": "retire.test.1",
+            "enabled": true,
+            "rolloutPercentage": 50,
+            "models": [],
+            "retirements": [
+                {
+                    "providerId": "deepseek",
+                    "modelIds": ["deepseek-old"],
+                    "scope": "provider",
+                    "retiredAt": "2026-01-01",
+                    "replacement": "deepseek-flash"
+                },
+                {
+                    "providerId": "deepseek",
+                    "modelIds": ["deepseek-future"],
+                    "scope": "provider",
+                    "retiredAt": "2099-01-01",
+                    "replacement": "deepseek-flash"
+                }
+            ]
+        }"#;
+        let active = parse_catalog_state(raw, 10).expect("valid retirements");
+        assert_eq!(active.retirements.len(), 2);
+        assert!(parse_catalog_state(raw, 50)
+            .expect("outside rollout")
+            .retirements
+            .is_empty());
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+        assert!(gyro_core::model_retirements::is_retirement_active_on(
+            active.retirements[0].retired_at.as_deref(),
+            today
+        ));
+        assert!(!gyro_core::model_retirements::is_retirement_active_on(
+            active.retirements[1].retired_at.as_deref(),
+            today
+        ));
     }
 }

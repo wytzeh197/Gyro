@@ -17,37 +17,27 @@ body,
   background: transparent;
 }
 
-:root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
+/* The frame stays opaque; only the surround shows the native material. */
+:root[data-native-material="sidebar"] .gyro-early-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   -webkit-backdrop-filter: blur(32px) saturate(0);
   backdrop-filter: blur(32px) saturate(0);
-  background: color-mix(in srgb, var(--gyro-sidebar, #0c0c0d) 72%, transparent);
-  border-radius: 0;
+  background: color-mix(in srgb, var(--gyro-early-surround) 88%, transparent);
 }
 
-:root[data-native-material="sidebar"] .gyro-early-shell-main {
-  background: var(--gyro-app, #121213);
-  border-radius: 14px 0 0 14px;
-}
-
-:root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-sidebar {
+:root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell::before {
   -webkit-backdrop-filter: blur(32px) saturate(1.08);
   backdrop-filter: blur(32px) saturate(1.08);
-  background: color-mix(in srgb, var(--gyro-sidebar, #f5f4f2) 65%, transparent);
-}
-
-:root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-main {
-  background: var(--gyro-app, #f9f8f7);
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :root[data-native-material="sidebar"] .gyro-early-shell-sidebar {
+  :root[data-native-material="sidebar"] .gyro-early-shell::before {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    background: var(--gyro-sidebar, #0c0c0d);
-  }
-
-  :root[data-native-material="sidebar"][data-theme="light"] .gyro-early-shell-sidebar {
-    background: var(--gyro-sidebar, #f5f4f2);
+    background: var(--gyro-early-surround);
   }
 }
 
@@ -91,34 +81,49 @@ html[data-theme="light"] .gyro-root-error {
   color: var(--gyro-text, #0e0e11);
 }
 
+/* Same frame as the loaded window: a top bar strip over one bordered canvas. */
 .gyro-early-shell {
-  background: var(--gyro-app, #121213);
+  --gyro-early-surround: color-mix(
+    in srgb,
+    var(--gyro-surface-under, #161618) 68%,
+    black
+  );
+  --gyro-early-frame: var(--gyro-app, #161618);
+  --gyro-early-edge: 1px solid var(--gyro-border-soft, rgb(255 255 255 / 8%));
+  background: var(--gyro-early-surround);
   color: var(--gyro-text, #f7f7f8);
   display: grid;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   grid-template-columns: 240px minmax(0, 1fr);
   height: 100%;
+  isolation: isolate;
   min-height: 0;
   overflow: hidden;
+  padding: 44px 10px 10px;
+  position: relative;
 }
 
 html[data-theme="light"] .gyro-early-shell {
-  background: var(--gyro-app, #f9f8f7);
+  --gyro-early-surround: color-mix(
+    in srgb,
+    var(--gyro-surface-under, #f5f4f2) 97%,
+    black
+  );
+  --gyro-early-frame: var(--gyro-pane, #f9f8f7);
+  --gyro-early-edge: 1px solid
+    color-mix(in srgb, var(--gyro-text, #0e0e11) 8%, transparent);
   color: var(--gyro-text, #0e0e11);
 }
 
 .gyro-early-shell-sidebar {
-  background: var(--gyro-sidebar, #0c0c0d);
-  border-right: 1px solid var(--gyro-border, rgba(255, 255, 255, 0.14));
+  background: var(--gyro-early-frame);
+  border: var(--gyro-early-edge);
+  border-radius: 10px 0 0 10px;
+  border-right: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   padding: 14px 12px 10px;
-}
-
-html[data-theme="light"] .gyro-early-shell-sidebar {
-  background: var(--gyro-sidebar, #f5f4f2);
-  border-right-color: var(--gyro-border, rgb(19 19 22 / 11%));
 }
 
 html[data-theme="light"] .gyro-early-shell-brand {
@@ -148,7 +153,7 @@ html[data-theme="light"] .gyro-early-shell-brand {
 }
 
 .gyro-early-shell-nav span.is-active {
-  background: var(--gyro-sidebar-soft, #242427);
+  background: var(--gyro-sidebar-soft, #272729);
   color: var(--gyro-text, #f7f7f8);
 }
 
@@ -196,10 +201,13 @@ html[data-theme="light"] .gyro-early-shell-composer-row {
 
 .gyro-early-shell-main {
   align-items: stretch;
+  background: var(--gyro-early-frame);
+  border: var(--gyro-early-edge);
+  border-radius: 0 10px 10px 0;
   display: flex;
   justify-content: center;
   min-width: 0;
-  padding: 48px 24px 16px;
+  padding: 24px 24px 16px;
 }
 
 .gyro-early-shell-hero {
@@ -317,6 +325,10 @@ html[data-theme="light"] .gyro-embedded-boundary h1 {
 
   .gyro-early-shell-sidebar {
     display: none;
+  }
+
+  .gyro-early-shell-main {
+    border-radius: 10px;
   }
 }
 

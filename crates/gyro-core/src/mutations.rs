@@ -155,8 +155,52 @@ pub struct ProviderMutationRecoveryReport {
 #[derive(Deserialize, Serialize)]
 pub(crate) struct RecordedEditEntry {
     path: String,
+    /// File bytes. Old rows stored a JSON array of numbers, about four bytes
+    /// on disk per file byte. New rows store standard base64.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "flexible_bytes"
+    )]
     before: Option<Vec<u8>>,
     after_hash: String,
+}
+
+mod flexible_bytes {
+    use base64::Engine;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            None => serializer.serialize_none(),
+            Some(bytes) => {
+                serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+            }
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Base64(String),
+            Bytes(Vec<u8>),
+        }
+        match Option::<Wire>::deserialize(deserializer)? {
+            None => Ok(None),
+            Some(Wire::Bytes(bytes)) => Ok(Some(bytes)),
+            Some(Wire::Base64(text)) => base64::engine::general_purpose::STANDARD
+                .decode(text)
+                .map(Some)
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 pub(crate) struct RecordedEdit {
@@ -165,6 +209,19 @@ pub(crate) struct RecordedEdit {
     pub(crate) turn_id: Uuid,
     pub(crate) workspace: PathBuf,
     pub(crate) entries: Vec<RecordedEditEntry>,
+}
+
+#[cfg(test)]
+pub(crate) fn recorded_entries_digest(entries: &[RecordedEditEntry]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for entry in entries {
+        hasher.update(entry.path.as_bytes());
+        hasher.update(entry.before.as_deref().unwrap_or(&[]));
+        hasher.update(entry.after_hash.as_bytes());
+        hasher.update([0xff]);
+    }
+    hasher.finalize().into()
 }
 
 /// Restore a recorded transaction under the same path and hash checks as a

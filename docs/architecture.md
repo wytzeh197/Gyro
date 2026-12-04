@@ -104,7 +104,6 @@ and internal failure.
 | Anthropic | Claude Code in stream-JSON print mode, using the CLI's sign-in or explicit API-key configuration. Gyro bridges tool permissions over MCP. | Claude session ID acknowledged by the CLI. |
 | Kimi | `kimi acp` over stdio using the Kimi Code sign-in. Generation also requires account access to Kimi Code. | ACP session resume or load. |
 | xAI | Grok Build over ACP stdio using Grok's stored login or API key. Model and effort are launch flags. | Grok tries ACP session load before resume. |
-| Cursor | `cursor-agent acp` using Cursor's sign-in. Gyro reapplies the requested mode when opening a session. | ACP session resume or load. |
 | OpenCode | `opencode acp` using the model credentials configured in OpenCode. | ACP session resume or load. |
 | Google Antigravity | `agy` in headless stream-JSON mode, using the CLI's Google sign-in. The launch mode determines approval behavior. | Antigravity conversation ID passed to `--conversation`. |
 | Ollama | Loopback HTTP chat API using an installed model. | Gyro rebuilds the conversation from local history. |

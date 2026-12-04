@@ -6,6 +6,7 @@ import {
   createChatSendLifecycle,
   waitForChatConfigSave,
 } from "../apps/desktop/src/chat-send-lifecycle.ts";
+import { resolveTurnChatAccess } from "../apps/desktop/src/chat-access-mode.ts";
 import {
   mergeCompletedChatSession,
   retainChatResourcePayload,
@@ -151,6 +152,12 @@ function harness() {
     chatDraftModesRef: { current: {} },
     normalizeChatMessage: (x) => x?.trim() ?? "",
     MAX_CHAT_MESSAGE_CHARS: 24000,
+    chatAccess: {
+      resolveTurnAccess: (config, session, chatKey, overrideContext) =>
+        resolveTurnChatAccess(config, {}, session, chatKey, overrideContext),
+      adoptDraftAccessKey: noop,
+      adoptDraftAccessForSession: async () => {},
+    },
     chatAutoRetry: { cancelSession: noop },
     retryDispatchRef: { current: { cancelSession: noop } },
     activeSessionGoal: undefined,

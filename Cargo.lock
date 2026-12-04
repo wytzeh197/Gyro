@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2288,7 +2288,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2298,6 +2298,7 @@ dependencies = [
  "diffy",
  "dirs 5.0.1",
  "dom_query 0.27.0",
+ "flate2",
  "keyring",
  "libc",
  "memchr",
@@ -2321,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2363,7 +2364,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-remote"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -23,8 +23,8 @@ use crate::{
         },
         markers::{
             completed_chat_artifacts, completed_plan_updates, derive_session_summary,
-            strip_hidden_control_markers, suggested_title_for_turn, ChatArtifactExtraction,
-            SessionTitleExtraction,
+            promote_commit_question_decision, strip_hidden_control_markers,
+            suggested_title_for_turn, ChatArtifactExtraction, SessionTitleExtraction,
         },
         process::provider_adapter_for,
         retry::run_provider_chat_with_retry,
@@ -234,7 +234,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         .cloned();
     if let Some(control) = control {
         *control.request.lock().map_err(to_string)? = Some(request.clone());
-        if control.live_full_access.get().is_some() {
+        if control.live_access.get().is_some() {
             crate::chat_permissions::enforce_native_mode(&control, &load_config_blocking()?)?;
             if control.cancellation.is_cancelled() {
                 return Err(crate::providers::streaming::provider_stop_message(
@@ -345,13 +345,23 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         turn_status.as_deref(),
         binding.as_ref(),
     );
-    let mut runner_output = match run_provider_chat_with_retry(
+    // Commands report no paths, so their edits are measured around the run.
+    // Stopped and failed turns keep theirs too: the files did change.
+    let command_edits = (request.mode == ChatMode::Normal)
+        .then(|| {
+            super::command_edits::TurnScope::start(&request.session_id, &bound_context.workspace)
+        })
+        .flatten();
+    let runner_result = run_provider_chat_with_retry(
         &store,
         &app,
         &runner_request,
         binding,
         UsageContext::new(origin),
-    ) {
+    );
+    let command_edits_event =
+        command_edits.and_then(|scope| scope.record(&store, session_id, run_id));
+    let mut runner_output = match runner_result {
         Ok(response) => response,
         Err(error) => {
             let error = gyro_core::security::redact_secrets(&error.to_string());
@@ -431,7 +441,10 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     }
     let mut plan_payloads =
         completed_plan_updates(&runner_output.activities, control_markers.plan_updates);
-    let questions = control_markers.questions;
+    let mut artifact_items =
+        completed_chat_artifacts(&runner_output.activities, control_markers.artifacts);
+    let mut questions = control_markers.questions;
+    promote_commit_question_decision(&mut artifact_items, &mut questions);
     let goal_update = control_markers.goal_update.and_then(|update| {
         request
             .goal
@@ -452,7 +465,8 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     let artifact_extraction = ChatArtifactExtraction {
         // Intermediate previews remain attached to the final reply; emitting
         // one no longer closes the turn or discards it when the answer arrives.
-        items: completed_chat_artifacts(&runner_output.activities, control_markers.artifacts),
+        // A commit ask sent as a decision artifact is already a question above.
+        items: artifact_items,
         message: control_markers.message,
     };
     let resume_cursor_value = runner_output
@@ -843,6 +857,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         activity_events = automatic_plan_events;
     }
     activity_events.extend(plan_events);
+    activity_events.extend(command_edits_event);
     if let Some(goal_event) = goal_event {
         activity_events.push(goal_event);
     }

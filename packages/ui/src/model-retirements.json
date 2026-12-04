@@ -1,6 +1,14 @@
 {
-  "checkedAt": "2026-10-13",
+  "checkedAt": "2026-11-30",
   "retirements": [
+    {
+      "providerId": "openai",
+      "modelIds": ["gpt-5.5"],
+      "scope": "codex-chatgpt",
+      "retiredAt": "2026-10-14",
+      "replacement": "gpt-6.2-sol",
+      "source": "https://learn.chatgpt.com/docs/models#deprecated-codex-models"
+    },
     {
       "providerId": "openai",
       "modelIds": ["gpt-5.4"],
@@ -64,6 +72,22 @@
       "retiredAt": "2026-03-09",
       "replacement": "google/gemini-3.8-flash",
       "source": "https://openrouter.ai/api/v1/models/google/gemini-3-pro-preview/endpoints"
+    },
+    {
+      "providerId": "antigravity",
+      "modelIds": ["gemini-4-argon"],
+      "scope": "provider",
+      "retiredAt": "2026-12-01",
+      "replacement": "gemini-4-carbon",
+      "source": "https://antigravity.google/docs/models"
+    },
+    {
+      "providerId": "antigravity",
+      "modelIds": ["gemini-3.8-flash"],
+      "scope": "provider",
+      "retiredAt": "2026-12-01",
+      "replacement": "gemini-4-hydrogen",
+      "source": "https://antigravity.google/docs/models"
     }
   ]
 }

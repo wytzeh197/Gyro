@@ -193,6 +193,9 @@ export type CapabilityId =
   | "artifact-create"
   | "artifact-update"
   | "artifact-delete"
+  | "canvas-read"
+  | "canvas-pointer"
+  | "canvas-type"
   | "research-run"
   | "advisor-consult"
   | "agent-spawn"
@@ -303,7 +306,8 @@ export type CapabilityResourceRef = {
     | "browser"
     | "proposal"
     | "output"
-    | "chat";
+    | "chat"
+    | "canvas";
   label: string;
 };
 
@@ -990,7 +994,7 @@ export type ProviderId =
   | "anthropic"
   | "kimi"
   | "xai"
-  | "cursor"
+  | "cursor" // Legacy transcript identity; absent from the selectable catalog.
   | "gemini" // Legacy transcript identity; absent from the selectable catalog.
   | "antigravity"
   | "opencode"
@@ -2728,6 +2732,8 @@ export type EfficiencyConfig = {
     }
   >;
 };
+
+export type ApprovalMode = "gated" | "auto" | "direct";
 
 export type GyroConfig = {
   /** Ephemeral remote view: the connected host owns the available model list. */
