@@ -62,7 +62,12 @@ pub(crate) fn warm_desktop_shell_blocking() -> Result<WarmDesktopShellReport, St
     let paths = GyroPaths::for_current_user().map_err(to_string)?;
     paths.ensure().map_err(to_string)?;
 
-    gyro_core::keychain::migrate_legacy_credentials().map_err(to_string)?;
+    // Credential migration is best effort. A store that cannot be repaired here
+    // must not stop the shell from warming: the next credential write repairs it,
+    // and no send should be blocked by a migration that is pure maintenance.
+    if let Err(error) = gyro_core::keychain::migrate_legacy_credentials() {
+        eprintln!("gyro: saved credentials were not migrated: {error}");
+    }
 
     // Config first so provider count is available even if store warm fails later.
     let config = GyroConfig::load(&paths).map_err(to_string)?;

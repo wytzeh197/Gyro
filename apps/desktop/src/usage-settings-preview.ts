@@ -55,6 +55,8 @@ export function useUsageSettingsPreview(
     fiveHour: totals(1),
     day: totals(3),
     week: totals(10),
+    month: totals(30),
+    metered: false,
     dailyReferenceTokens: 1_000_000,
     budget,
   };

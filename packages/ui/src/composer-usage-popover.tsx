@@ -13,6 +13,8 @@ import {
   isFullWidthLimitTile,
   summarizeSecondaryLimitPool,
 } from "./composer-usage-layout.ts";
+import { spendLine } from "./usage-ledger.ts";
+import type { SpendTotals } from "./types";
 import {
   clippingBounds,
   popoverViewportRect,
@@ -105,6 +107,10 @@ export type ComposerUsageTooltipProps = {
   staleLabel?: string;
   staleTitle?: string;
   usageLoading?: boolean;
+  /** This chat's measured money, when the provider bills per token. */
+  spend?: SpendTotals;
+  /** The same provider's rolling 30 days, the window a bill is read in. */
+  monthSpend?: SpendTotals;
 };
 
 export function ComposerUsageTooltip({
@@ -122,6 +128,8 @@ export function ComposerUsageTooltip({
   staleLabel,
   staleTitle,
   usageLoading = false,
+  spend,
+  monthSpend,
 }: ComposerUsageTooltipProps) {
   const [expandedPools, setExpandedPools] = useState<Record<string, boolean>>(
     {},
@@ -180,6 +188,16 @@ export function ComposerUsageTooltip({
     contextUsage.modelLabel,
     contextUsage.modelId,
   );
+  // Money sits in the same panel as the plan meters: it is the other way a
+  // provider account runs out. A plan-billed provider reports no money at all,
+  // so both are undefined and nothing below renders.
+  const chatSpend = spendLine(spend);
+  const month = spendLine(monthSpend);
+  const spendDetails = [month?.detail, chatSpend?.detail].filter(
+    (detail): detail is string => Boolean(detail),
+  );
+  const hasSpend = Boolean(chatSpend || month);
+  const hasPlanWindows = Boolean(grouped.activePool?.windows.length);
   const hasMeasuredContext =
     contextSource !== "empty" && contextUsage.contextWindowTokens > 0;
   const contextPercent = hasMeasuredContext
@@ -335,9 +353,9 @@ export function ComposerUsageTooltip({
           ) : null}
           {staleLabel ? <small title={staleTitle}>{staleLabel}</small> : null}
 
-          {grouped.activePool && grouped.activePool.windows.length > 0 ? (
+          {hasPlanWindows ? (
             <div className="gyro-composer-limit-grid">
-              {grouped.activePool.windows.map((entry, index, list) => (
+              {grouped.activePool?.windows.map((entry, index, list) => (
                 <ComposerLimitRow
                   isFullWidth={isFullWidthLimitTile(index, list.length)}
                   key={entry.window.id}
@@ -346,13 +364,45 @@ export function ComposerUsageTooltip({
                 />
               ))}
             </div>
-          ) : (
+          ) : hasSpend ? null : (
             <small>
               {usageLoading
                 ? "Reading your plan…"
                 : "Your provider has not reported plan limits."}
             </small>
           )}
+        </section>
+      ) : null}
+
+      {hasSpend ? (
+        <section
+          aria-label="Measured spend"
+          className="gyro-composer-limit-summary gyro-composer-spend"
+        >
+          <header className="gyro-composer-limit-title">
+            <span className="gyro-composer-limit-pool-label">
+              <span aria-hidden="true" className="gyro-composer-spend-mark">
+                $
+              </span>
+              <span>Spend</span>
+            </span>
+            <span className="gyro-composer-limit-sublabel">Estimated</span>
+          </header>
+          {month ? (
+            <div className="gyro-composer-spend-row">
+              <span>Last 30 days</span>
+              <strong title={month.detail}>{month.amount}</strong>
+            </div>
+          ) : null}
+          {chatSpend ? (
+            <div className="gyro-composer-spend-row">
+              <span>This chat</span>
+              <strong title={chatSpend.detail}>{chatSpend.amount}</strong>
+            </div>
+          ) : null}
+          {spendDetails.length > 0 ? (
+            <small>{[...new Set(spendDetails)].join(" · ")}</small>
+          ) : null}
         </section>
       ) : null}
 

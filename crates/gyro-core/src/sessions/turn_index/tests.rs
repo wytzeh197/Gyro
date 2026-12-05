@@ -139,6 +139,44 @@ fn deleted_and_unknown_sessions_do_not_create_logs_or_break_reconciliation() {
 }
 
 #[test]
+fn a_turns_status_payload_survives_events_appended_after_it() {
+    let (_temp, store, session) = fixture();
+    let turn = Uuid::new_v4();
+    store
+        .append_event_with_turn_id(
+            session.id,
+            SessionEventKind::SystemEvent,
+            "working",
+            json!({"kind":"provider-status","status":"running","sessionLeaseVersion":1}),
+            Some(turn),
+        )
+        .unwrap();
+    for _ in 0..8 {
+        store
+            .append_event(
+                session.id,
+                SessionEventKind::SystemEvent,
+                "later",
+                json!({"kind":"provider-activity"}),
+            )
+            .unwrap();
+    }
+    // Recovery asks for the turn's own last status, not a window of recent
+    // events: the payload names the host that owned the run, and it has to
+    // still be there once the start frame has scrolled past any window.
+    let payload = store
+        .latest_provider_status_payload_for_turn(session.id, turn)
+        .unwrap()
+        .expect("the turn's own status payload");
+    assert_eq!(payload["sessionLeaseVersion"], json!(1));
+    assert_eq!(payload["status"], json!("running"));
+    assert!(store
+        .latest_provider_status_payload_for_turn(session.id, Uuid::new_v4())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
 fn failed_message_index_commit_is_repaired_without_a_duplicate() {
     let (_temp, store, session) = fixture();
     store

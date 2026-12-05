@@ -19,7 +19,7 @@ use crate::{
 use anyhow::Context;
 use gyro_core::{
     apply_provider_mutation_transaction_with_cancellation,
-    begin_provider_mutation_transaction_with_cancellation,
+    begin_provider_mutation_transaction_for_turn,
     ipc::{
         versions_compatible, DesktopProviderApprovalRequest, DesktopProviderApprovalResponse,
         DESKTOP_PROVIDER_APPROVAL_IPC_SCHEMA_V1,
@@ -125,13 +125,14 @@ pub(crate) fn resolve_provider_approval_blocking(
     let mut pending_mutation: Option<PendingProviderMutationCommit> = None;
     if decision == ProviderApprovalDecision::Approve {
         if let Some(transaction) = pending.file_transaction.as_ref() {
-            match begin_provider_mutation_transaction_with_cancellation(
+            match begin_provider_mutation_transaction_for_turn(
                 transaction,
                 &paths.mutation_journals_dir,
                 ProviderMutationJournalContext {
                     session_id: pending.session_id,
                     approval_id: pending.approval_id,
                 },
+                pending.turn_id,
                 cancelled,
             ) {
                 Ok(commit) => {

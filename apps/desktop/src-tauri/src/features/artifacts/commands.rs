@@ -150,6 +150,7 @@ pub(crate) fn handle(app: &tauri::AppHandle, action: &str, payload: Value) -> Re
                 new_string: None,
                 replace_all: false,
                 expected_revision: payload.get("expectedRevision").and_then(Value::as_i64),
+                coalesce_turn: false,
                 source: "user".into(),
                 turn_id: None,
                 change_note: optional_string(&payload, "changeNote"),
@@ -263,12 +264,25 @@ pub(crate) fn handle(app: &tauri::AppHandle, action: &str, payload: Value) -> Re
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&destination, artifact.content.as_bytes())?;
+            // A design artifact stores JSON. The pane renders it to standalone
+            // HTML and passes that here so the export is the page a teammate
+            // can open, not the scene file.
+            let rendered = optional_string(&payload, "content")
+                .filter(|_| artifact.format.as_deref() == Some("design"));
+            if let Some(rendered) = &rendered {
+                anyhow::ensure!(
+                    rendered.len() <= MAX_ARTIFACT_CONTENT_BYTES,
+                    "exported page exceeds the {} KiB limit",
+                    MAX_ARTIFACT_CONTENT_BYTES / 1024
+                );
+            }
+            let bytes = rendered.as_deref().unwrap_or(&artifact.content);
+            std::fs::write(&destination, bytes.as_bytes())?;
             Ok(json!({
                 "exported": true,
                 "path": destination.to_string_lossy(),
                 "relativePath": normalized,
-                "bytes": artifact.content.len(),
+                "bytes": bytes.len(),
             }))
         }
         other => Err(anyhow!("unknown artifacts_request action {other:?}")),

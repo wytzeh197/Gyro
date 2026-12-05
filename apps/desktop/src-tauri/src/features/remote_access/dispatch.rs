@@ -157,18 +157,15 @@ pub(super) fn execute(runtime: &Runtime, peer: &str, request: &Request) -> Resul
         Operation::DeleteSession { session_id } => delete_session(runtime, session_id),
         Operation::SetModel { session_id, model } => {
             validate_model(model)?;
-            let updated = open_store()?
-                .update_session_model(
-                    parse_uuid(session_id)?,
-                    Some(model.provider_id.clone()),
-                    None,
-                    Some(model.model_id.clone()),
-                    None,
-                    model.reasoning_effort.clone(),
-                )
-                .map_err(err)?
-                .ok_or("Session not found")?;
-            value(updated)
+            value(crate::session_model::apply(
+                &runtime.app,
+                session_id,
+                Some(model.provider_id.clone()),
+                None,
+                Some(model.model_id.clone()),
+                None,
+                model.reasoning_effort.clone(),
+            )?)
         }
         Operation::UploadAttachment {
             session_id,

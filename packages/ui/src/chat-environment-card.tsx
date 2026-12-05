@@ -27,6 +27,7 @@ import {
   environmentActions,
   environmentFocus,
   type EnvironmentFocus,
+  type ProjectFolderBranch,
 } from "./environment-actions";
 import { reviewScopeFromSourceControl, type ReviewScope } from "./review-scope";
 import { sourceControlTotals } from "./source-control-stats";
@@ -112,6 +113,8 @@ export type ChatEnvironmentCardProps = {
   onClose?: () => void;
   /** Set for a chat that runs on another machine; panel placement only. */
   remote?: ChatEnvironmentRemote;
+  /** Panel only: a multi-folder project's other folders and their branches. */
+  folderBranches?: ProjectFolderBranch[];
 };
 
 type CardMode = "running" | "waiting" | "done" | "paused" | "idle";
@@ -256,6 +259,7 @@ export function ChatEnvironmentCard({
   placement = "stream",
   plan,
   remote,
+  folderBranches,
   sourceControl,
   subagents,
   terminalPanes,
@@ -789,6 +793,21 @@ export function ChatEnvironmentCard({
                 </span>
               )}
             </button>
+            {folderBranches?.map((entry) => (
+              <div
+                className="gyro-env-panel-row is-static"
+                key={entry.folder}
+                title={`${entry.folder}: ${entry.branch}`}
+              >
+                <GitBranch aria-hidden="true" size={13} />
+                <span className="gyro-env-card-grow gyro-env-card-mono gyro-env-card-ellipsis">
+                  {entry.branch}
+                </span>
+                <span className="is-dim gyro-env-card-ellipsis">
+                  {entry.name}
+                </span>
+              </div>
+            ))}
           </div>
         ) : null}
         {council}

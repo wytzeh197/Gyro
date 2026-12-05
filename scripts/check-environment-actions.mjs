@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 
 
 import {
+  branchChipFromHeads,
   environmentActions,
   environmentNotice,
   environmentSync,
   middleTruncate,
+  projectFolderBranches,
 } from "../packages/ui/src/environment-actions.ts";
 
 const repo = (overrides = {}) => ({
@@ -337,5 +339,83 @@ console.log("environment actions checks passed");
       sourceControl: { ...dirty, detailsLoaded: false },
     }).focus,
     "idle",
+  );
+}
+
+{
+  // A project's other folders each show their branch; the chat's own folder
+  // is the card's existing row.
+  const catalogs = new Map([
+    ["/Users/me/Gyro", { available: true, current: "v0.2.2", worktrees: [{ path: "/w/gyro-wt" }] }],
+    ["/Users/me/Documents/gyro-website", { available: true, current: "main" }],
+    ["/Users/me/notes", { available: false }],
+  ]);
+  const folders = [...catalogs.keys()];
+  const catalogFor = (folder) => catalogs.get(folder);
+  const website = {
+    folder: "/Users/me/Documents/gyro-website",
+    name: "gyro-website",
+    branch: "main",
+  };
+  assert.deepEqual(
+    projectFolderBranches(folders, catalogFor, "/Users/me/Gyro/"),
+    [website],
+  );
+  // A worktree chat belongs to the folder that owns the worktree.
+  assert.deepEqual(projectFolderBranches(folders, catalogFor, "/w/gyro-wt"), [
+    website,
+  ]);
+  assert.deepEqual(
+    projectFolderBranches(folders, catalogFor, "/Users/me/Documents/gyro-website/src"),
+    [{ folder: "/Users/me/Gyro", name: "Gyro", branch: "v0.2.2" }],
+  );
+  // One folder keeps the card as it was.
+  assert.deepEqual(projectFolderBranches(["/Users/me/Gyro"], catalogFor, "/Users/me/Gyro"), []);
+}
+
+{
+  // The +N is the backend's count, shown before any folder catalog is loaded.
+  const heads = {
+    chipBranch: "v0.2.2",
+    otherBranchCount: 1,
+    currents: ["v0.2.2", "main"],
+  };
+  assert.deepEqual(
+    branchChipFromHeads({
+      branchLabel: "main",
+      openCatalogAvailable: false,
+      folderCurrents: [],
+      heads,
+    }),
+    { branch: "v0.2.2", otherCount: 1 },
+  );
+  // Once the catalogs agree, the chip still uses that backend count.
+  assert.deepEqual(
+    branchChipFromHeads({
+      branchLabel: "v0.2.2",
+      openCatalogAvailable: true,
+      folderCurrents: ["v0.2.2", "main"],
+      heads,
+    }),
+    { branch: "v0.2.2", otherCount: 1 },
+  );
+  // A checkout that the catalogs already show wins until the next backend read.
+  assert.deepEqual(
+    branchChipFromHeads({
+      branchLabel: "main",
+      openCatalogAvailable: true,
+      folderCurrents: ["main"],
+      heads,
+    }),
+    { branch: "main", otherCount: 0 },
+  );
+  // One folder, no backend read: the chip is the open branch with no +N.
+  assert.deepEqual(
+    branchChipFromHeads({
+      branchLabel: "v0.2.2",
+      openCatalogAvailable: true,
+      folderCurrents: ["v0.2.2"],
+    }),
+    { branch: "v0.2.2", otherCount: 0 },
   );
 }

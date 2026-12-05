@@ -885,6 +885,15 @@
   margin-bottom: var(--gyro-space-compact);
 }
 
+/* A project's glyph carries the color picked on its page, also on hover. */
+:root[data-theme]
+  .gyro-sidebar
+  .gyro-sidebar-project-group.has-project-color
+  .gyro-sidebar-project-toggle
+  > svg:not(.gyro-project-chevron) {
+  color: var(--gyro-project-color);
+}
+
 :root[data-theme] .gyro-sidebar-project-children {
   margin-left: 12px;
   padding-left: 12px;

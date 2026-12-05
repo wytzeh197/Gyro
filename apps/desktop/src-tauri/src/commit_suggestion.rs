@@ -76,6 +76,7 @@ mod tests {
             PromptTurn {
                 resumed,
                 approvals_sent_separately: false,
+                standing_rules_sent_separately: false,
             },
         )
     }

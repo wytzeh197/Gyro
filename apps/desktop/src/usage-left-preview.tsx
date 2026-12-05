@@ -1,12 +1,12 @@
 // Actual composer and settings cards; account readings and context are local fixtures.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ChatSurface, UsageCard, providersForConfig, type GyroConfig, type ProviderId, type ProviderUsageWindow, type SessionEvent } from "@gyro-dev/ui";
+import { ChatSurface, UsageCard, providersForConfig, type GyroConfig, type ProviderId, type ProviderLedgerSummary, type ProviderUsageWindow, type SessionEvent } from "@gyro-dev/ui";
 import "@gyro-dev/ui/styles.css";
 
 const empty: GyroConfig = { commandProfiles: [], modelProviders: [], requireCommandApproval: true, requireFileEditApproval: true, telemetryEnabled: false };
-const config: GyroConfig = { ...empty, selectedProviderId:"openai", modelProviders:providersForConfig(empty).filter(p => p.id === "openai").map(p => ({ ...p, enabled:true, authStatus:"connected", defaultModelId:"gpt-6.1-sol" })) };
-const scenes: Record<string, { used?: number; status?: ProviderUsageWindow["status"]; context: number; unknownContext?: boolean; estimated?: boolean; quota?: boolean; windows?: (resetsAt: string) => ProviderUsageWindow[]; modelLabel?: string }> = {
+const config: GyroConfig = { ...empty, selectedProviderId:"openai", modelProviders:providersForConfig(empty).filter(p => p.id === "openai" || p.id === "deepseek").map(p => ({ ...p, enabled:true, authStatus:"connected", ...(p.id === "openai" ? { defaultModelId:"gpt-6.1-sol" } : {}) })) };
+const scenes: Record<string, { used?: number; status?: ProviderUsageWindow["status"]; context: number; unknownContext?: boolean; estimated?: boolean; quota?: boolean; windows?: (resetsAt: string) => ProviderUsageWindow[]; modelLabel?: string; providerId?: ProviderId; modelId?: string; heavyDay?: boolean; budget?: boolean }> = {
   quota: { used:1, context:234_000, quota:true },
   reported: { used:46, context:32_000 },
   twoWindows: {
@@ -31,6 +31,9 @@ const scenes: Record<string, { used?: number; status?: ProviderUsageWindow["stat
   exhausted: { status:"exhausted", context:475_000 },
   unknown: { context:32_000, unknownContext:true },
   full: { used:0, context:0 },
+  planNoLimits: { context:73_500, heavyDay:true, windows:() => [] },
+  planBudget: { context:73_500, heavyDay:true, budget:true, windows:() => [] },
+  apiKey: { context:73_500, heavyDay:true, windows:() => [], providerId:"deepseek", modelId:"deepseek-flash", modelLabel:"DeepSeek V4.1 Flash" },
 };
 function Preview() {
   const [scene, setScene] = useState(new URLSearchParams(location.search).get("scene") ?? "reported");
@@ -43,8 +46,10 @@ function Preview() {
   const windows: ProviderUsageWindow[] = state.windows
     ? state.windows(resetsAt)
     : [{ id:"weekly",label:"Weekly window",usedPercent:state.used,status:state.status,resetsAt }];
-  const modelId = state.unknownContext ? "unknown-model" : "gpt-6.1-sol";
-  const providerId: ProviderId = state.unknownContext ? "custom:fixture" : "openai";
+  const modelId = state.modelId ?? (state.unknownContext ? "unknown-model" : "gpt-6.1-sol");
+  const providerId: ProviderId = state.providerId ?? (state.unknownContext ? "custom:fixture" : "openai");
+  const spend = { calls:9, inputTokens:20_000_000, outputTokens:0, cachedInputTokens:0, reasoningTokens:0, totalTokens:20_000_000, byOrigin:[] } as unknown as ProviderLedgerSummary["week"];
+  const ledger: ProviderLedgerSummary = { providerId, dailyReferenceTokens:2_000_000, fiveHour:spend, day:spend, week:spend, ...(state.budget ? { budget:{ providerId,usedTokens:20_000_000,maxTokens:100_000_000,percent:20,level:"ok" as const,windowHours:168,windowResetsAt:resetsAt,hasEstimates:false } } : {}) };
   const events: SessionEvent[] = [{ id:"fixture-reply",sessionId:"capacity-fixture",turnId:"fixture-turn",kind:"assistant-message",createdAt:new Date().toISOString(),message:"Capacity fixture. Plan readings and context counts are simulated.",payload:{providerId,modelId,contextUsage:{inputTokens:state.context,outputTokens:0,totalTokens:state.context,...(state.estimated ? {estimated:true} : {}),...(state.unknownContext ? {} : {modelContextWindow:475_000})}} }];
   if (state.quota) {
     events.unshift({ id:"fixture-user",sessionId:"capacity-fixture",turnId:"fixture-turn",kind:"user-message",createdAt:new Date(Date.now()-1_000).toISOString(),message:"Continue",payload:{} });
@@ -75,6 +80,7 @@ function Preview() {
         <option value="twoWindows">5-hour + Weekly (2-up)</option>
         <option value="multiPool">Multi-pool (Gemini + Claude &amp; GPT)</option>
         <option value="nearlyEmpty">Nearly empty</option><option value="windowFull">Window full · 75% plan left</option><option value="exhausted">Exhausted, no percentage</option><option value="unknown">Unknown limits</option><option value="full">Full allowance</option>
+        <option value="planNoLimits">Subscription · heavy day, no limits reported</option><option value="planBudget">Subscription · ahead of token budget</option><option value="apiKey">API key · heavy day, no plan</option>
       </select>
       <button onClick={() => setInspect(!inspect)}>Inspect composer meter</button>
       <button onClick={() => setLight(!light)}>{light ? "Dark theme" : "Light theme"}</button>
@@ -89,7 +95,7 @@ function Preview() {
         <ChatSurface key={scene} events={events} config={config} draft={draft} onDraftChange={setDraft} onSend={() => undefined}
           sessionModel={{providerId,modelId,modelLabel:state.modelLabel ?? (state.unknownContext ? "Unknown model" : "GPT-6.1 Sol")}}
           providerUsageByProvider={{ [providerId]: {providerId,status:"available" as const,windows,fetchedAt:new Date().toISOString()} }}
-          dailyPaceWarning={false} shellReady />
+          dailyPaceWarning={Boolean(state.heavyDay)} providerLedgerById={{ [providerId]: ledger }} shellReady />
       </section>
     </div>
   </main>;

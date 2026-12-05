@@ -473,10 +473,14 @@ fn terminal_manager_uses_real_terminal_environment() {
 fn terminal_environment_enables_color_and_removes_no_color() {
     let mut command = CommandBuilder::new("sh");
     command.env("NO_COLOR", "1");
+    command.env("FORCE_COLOR", "1");
+    command.env("CLICOLOR_FORCE", "1");
 
     configure_terminal_environment(&mut command);
 
     assert!(command.get_env("NO_COLOR").is_none());
+    assert!(command.get_env("FORCE_COLOR").is_none());
+    assert!(command.get_env("CLICOLOR_FORCE").is_none());
     assert_eq!(
         command.get_env("TERM").and_then(|value| value.to_str()),
         Some("xterm-256color")
@@ -487,18 +491,75 @@ fn terminal_environment_enables_color_and_removes_no_color() {
             .and_then(|value| value.to_str()),
         Some("truecolor")
     );
+}
+
+#[test]
+fn terminal_environment_drops_the_session_that_launched_gyro() {
+    let mut command = CommandBuilder::new("sh");
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_AGENT_SDK_VERSION",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CONFIG_DIR",
+        "TMUX",
+        "COLUMNS",
+    ] {
+        command.env(name, "1");
+    }
+
+    configure_terminal_environment(&mut command);
+
+    for name in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_AGENT_SDK_VERSION",
+        "TMUX",
+        "COLUMNS",
+    ] {
+        assert!(command.get_env(name).is_none(), "{name} leaked");
+    }
+    // Deliberate user configuration survives.
+    assert!(command.get_env("CLAUDE_CODE_USE_BEDROCK").is_some());
+    assert!(command.get_env("CLAUDE_CONFIG_DIR").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_environment_supplies_a_utf8_locale_only_when_missing() {
+    let mut command = CommandBuilder::new("sh");
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        command.env_remove(name);
+    }
+    configure_terminal_environment(&mut command);
+    assert!(command
+        .get_env("LANG")
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.ends_with("UTF-8")));
+
+    let mut command = CommandBuilder::new("sh");
+    command.env("LANG", "nl_NL.UTF-8");
+    configure_terminal_environment(&mut command);
     assert_eq!(
-        command
-            .get_env("CLICOLOR_FORCE")
-            .and_then(|value| value.to_str()),
-        Some("1")
+        command.get_env("LANG").and_then(|value| value.to_str()),
+        Some("nl_NL.UTF-8")
     );
-    assert_eq!(
-        command
-            .get_env("FORCE_COLOR")
-            .and_then(|value| value.to_str()),
-        Some("1")
+}
+
+#[test]
+fn terminal_output_window_never_starts_inside_an_escape_sequence() {
+    let output = Arc::new(Mutex::new(TerminalOutputBuffer::default()));
+    let sequence = b"\x1b[38;2;215;119;87mtext";
+    append_terminal_output(
+        &output,
+        &sequence.repeat(MAX_TERMINAL_OUTPUT_BYTES / sequence.len() + 2),
     );
+    append_terminal_output(&output, b"tail");
+    let output = output.lock().unwrap();
+    assert_eq!(output.bytes.front(), Some(&0x1b));
+    assert!(output.bytes.len() > MAX_TERMINAL_OUTPUT_BYTES - 64);
 }
 
 #[test]

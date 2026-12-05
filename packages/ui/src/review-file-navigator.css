@@ -20,7 +20,7 @@
   flex-direction: column;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: 180px;
+  max-height: 260px;
   border-bottom: 1px solid var(--gyro-border-soft);
 }
 .gyro-review-file-filter {
@@ -31,10 +31,10 @@
   margin: var(--gyro-space-standard);
   padding-inline: var(--gyro-space-standard);
   min-height: max(28px, calc(28px * var(--gyro-ui-scale, 1)));
-  border: 1px solid var(--gyro-border-soft);
+  border: 1px solid transparent;
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-muted);
-  background: var(--gyro-surface);
+  background: color-mix(in srgb, var(--gyro-text) 4%, transparent);
 }
 .gyro-review-file-filter:focus-within {
   border-color: var(--gyro-border-strong);
@@ -122,7 +122,21 @@
 .gyro-review-tree-directory small {
   flex: none;
   font: inherit;
+  font-size: var(--gyro-font-caption);
   font-variant-numeric: tabular-nums;
+}
+/* A hairline under each open folder's chevron ties its files to it. */
+.gyro-review-tree-group {
+  position: relative;
+}
+.gyro-review-tree-group::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(14px + var(--gyro-review-depth, 0) * 12px);
+  width: 1px;
+  background: var(--gyro-border-soft);
+  pointer-events: none;
 }
 .gyro-review-tree-file:hover,
 .gyro-review-tree-directory:hover {
@@ -130,7 +144,6 @@
 }
 .gyro-review-tree-file.is-active {
   background: var(--gyro-accent-soft);
-  font-weight: var(--gyro-weight-semibold);
 }
 .gyro-review-file-tree > p,
 .gyro-review-filter-count {
@@ -170,7 +183,7 @@
 @container gyro-review (min-width: 640px) {
   .gyro-review-workspace:has(.gyro-review-files-slot:not(.is-hidden)) {
     display: grid;
-    grid-template-columns: minmax(180px, 26%) minmax(0, 1fr);
+    grid-template-columns: clamp(220px, 32%, 320px) minmax(0, 1fr);
   }
   .gyro-review-files {
     flex: 1;

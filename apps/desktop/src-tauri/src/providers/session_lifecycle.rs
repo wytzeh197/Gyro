@@ -1,10 +1,10 @@
 use crate::{
-    app::limits::MAX_DESKTOP_SESSION_EVENTS_READ, provider_reliability::provider_failure_recovery,
+    provider_reliability::provider_failure_recovery,
     providers::events::provider_chat_status_message,
     state::provider_run::PROVIDER_INTERRUPTED_MARKER,
 };
 use anyhow::Context;
-use gyro_core::{GyroPaths, HarnessRunStatus, SessionEvent, SessionEventKind, SessionStore};
+use gyro_core::{GyroPaths, HarnessRunStatus, SessionEventKind, SessionStore};
 use std::{collections::HashMap, fs, path::Path};
 use uuid::Uuid;
 
@@ -132,6 +132,79 @@ fn promote_abandoned_partial_checkpoints(store: &SessionStore) -> anyhow::Result
     Ok(())
 }
 
+/// How long a checkpoint may sit unchanged before its turn counts as abandoned.
+///
+/// A live run rewrites its checkpoint every few hundred milliseconds, so only a
+/// run that stopped can age past this. The value stays generous because a long
+/// tool call legitimately shows no text for minutes at a time.
+const INTERRUPTED_TURN_STALE_AFTER: chrono::Duration = chrono::Duration::minutes(10);
+
+/// Settle the turns of one chat that no live run can still own.
+///
+/// The launch sweep used to be the only recovery, so a run that died while the
+/// app stayed open left its turn `running` for as long as the process lived.
+/// The chat then kept showing the text that happened to stream, with nothing
+/// saying the answer stopped there — a message whose ending was simply missing.
+/// Reading a chat is the moment that stale state becomes visible, so it is also
+/// the moment to settle it, under the same lease and freshness checks the
+/// launch sweep uses.
+pub(crate) fn reconcile_chat_interrupted_turns(
+    store: &SessionStore,
+    session_id: Uuid,
+) -> anyhow::Result<usize> {
+    reconcile_chat_interrupted_turns_at(store, session_id, chrono::Utc::now())
+}
+
+fn reconcile_chat_interrupted_turns_at(
+    store: &SessionStore,
+    session_id: Uuid,
+    now: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<usize> {
+    // One indexed lookup on a healthy chat; the cross-session scan below only
+    // runs while this chat still claims a turn.
+    if !store.has_running_provider_turn(session_id)? {
+        return Ok(0);
+    }
+    let mut abandoned = Vec::new();
+    for (session, turn) in store.list_running_turns()? {
+        if session != session_id {
+            continue;
+        }
+        // A turn still writing its checkpoint is a run this process may be
+        // waiting on, and one with no checkpoint yet has shown nothing. Only
+        // text that stopped moving is evidence a run ended without saying so.
+        let Some(checkpoint) = store.partial_checkpoint(session, turn)? else {
+            continue;
+        };
+        if checkpoint_is_stale(checkpoint.updated_at, now) {
+            abandoned.push((session, turn));
+        }
+    }
+    let closed = reconcile_running_turns(store, abandoned.clone())?;
+    for (session, turn) in abandoned {
+        // Only a turn that actually stopped being running is abandoned this
+        // read; anything else is a run another host still owns, and its own
+        // ending will write the answer. Promoting it here would publish text
+        // that is about to be superseded.
+        if store
+            .latest_provider_status_for_turn(session, turn)?
+            .as_deref()
+            == Some("running")
+        {
+            continue;
+        }
+        store.promote_partial_checkpoint(session, turn)?;
+    }
+    Ok(closed)
+}
+
+fn checkpoint_is_stale(
+    updated_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    now.signed_duration_since(updated_at) >= INTERRUPTED_TURN_STALE_AFTER
+}
+
 fn reconcile_running_turns(
     store: &SessionStore,
     running: Vec<(Uuid, Uuid)>,
@@ -152,7 +225,6 @@ fn reconcile_running_turns(
         let Some(_lease) = ProviderSessionLease::try_acquire(store.paths(), session_id)? else {
             continue;
         };
-        let events = store.read_recent_events(session_id, MAX_DESKTOP_SESSION_EVENTS_READ)?;
         for turn_id in turn_ids {
             // Enumeration can race a final status append before lease acquisition.
             if store
@@ -162,7 +234,14 @@ fn reconcile_running_turns(
             {
                 continue;
             }
-            let payload = interrupted_provider_status_payload(&events, turn_id);
+            // The turn's own last status, not a window of recent events. An
+            // interrupted turn's start frame ages out of that window within a
+            // few hundred events, and the lease version it carried went with
+            // it: recovery then saw an unknown owner and deferred, forever.
+            let payload = interrupted_provider_status_payload(
+                store.latest_provider_status_payload_for_turn(session_id, turn_id)?,
+                turn_id,
+            );
             if payload
                 .get("sessionLeaseVersion")
                 .and_then(serde_json::Value::as_u64)
@@ -290,20 +369,12 @@ fn legacy_provider_host_active(base_dir: &Path) -> anyhow::Result<bool> {
 
 /// The closing payload for an interrupted turn, shaped like the run's own.
 fn interrupted_provider_status_payload(
-    events: &[SessionEvent],
+    previous: Option<serde_json::Value>,
     turn_id: Uuid,
 ) -> serde_json::Value {
-    let previous = events
-        .iter()
-        .rfind(|event| {
-            event.turn_id == Some(turn_id)
-                && event
-                    .payload
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("provider-status")
-        })
-        .and_then(|event| event.payload.as_object())
+    let previous = previous
+        .as_ref()
+        .and_then(serde_json::Value::as_object)
         .cloned()
         .unwrap_or_default();
     let mut payload = serde_json::Value::Object(previous);
@@ -357,6 +428,85 @@ mod tests {
                 Some(turn),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn reading_a_chat_closes_a_turn_whose_text_stopped() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "stalled")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        running_turn(&store, session.id, turn);
+        store
+            .checkpoint_partial_response(session.id, turn, "The answer so far", None, None)
+            .unwrap();
+
+        // The checkpoint is still fresh, so a chat read must leave the run
+        // alone: a live turn writes that row every few hundred milliseconds.
+        assert_eq!(
+            reconcile_chat_interrupted_turns(&store, session.id).unwrap(),
+            0
+        );
+        assert!(store.has_running_provider_turn(session.id).unwrap());
+
+        // Ten minutes later the same text has not moved, so the run is gone.
+        let later =
+            chrono::Utc::now() + INTERRUPTED_TURN_STALE_AFTER + chrono::Duration::seconds(1);
+        assert_eq!(
+            reconcile_chat_interrupted_turns_at(&store, session.id, later).unwrap(),
+            1
+        );
+        assert!(!store.has_running_provider_turn(session.id).unwrap());
+        // The text the person already read survives, labelled as interrupted.
+        let events = store.read_events(session.id).unwrap();
+        assert!(events.iter().any(|event| {
+            event.payload["partialResponse"] == true && event.message.contains("The answer so far")
+        }));
+    }
+
+    #[test]
+    fn reading_a_chat_leaves_a_run_that_has_shown_nothing_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "starting")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        running_turn(&store, session.id, turn);
+
+        let later =
+            chrono::Utc::now() + INTERRUPTED_TURN_STALE_AFTER + chrono::Duration::seconds(1);
+        assert_eq!(
+            reconcile_chat_interrupted_turns_at(&store, session.id, later).unwrap(),
+            0
+        );
+        assert!(store.has_running_provider_turn(session.id).unwrap());
+    }
+
+    #[test]
+    fn a_lease_held_turn_is_never_closed_by_a_chat_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "live")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        running_turn(&store, session.id, turn);
+        store
+            .checkpoint_partial_response(session.id, turn, "Still streaming", None, None)
+            .unwrap();
+        let _lease = ProviderSessionLease::try_acquire(store.paths(), session.id)
+            .unwrap()
+            .unwrap();
+
+        let later = chrono::Utc::now() + INTERRUPTED_TURN_STALE_AFTER * 6;
+        assert_eq!(
+            reconcile_chat_interrupted_turns_at(&store, session.id, later).unwrap(),
+            0
+        );
+        assert!(store.has_running_provider_turn(session.id).unwrap());
     }
 
     #[test]

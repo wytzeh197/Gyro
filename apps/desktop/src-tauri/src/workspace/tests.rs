@@ -203,6 +203,7 @@ fn workspace_guidance_survives_resume_and_respects_tool_access() {
         let turn = PromptTurn {
             resumed,
             approvals_sent_separately: false,
+            standing_rules_sent_separately: false,
         };
         let context = provider_context_message_for_turn(&request, None, turn);
         assert!(context.contains("Selected workspace: /tmp/gyro-workspace"));

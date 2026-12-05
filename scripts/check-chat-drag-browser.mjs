@@ -137,6 +137,12 @@ try {
       target.dispatchEvent(event);
       return {blocked:event.defaultPrevented,effect:event.dataTransfer.dropEffect};
     },
+    // Titles sit in the window's top bar, so find a pane by its grid slot.
+    pane(id) {
+      const { grid } = window.__chatDragFixture.getState();
+      const index = grid.layouts[grid.activeProjectKey].slots.findIndex(slot => (slot?.sessionId ?? slot?.draftKey) === id);
+      return document.querySelectorAll('.gyro-chat-grid-slot')[index];
+    },
     end() {this.source?.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:this.transfer}));},
     fresh(type, value) {
       const transfer=new DataTransfer();transfer.setData(type,value);
@@ -210,7 +216,7 @@ try {
   await noFeedback();
   // Type through real browser input. The draft must follow its pane when moved.
   const composer = await evaluate(
-    `(()=>{const pane=Array.from(document.querySelectorAll('.gyro-chat-grid-slot')).find(p=>p.querySelector('[data-chat-pane-drag="alpha"]'));const input=pane.querySelector('textarea');input.focus();const r=input.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`,
+    `(()=>{const pane=__dragTest.pane('alpha');const input=pane.querySelector('textarea');input.focus();const r=input.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`,
   );
   await call("Input.dispatchMouseEvent", {
     type: "mousePressed",
@@ -234,7 +240,7 @@ try {
   assert.equal((await state()).drafts.alpha, "retain this draft");
   assert.equal(
     await evaluate(
-      `Array.from(document.querySelectorAll('.gyro-chat-grid-slot')).find(p=>p.querySelector('[data-chat-pane-drag="alpha"]')).querySelector('textarea').value`,
+      `__dragTest.pane('alpha').querySelector('textarea').value`,
     ),
     "retain this draft",
   );
@@ -785,7 +791,7 @@ try {
   // composer exactly once, without moving chats or inserting their IDs.
   const beforeFile = (await state()).grid;
   await evaluate(
-    `(()=>{__dragTest.start('epsilon');const transfer=new DataTransfer();transfer.items.add(new File(['image'], 'fixture.png',{type:'image/png'}));const input=Array.from(document.querySelectorAll('.gyro-chat-grid-slot')).find(p=>p.querySelector('[data-chat-pane-drag=alpha]')).querySelector('textarea');const r=input.getBoundingClientRect();for(const type of ['dragenter','dragover','drop'])input.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:r.left+r.width/2,clientY:r.top+r.height/2}))})()`,
+    `(()=>{__dragTest.start('epsilon');const transfer=new DataTransfer();transfer.items.add(new File(['image'], 'fixture.png',{type:'image/png'}));const input=__dragTest.pane('alpha').querySelector('textarea');const r=input.getBoundingClientRect();for(const type of ['dragenter','dragover','drop'])input.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:r.left+r.width/2,clientY:r.top+r.height/2}))})()`,
   );
   await until(
     async () => (await state()).media === 1,

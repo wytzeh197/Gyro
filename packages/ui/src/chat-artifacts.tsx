@@ -88,7 +88,10 @@ function ChatArtifactCard({
   const icon = artifactIcon(artifact.kind);
   if (artifact.kind === "preview") {
     return (
-      <section className="gyro-chat-artifact is-preview" aria-label={`${artifact.title} preview`}>
+      <section
+        className="gyro-chat-artifact is-preview"
+        aria-label={`${artifact.title} preview`}
+      >
         <ChatArtifactContent actions={actions} artifact={artifact} />
       </section>
     );
@@ -116,8 +119,12 @@ function ChatArtifactCard({
       {isExpanded ? (
         <div className="gyro-chat-artifact-body">
           <ChatArtifactContent actions={actions} artifact={artifact} />
-          {actions?.onOpenCanvas && ["canvas", "table", "diagram"].includes(artifact.kind) ? (
-            <ArtifactFooterAction label="Open in Canvas" onClick={() => actions.onOpenCanvas?.(artifact.id)} />
+          {actions?.onOpenCanvas &&
+          ["canvas", "table", "diagram"].includes(artifact.kind) ? (
+            <ArtifactFooterAction
+              label="Open in Canvas"
+              onClick={() => actions.onOpenCanvas?.(artifact.id)}
+            />
           ) : null}
         </div>
       ) : null}
@@ -136,7 +143,18 @@ export function ChatArtifactContent({
     if (artifact.format === "html") {
       return <p>Interactive UI · Open in Canvas to preview and refine.</p>;
     }
-    return <pre className={`gyro-canvas-document is-${artifact.format}`}>{artifact.content}</pre>;
+    if (artifact.format === "design") {
+      return (
+        <p>
+          Design scene · Open in Canvas to select nodes and scrub revisions.
+        </p>
+      );
+    }
+    return (
+      <pre className={`gyro-canvas-document is-${artifact.format}`}>
+        {artifact.content}
+      </pre>
+    );
   }
   if (artifact.kind === "decision") {
     return (
@@ -267,8 +285,14 @@ export function ChatArtifactContent({
   }
   if (artifact.kind === "preview") {
     const host = previewHostLabel(artifact.url);
-    const statusLabel = artifact.status === "streaming" ? "Loading" :
-      artifact.status === "failed" ? "Failed" : artifact.status === "stale" ? "Stale" : undefined;
+    const statusLabel =
+      artifact.status === "streaming"
+        ? "Loading"
+        : artifact.status === "failed"
+          ? "Failed"
+          : artifact.status === "stale"
+            ? "Stale"
+            : undefined;
     const canOpen = Boolean(actions?.onOpenPreview || actions?.onOpenTool);
     return (
       <div className="gyro-chat-artifact-preview">
@@ -276,8 +300,14 @@ export function ChatArtifactContent({
           aria-label={`Open ${artifact.title} in panel`}
           className="gyro-chat-artifact-preview-card"
           disabled={!canOpen}
-          onClick={() => actions?.onOpenPreview ? actions.onOpenPreview(artifact.url) : actions?.onOpenTool?.("browser")}
-          title={[artifact.description, artifact.url].filter(Boolean).join("\n")}
+          onClick={() =>
+            actions?.onOpenPreview
+              ? actions.onOpenPreview(artifact.url)
+              : actions?.onOpenTool?.("browser")
+          }
+          title={[artifact.description, artifact.url]
+            .filter(Boolean)
+            .join("\n")}
           type="button"
         >
           <span className="gyro-chat-artifact-preview-media">
@@ -289,11 +319,27 @@ export function ChatArtifactContent({
           </span>
           <span className="gyro-chat-artifact-preview-meta">
             <strong>{artifact.title || "Browser preview"}</strong>
-            <small>{host || "Browser preview"}{statusLabel ? (
-              <span className={`gyro-chat-artifact-preview-status is-${artifact.status}`} role="status"> · {statusLabel}</span>
-            ) : null}</small>
+            <small>
+              {host || "Browser preview"}
+              {statusLabel ? (
+                <span
+                  className={`gyro-chat-artifact-preview-status is-${artifact.status}`}
+                  role="status"
+                >
+                  {" "}
+                  · {statusLabel}
+                </span>
+              ) : null}
+            </small>
           </span>
-          {canOpen ? <span className="gyro-chat-artifact-preview-open" aria-hidden="true">Open <ArrowUpRight size={13} /></span> : null}
+          {canOpen ? (
+            <span
+              className="gyro-chat-artifact-preview-open"
+              aria-hidden="true"
+            >
+              Open <ArrowUpRight size={13} />
+            </span>
+          ) : null}
         </button>
         {actions?.onOpenExternalPreview && artifact.url ? (
           <button
@@ -437,8 +483,17 @@ function normalizeChatArtifact(value: unknown): ChatArtifact | undefined {
       (format === "text" ||
         format === "markdown" ||
         format === "code" ||
-        format === "html")
-      ? { id, kind, title, status, content, format, ...(language ? { language } : {}) }
+        format === "html" ||
+        format === "design")
+      ? {
+          id,
+          kind,
+          title,
+          status,
+          content,
+          format,
+          ...(language ? { language } : {}),
+        }
       : undefined;
   }
   if (kind === "decision") {

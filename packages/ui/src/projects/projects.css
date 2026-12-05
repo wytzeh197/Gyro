@@ -1,0 +1,625 @@
+/* Projects page — strictly --gyro-* tokens. Shares the Artifacts page canvas. */
+
+.gyro-projects-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--gyro-app);
+  color: var(--gyro-text);
+  overflow: hidden;
+}
+
+:root[data-theme] .gyro-app-shell.is-artifacts-layout > .gyro-main .gyro-projects-page {
+  box-sizing: border-box;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-chat-canvas-radius);
+  background: var(--gyro-pane);
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.gyro-project-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Same toolbar as Artifacts. */
+.gyro-projects-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gyro-space-compact);
+  min-height: 46px;
+  padding: var(--gyro-space-compact) var(--gyro-space-comfortable);
+  border-bottom: 1px solid var(--gyro-border-soft);
+  background: var(--gyro-pane);
+  flex-shrink: 0;
+}
+
+/* Detail bar: no strip, aligned to the centered detail column. */
+.gyro-project-view .gyro-projects-bar {
+  justify-content: flex-start;
+  gap: 2px;
+  min-height: 52px;
+  padding: var(--gyro-space-standard)
+    max(var(--gyro-space-section), calc((100% - 1080px) / 2 + var(--gyro-space-section)));
+  border-bottom: 0;
+  background: transparent;
+}
+
+.gyro-project-view .gyro-projects-bar > button:first-child {
+  margin-left: calc(-1 * var(--gyro-space-compact));
+  color: var(--gyro-text-secondary);
+}
+
+.gyro-project-view .gyro-projects-bar > button:first-child:hover {
+  color: var(--gyro-text-primary);
+}
+
+.gyro-projects-bar-title {
+  margin: 0;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-ui);
+  font-weight: var(--gyro-weight-semibold);
+  letter-spacing: var(--gyro-tracking-normal);
+}
+
+.gyro-projects-sep {
+  color: var(--gyro-text-tertiary);
+  flex-shrink: 0;
+}
+
+.gyro-projects-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  min-width: 0;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-ui);
+  font-weight: var(--gyro-weight-medium);
+}
+
+.gyro-projects-crumb > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-project-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--gyro-radius-pill);
+  background: var(--gyro-project-color);
+  flex-shrink: 0;
+}
+
+.gyro-projects-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Browse: a centered, width-capped column; fills narrow windows. */
+.gyro-projects-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: var(--gyro-space-section);
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: var(--gyro-space-section) var(--gyro-space-section) 48px;
+  box-sizing: border-box;
+}
+
+.gyro-projects-column > .gyro-empty-view {
+  flex: 1;
+  justify-content: center;
+}
+
+.gyro-projects-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--gyro-space-comfortable);
+  padding-top: var(--gyro-space-section);
+}
+
+.gyro-projects-hero-title {
+  margin: 0;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-chat-display);
+  font-weight: var(--gyro-weight-semibold);
+  letter-spacing: -0.01em;
+}
+
+.gyro-projects-hero-sub {
+  margin: 2px 0 0;
+  color: var(--gyro-text-tertiary);
+  font-size: var(--gyro-text-ui-sm);
+}
+
+/* Colored icon tile: the project's mark everywhere on this page. */
+.gyro-project-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--gyro-radius-sm);
+  background: color-mix(in srgb, var(--gyro-project-color) 14%, transparent);
+  color: var(--gyro-project-color);
+  flex-shrink: 0;
+}
+
+.gyro-project-mark.is-large {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--gyro-radius-lg);
+}
+
+/* Browse: the Artifacts card grid. */
+.gyro-projects-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+  gap: var(--gyro-space-comfortable);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gyro-project-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gyro-space-standard);
+  width: 100%;
+  height: 100%;
+  padding: var(--gyro-space-comfortable);
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-lg);
+  background: var(--gyro-surface);
+  color: var(--gyro-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 120ms ease,
+    background 120ms ease,
+    transform 120ms ease;
+}
+
+.gyro-project-card:hover {
+  border-color: color-mix(in srgb, var(--gyro-project-color) 40%, var(--gyro-border));
+  background: var(--gyro-surface-raised);
+  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gyro-project-card {
+    transition: none;
+  }
+  .gyro-project-card:hover {
+    transform: none;
+  }
+}
+
+.gyro-project-card:focus-visible,
+.gyro-project-title:focus-visible,
+.gyro-project-recents button:focus-visible,
+.gyro-project-swatch:focus-visible {
+  outline: 2px solid var(--gyro-border-focus);
+  outline-offset: 1px;
+}
+
+.gyro-project-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-standard);
+  min-width: 0;
+}
+
+.gyro-project-card-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-ui);
+  font-weight: var(--gyro-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-project-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gyro-space-compact);
+  min-width: 0;
+}
+
+.gyro-project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  max-width: 100%;
+  min-height: 1.375rem;
+  padding: 0 var(--gyro-space-standard);
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-pill);
+  background: var(--gyro-app);
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-xs);
+  font-weight: var(--gyro-weight-medium);
+}
+
+.gyro-project-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-project-chip > svg {
+  flex-shrink: 0;
+  color: var(--gyro-icon-tertiary);
+}
+
+.gyro-project-chip.is-empty {
+  border-style: dashed;
+  color: var(--gyro-text-tertiary);
+}
+
+.gyro-project-card-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--gyro-space-standard);
+  margin-top: auto;
+  padding-top: var(--gyro-space-standard);
+  border-top: 1px solid var(--gyro-border-soft);
+  color: var(--gyro-text-tertiary);
+  font-size: var(--gyro-text-ui-xs);
+}
+
+/* Detail */
+.gyro-project-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 288px);
+  align-items: start;
+  gap: 40px;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 40px var(--gyro-space-section) 48px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 860px) {
+  .gyro-project-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--gyro-space-section);
+    padding-top: var(--gyro-space-section);
+  }
+
+  .gyro-project-side {
+    position: static;
+  }
+}
+
+.gyro-project-header {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-comfortable);
+  padding: 0 var(--gyro-space-compact);
+}
+
+.gyro-project-header > div {
+  min-width: 0;
+}
+
+.gyro-project-header h1 {
+  margin: 0;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-chat-display);
+  font-weight: var(--gyro-weight-semibold);
+}
+
+.gyro-project-header p {
+  margin: 2px 0 0;
+  color: var(--gyro-text-tertiary);
+  font-size: var(--gyro-text-ui-sm);
+}
+
+.gyro-project-title {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+/* The embedded chat composer: just its start composer, no page chrome. */
+.gyro-project-composer {
+  margin-top: 28px;
+}
+
+.gyro-project-composer .gyro-chat-surface.is-empty.is-composer-only,
+.gyro-project-composer .is-composer-only .gyro-chat-start {
+  height: auto;
+  min-height: 0;
+  /* Beat the empty-surface page gutter so the composer sits on the column edge. */
+  padding: 0;
+  background: transparent;
+}
+
+.gyro-project-composer .is-composer-only .gyro-chat-start {
+  width: 100% !important; /* beats the hero's inline width */
+}
+
+.gyro-projects-more {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  margin-right: calc(-1 * var(--gyro-space-compact));
+  padding: 0;
+  border: 0;
+  border-radius: var(--gyro-radius-md);
+  background: transparent;
+  color: var(--gyro-text-secondary);
+  cursor: pointer;
+}
+
+.gyro-projects-more:hover,
+.gyro-projects-more[data-popup-open] {
+  background: var(--gyro-surface-soft);
+  color: var(--gyro-text-primary);
+}
+
+.gyro-projects-more:focus-visible {
+  outline: 2px solid var(--gyro-focus-ring);
+  outline-offset: 1px;
+}
+
+.gyro-project-subtitle,
+.gyro-project-panel h2 {
+  margin: 0;
+  color: var(--gyro-text-primary);
+  font-size: var(--gyro-text-ui-sm);
+  font-weight: var(--gyro-weight-semibold);
+}
+
+.gyro-project-subtitle {
+  margin: 40px var(--gyro-space-compact) var(--gyro-space-standard);
+}
+
+.gyro-project-main > .gyro-project-muted {
+  padding: 0 var(--gyro-space-compact);
+}
+
+.gyro-project-muted {
+  margin: 0;
+  color: var(--gyro-text-tertiary);
+  font-size: var(--gyro-text-ui-sm);
+}
+
+.gyro-project-recents,
+.gyro-project-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gyro-project-recents {
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-lg);
+  background: var(--gyro-surface);
+  overflow: hidden;
+}
+
+.gyro-project-recents li + li {
+  border-top: 1px solid var(--gyro-border-soft);
+}
+
+.gyro-project-recents button {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-standard);
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--gyro-space-comfortable);
+  border: 0;
+  background: transparent;
+  color: var(--gyro-text);
+  font: inherit;
+  font-size: var(--gyro-text-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gyro-project-recents button:hover {
+  background: var(--gyro-row-hover);
+}
+
+.gyro-project-recents button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gyro-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-project-recents time {
+  flex-shrink: 0;
+  color: var(--gyro-text-tertiary);
+  font-size: var(--gyro-text-ui-sm);
+}
+
+/* Settings: one card, sections split by hairlines. */
+.gyro-project-side {
+  position: sticky;
+  top: var(--gyro-space-section);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-lg);
+  background: var(--gyro-surface);
+  overflow: hidden;
+}
+
+.gyro-project-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gyro-space-standard);
+  padding: var(--gyro-space-comfortable);
+}
+
+.gyro-project-panel + .gyro-project-panel {
+  border-top: 1px solid var(--gyro-border-soft);
+}
+
+.gyro-project-panel > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 1.5rem;
+}
+
+.gyro-project-panel > header > button {
+  padding: 2px var(--gyro-space-compact);
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  background: transparent;
+  color: var(--gyro-text-secondary);
+  font: inherit;
+  font-size: var(--gyro-text-ui-sm);
+  cursor: pointer;
+}
+
+.gyro-project-panel > header > button:hover:not(:disabled) {
+  background: var(--gyro-row-hover);
+  color: var(--gyro-text-primary);
+}
+
+.gyro-project-panel > header > button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.gyro-project-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gyro-space-compact);
+}
+
+.gyro-project-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: var(--gyro-radius-pill);
+  background: var(--gyro-project-color) content-box;
+  cursor: pointer;
+}
+
+.gyro-project-swatch:hover {
+  border-color: var(--gyro-border);
+}
+
+.gyro-project-swatch[aria-checked="true"] {
+  border-color: var(--gyro-project-color);
+  padding: 2px;
+}
+
+.gyro-project-instructions {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-sm);
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+}
+
+.gyro-project-instructions-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gyro-space-compact);
+}
+
+.gyro-project-instructions-form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--gyro-space-compact);
+}
+
+.gyro-project-items li {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  min-height: 28px;
+  margin: 0 calc(var(--gyro-space-compact) * -1);
+  padding: 0 var(--gyro-space-compact);
+  border-radius: var(--gyro-radius-sm);
+  color: var(--gyro-text);
+  font-size: var(--gyro-text-ui-sm);
+}
+
+.gyro-project-items li:hover {
+  background: var(--gyro-row-hover);
+}
+
+.gyro-project-items li > svg {
+  flex-shrink: 0;
+  color: var(--gyro-icon-tertiary);
+}
+
+.gyro-project-items li > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-project-items li > button {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--gyro-radius-xs);
+  background: transparent;
+  color: var(--gyro-text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.gyro-project-items li:hover > button,
+.gyro-project-items li > button:focus-visible {
+  opacity: 1;
+}
+
+.gyro-project-items li > button:hover {
+  color: var(--gyro-text-primary);
+}
+
+.gyro-project-notice {
+  margin: 0;
+  padding: var(--gyro-space-standard) var(--gyro-space-comfortable);
+  border-top: 1px solid var(--gyro-border-soft);
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-sm);
+}
+

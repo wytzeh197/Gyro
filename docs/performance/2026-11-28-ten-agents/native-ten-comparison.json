@@ -1,0 +1,265 @@
+{
+  "dateUTC": "2026-11-28T15:35:29.627707+00:00",
+  "macOS": "27.2.1",
+  "chip": "Apple M1",
+  "physicalMemoryBytes": 8589934592,
+  "agents": 10,
+  "sampleSeconds": 12,
+  "rounds": 4,
+  "builds": {
+    "cap-only": {
+      "backendSha256": "5093c972f5515f3346839dc7389385d285c8e1b71e65f965177a6f576069ce6d",
+      "indexSha256": "718f47ed0b14dfddbdf237974c8d1c0d60bd638c02cafcbfc0bcdc18813b2041"
+    },
+    "optimized": {
+      "backendSha256": "1acdf85672d3dc9d7c0a164b2995972be59c1b1f3fb89c1c520a358e7660ff2c",
+      "indexSha256": "419f23b213173aa4f3440fd2d4dc8cfd0bdddbd65905cf60a7c656cc8a417d0c"
+    }
+  },
+  "probeSha256": "ae66789e37c652e144566ef7295ade49a6c7727870722f21c1ae209ef06a1eed",
+  "runs": [
+    {
+      "round": 1,
+      "durationSeconds": 12.001625584000067,
+      "cpuPercentOneCore": 75.59594409245665,
+      "gpuCoalitionId": 8113,
+      "gpuTimeMs": 198.0603,
+      "footprintMiB": {
+        "median": 446.3882141113281,
+        "min": 408.13035583496094,
+        "max": 492.44285583496094
+      },
+      "label": "cap-only",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 10,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 113.9,
+      "inputP95Ms": 30,
+      "inputSamples": 71,
+      "frameGapP95Ms": 23,
+      "frameSamples": 710,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 1,
+      "durationSeconds": 12.000353957999323,
+      "cpuPercentOneCore": 56.2169730460577,
+      "gpuCoalitionId": 8116,
+      "gpuTimeMs": 179.753756,
+      "footprintMiB": {
+        "median": 421.02124404907227,
+        "min": 403.8961868286133,
+        "max": 521.9274139404297
+      },
+      "label": "optimized",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 34.0,
+      "inputP95Ms": 30,
+      "inputSamples": 71,
+      "frameGapP95Ms": 20,
+      "frameSamples": 710,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 2,
+      "durationSeconds": 12.003848375001326,
+      "cpuPercentOneCore": 59.11313837300295,
+      "gpuCoalitionId": 8123,
+      "gpuTimeMs": 185.937305,
+      "footprintMiB": {
+        "median": 420.9976348876953,
+        "min": 405.6147766113281,
+        "max": 526.6772766113281
+      },
+      "label": "optimized",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 26.0,
+      "inputP95Ms": 31,
+      "inputSamples": 71,
+      "frameGapP95Ms": 21,
+      "frameSamples": 709,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 2,
+      "durationSeconds": 12.008306333998917,
+      "cpuPercentOneCore": 77.60307246894979,
+      "gpuCoalitionId": 8135,
+      "gpuTimeMs": 218.380407,
+      "footprintMiB": {
+        "median": 455.80256271362305,
+        "min": 415.24000549316406,
+        "max": 542.5680847167969
+      },
+      "label": "cap-only",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 10,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 115.0,
+      "inputP95Ms": 34,
+      "inputSamples": 71,
+      "frameGapP95Ms": 25,
+      "frameSamples": 711,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 3,
+      "durationSeconds": 12.007850957999835,
+      "cpuPercentOneCore": 81.35659877166951,
+      "gpuCoalitionId": 8243,
+      "gpuTimeMs": 201.02875,
+      "footprintMiB": {
+        "median": 452.66971588134766,
+        "min": 407.5524139404297,
+        "max": 534.8024139404297
+      },
+      "label": "cap-only",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 10,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 116.8,
+      "inputP95Ms": 31,
+      "inputSamples": 71,
+      "frameGapP95Ms": 24,
+      "frameSamples": 710,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 3,
+      "durationSeconds": 12.014064625000174,
+      "cpuPercentOneCore": 57.15281392536957,
+      "gpuCoalitionId": 8274,
+      "gpuTimeMs": 181.798881,
+      "footprintMiB": {
+        "median": 428.1226577758789,
+        "min": 401.1460266113281,
+        "max": 531.0210266113281
+      },
+      "label": "optimized",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 26.0,
+      "inputP95Ms": 31,
+      "inputSamples": 71,
+      "frameGapP95Ms": 21,
+      "frameSamples": 709,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 4,
+      "durationSeconds": 12.029341624998779,
+      "cpuPercentOneCore": 60.081084930814455,
+      "gpuCoalitionId": 8285,
+      "gpuTimeMs": 199.340117,
+      "footprintMiB": {
+        "median": 436.8805847167969,
+        "min": 410.4117889404297,
+        "max": 507.8336410522461
+      },
+      "label": "optimized",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 22.8,
+      "inputP95Ms": 32,
+      "inputSamples": 71,
+      "frameGapP95Ms": 23,
+      "frameSamples": 711,
+      "framesOver50Ms": 0
+    },
+    {
+      "round": 4,
+      "durationSeconds": 12.013129999999364,
+      "cpuPercentOneCore": 81.49933621240967,
+      "gpuCoalitionId": 8372,
+      "gpuTimeMs": 223.817639,
+      "footprintMiB": {
+        "median": 454.36498260498047,
+        "min": 427.4742889404297,
+        "max": 561.0054931640625
+      },
+      "label": "cap-only",
+      "peakActive": 10,
+      "completed": 10,
+      "verifiedChunks": 4860,
+      "ongoingSidebarRings": 10,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 122.1,
+      "inputP95Ms": 34,
+      "inputSamples": 71,
+      "frameGapP95Ms": 25,
+      "frameSamples": 712,
+      "framesOver50Ms": 1
+    }
+  ],
+  "summaryConvention": "Median of per-window values for each build. RAM uses physical footprint summed across processes attributed to the app. Typing p95 and frame interval p95 use nearest rank within each window. GPU time is app coalition GPU time.",
+  "medians": {
+    "cap-only": {
+      "gpuTimeMs": 209.7045785,
+      "cpuPercentOneCore": 79.47983562030964,
+      "firstVisibleReplyMs": 115.9,
+      "inputP95Ms": 32.5,
+      "frameGapP95Ms": 24.5,
+      "framesOver50Ms": 0.0,
+      "ongoingSidebarRings": 10.0,
+      "footprintMedianMiB": 453.51734924316406,
+      "footprintPeakMiB": 538.6852493286133,
+      "highestSampledFootprintMiB": 561.0054931640625
+    },
+    "optimized": {
+      "gpuTimeMs": 183.868093,
+      "cpuPercentOneCore": 58.13297614918626,
+      "firstVisibleReplyMs": 26.0,
+      "inputP95Ms": 31.0,
+      "frameGapP95Ms": 21.0,
+      "framesOver50Ms": 0.0,
+      "ongoingSidebarRings": 1.0,
+      "footprintMedianMiB": 424.5719509124756,
+      "footprintPeakMiB": 524.3023452758789,
+      "highestSampledFootprintMiB": 531.0210266113281
+    }
+  }
+}

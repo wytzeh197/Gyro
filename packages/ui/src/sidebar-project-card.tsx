@@ -148,7 +148,7 @@ export function SidebarProjectCard({
           align="start"
           sideOffset={-16}
           collisionPadding={8}
-          aria-label={`${name} project details`}
+          aria-label={`${name} folder details`}
           className="gyro-project-hover-card"
           initialFocus={() => returnFocus.current !== null}
           finalFocus={() => returnFocus.current ?? false}
@@ -201,7 +201,7 @@ export function SidebarProjectCard({
             disabled={!settings}
           >
             <Settings size={18} />
-            Edit project
+            Edit folder
           </button>
         </Popover.Content>
       </Popover.Root>
@@ -330,8 +330,8 @@ function ProjectEditDialog({
         aria-labelledby="gyro-project-edit-title"
       >
       <header>
-        <Dialog.Title id="gyro-project-edit-title">Edit project</Dialog.Title>
-        <button type="button" aria-label="Close edit project" onClick={onClose}>
+        <Dialog.Title id="gyro-project-edit-title">Edit folder</Dialog.Title>
+        <button type="button" aria-label="Close edit folder" onClick={onClose}>
           <X size={17} />
         </button>
       </header>
@@ -339,7 +339,7 @@ function ProjectEditDialog({
         <div
           className="gyro-memory-tabs gyro-project-settings-views"
           role="group"
-          aria-label="Project settings"
+          aria-label="Folder settings"
         >
           <button
             type="button"
@@ -409,7 +409,7 @@ function ProjectEditDialog({
           <Folder size={18} />
           <input
             autoFocus
-            aria-label="Project name"
+            aria-label="Folder name"
             value={draftName}
             maxLength={120}
             onChange={(event) => setDraftName(event.target.value)}
@@ -446,7 +446,7 @@ function ProjectEditDialog({
                   aria-label={`Remove folder ${folder}`}
                   title={
                     folder === path
-                      ? "The original folder identifies this project. Use Remove local project to remove it."
+                      ? "The original folder identifies this entry. Use Remove from sidebar to remove it."
                       : "Remove folder"
                   }
                   onClick={() => {
@@ -467,7 +467,7 @@ function ProjectEditDialog({
             disabled={picking || atFolderCap}
             title={
               atFolderCap
-                ? `A project holds up to ${MAX_WORKSPACE_FOLDERS} folders`
+                ? `A folder entry holds up to ${MAX_WORKSPACE_FOLDERS} folders`
                 : undefined
             }
             onClick={() => void addFolder()}
@@ -502,7 +502,7 @@ function ProjectEditDialog({
               onRemove?.();
             }}
           >
-            Remove local project
+            Remove from sidebar
           </button>
           <div>
             <button type="button" onClick={onClose}>

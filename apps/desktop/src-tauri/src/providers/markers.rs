@@ -483,11 +483,15 @@ fn normalize_chat_artifact(value: serde_json::Value) -> Option<serde_json::Value
     }
     let valid = match kind {
         "canvas" => {
-            bounded_string("content", 12_000).is_some()
-                && matches!(
-                    bounded_string("format", 12),
-                    Some("text" | "markdown" | "code" | "html")
-                )
+            let content = bounded_string("content", 12_000)?;
+            let format = bounded_string("format", 12)?;
+            matches!(format, "text" | "markdown" | "code" | "html" | "design")
+                && (format != "design"
+                    || gyro_core::artifacts::validate_canvas_format_content(
+                        Some("design"),
+                        content,
+                    )
+                    .is_ok())
         }
         "decision" => value
             .get("options")

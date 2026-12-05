@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { designToDocument, parseDesignDoc } from "../canvas-design";
 import { CanvasPreview } from "../canvas-preview-view";
 import {
   Copy,
@@ -34,6 +35,8 @@ export function ArtifactContentRenderer({
   viewMode = "preview",
   onOpenExternalUrl,
   frameRef,
+  artifactKey,
+  onChooseOption,
 }: {
   kind: string;
   format?: ArtifactCanvasFormat;
@@ -43,16 +46,42 @@ export function ArtifactContentRenderer({
   viewMode?: "preview" | "code";
   onOpenExternalUrl?: (url: string) => void;
   frameRef?: React.Ref<HTMLIFrameElement>;
+  artifactKey?: string;
+  /** Sends a decision option's prompt to the artifact's chat. */
+  onChooseOption?: (prompt: string) => void;
 }) {
   if (kind === "canvas") {
+    if (format === "design" && viewMode === "preview") {
+      const design = parseDesignDoc(content);
+      if ("doc" in design) {
+        return (
+          <CanvasPreview
+            artifactKey={artifactKey}
+            content={designToDocument(design.doc)}
+            frameRef={frameRef}
+            title={title}
+          />
+        );
+      }
+      return <CodeArtifactView content={content} language="json" />;
+    }
     if (format === "html" && viewMode === "preview") {
-      return <CanvasPreview content={content} frameRef={frameRef} title={title} />;
+      return (
+        <CanvasPreview
+          artifactKey={artifactKey}
+          content={content}
+          frameRef={frameRef}
+          title={title}
+        />
+      );
     }
     if (format === "markdown" && viewMode === "preview") {
       return <MarkdownArtifactView content={content} />;
     }
     if (format === "code" || viewMode === "code") {
-      return <CodeArtifactView content={content} language={language ?? format} />;
+      return (
+        <CodeArtifactView content={content} language={language ?? format} />
+      );
     }
     return <pre className="gyro-artifact-plain-text">{content}</pre>;
   }
@@ -86,7 +115,11 @@ export function ArtifactContentRenderer({
         </div>
         {description ? <p>{description}</p> : null}
         {url && onOpenExternalUrl ? (
-          <Button onClick={() => onOpenExternalUrl(url)} size="sm" variant="outline">
+          <Button
+            onClick={() => onOpenExternalUrl(url)}
+            size="sm"
+            variant="outline"
+          >
             Open URL
           </Button>
         ) : null}
@@ -119,6 +152,55 @@ export function ArtifactContentRenderer({
     );
   }
 
+  if (kind === "decision" && parsed && Array.isArray(parsed.options)) {
+    const question =
+      typeof parsed.question === "string" && parsed.question !== title
+        ? parsed.question
+        : undefined;
+    const summary =
+      typeof parsed.summary === "string" ? parsed.summary : undefined;
+    return (
+      <div className="gyro-artifact-structured">
+        {question ? <p>{question}</p> : null}
+        {summary ? <p>{summary}</p> : null}
+        <div className="gyro-chat-artifact-options">
+          {parsed.options.map((entry, idx) => {
+            const option =
+              entry && typeof entry === "object"
+                ? (entry as Record<string, unknown>)
+                : {};
+            const label =
+              typeof option.label === "string" ? option.label : "Option";
+            const description =
+              typeof option.description === "string"
+                ? option.description
+                : undefined;
+            const prompt =
+              typeof option.prompt === "string"
+                ? option.prompt
+                : `Choose ${label}.`;
+            const recommended = option.recommended === true;
+            return (
+              <button
+                className={recommended ? "is-recommended" : undefined}
+                disabled={!onChooseOption}
+                key={typeof option.id === "string" ? option.id : idx}
+                onClick={() => onChooseOption?.(prompt)}
+                type="button"
+              >
+                <span>
+                  <strong>{label}</strong>
+                  {recommended ? <small>Recommended</small> : null}
+                </span>
+                {description ? <em>{description}</em> : null}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   if (kind === "command" && parsed && typeof parsed.command === "string") {
     return (
       <div className="gyro-artifact-structured">
@@ -128,7 +210,12 @@ export function ArtifactContentRenderer({
     );
   }
 
-  return <CodeArtifactView content={content} language="json" />;
+  return (
+    <CodeArtifactView
+      content={parsed ? JSON.stringify(parsed, null, 2) : content}
+      language="json"
+    />
+  );
 }
 
 function CodeArtifactView({
@@ -179,11 +266,8 @@ function MarkdownArtifactView({ content }: { content: string }) {
     <article className="gyro-artifact-markdown">
       {blocks.map((block, index) => {
         if (block.type === "heading") {
-          const Tag = (`h${Math.min(4, Math.max(1, block.level))}` as
-            | "h1"
-            | "h2"
-            | "h3"
-            | "h4");
+          const Tag = `h${Math.min(4, Math.max(1, block.level))}` as
+            "h1" | "h2" | "h3" | "h4";
           return <Tag key={index}>{renderInlineMarkdown(block.text)}</Tag>;
         }
         if (block.type === "code") {
@@ -503,10 +587,15 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
       1,
       ...sortedLevels.map((lvl) => layers.get(lvl)?.length ?? 1),
     );
-    const width = Math.max(420, pad * 2 + maxCols * nodeW + (maxCols - 1) * gapX);
+    const width = Math.max(
+      420,
+      pad * 2 + maxCols * nodeW + (maxCols - 1) * gapX,
+    );
     const height = Math.max(
       180,
-      pad * 2 + sortedLevels.length * nodeH + Math.max(0, sortedLevels.length - 1) * gapY,
+      pad * 2 +
+        sortedLevels.length * nodeH +
+        Math.max(0, sortedLevels.length - 1) * gapY,
     );
     const positions = new Map<
       string,
@@ -514,7 +603,8 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
     >();
     sortedLevels.forEach((lvl, rowIdx) => {
       const items = layers.get(lvl) ?? [];
-      const rowWidth = items.length * nodeW + Math.max(0, items.length - 1) * gapX;
+      const rowWidth =
+        items.length * nodeW + Math.max(0, items.length - 1) * gapX;
       const startX = (width - rowWidth) / 2;
       const y = pad + rowIdx * (nodeH + gapY);
       items.forEach((item, colIdx) => {
@@ -700,7 +790,10 @@ function VisualDiagramView({ diagram }: { diagram: ParsedDiagram }) {
             refY="4"
             orient="auto"
           >
-            <path d="M 0 1 L 7 4 L 0 7 z" className="gyro-artifact-diagram-arrow" />
+            <path
+              d="M 0 1 L 7 4 L 0 7 z"
+              className="gyro-artifact-diagram-arrow"
+            />
           </marker>
         </defs>
         {diagram.edges.map((edge, idx) => {
@@ -848,7 +941,8 @@ function parseDiagramPayload(content: string): ParsedDiagram | undefined {
         const rec = entry as Record<string, unknown>;
         const from = typeof rec.from === "string" ? rec.from.trim() : "";
         const to = typeof rec.to === "string" ? rec.to.trim() : "";
-        const label = typeof rec.label === "string" ? rec.label.trim() : undefined;
+        const label =
+          typeof rec.label === "string" ? rec.label.trim() : undefined;
         return from && to ? [{ from, to, label }] : [];
       })
     : [];

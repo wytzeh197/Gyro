@@ -11,7 +11,8 @@ use crate::{
         status_cache::{git_repo_root, git_status_impl},
         types::{
             GitBranchCatalog, GitCheckoutBranchRequest, GitCommitRequest, GitCreateBranchRequest,
-            GitLinkedWorktree, GitPathRequest, GitRemoveWorktreeRequest, GitStageRequest,
+            GitFolderHead, GitLinkedWorktree, GitPathRequest, GitProjectBranchHeads,
+            GitProjectFolderHeadsRequest, GitRemoveWorktreeRequest, GitStageRequest,
             GitSyncRequest, GitSyncResult, SourceControlStatus,
         },
     },
@@ -51,6 +52,44 @@ pub(crate) async fn git_branches(
     })
     .await
     .map_err(|error| format!("git branch worker failed: {error}"))?
+}
+
+#[tauri::command]
+pub(crate) async fn git_project_folder_heads(
+    app: tauri::AppHandle,
+    request: GitProjectFolderHeadsRequest,
+) -> Result<GitProjectBranchHeads, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if request.folders.len() > 20 {
+            return Err("a project can include at most 20 folders".to_string());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut folders = Vec::with_capacity(request.folders.len());
+        for folder in request.folders {
+            folders.push(
+                match crate::workspace::access::require_root(&app, &folder) {
+                    Ok(_) => git_branch_service::read_folder_head(&folder, deadline),
+                    Err(error) => GitFolderHead {
+                        path: folder,
+                        available: false,
+                        current: None,
+                        worktrees: Vec::new(),
+                        read_state: gyro_core::workspace_check::GitReadState::Failed,
+                        error: Some(error),
+                    },
+                },
+            );
+        }
+        let (chip_branch, other_branch_count) =
+            git_branch_service::project_branch_chip(&folders, request.open_path.as_deref());
+        Ok(GitProjectBranchHeads {
+            folders,
+            chip_branch,
+            other_branch_count,
+        })
+    })
+    .await
+    .map_err(|error| format!("git project branch worker failed: {error}"))?
 }
 
 #[tauri::command]

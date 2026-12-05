@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Usage &amp; limits — redesign</title>
+<style>
+  :root {
+    --bg: #1c1c1c;
+    --side: #252525;
+    --panel: #232323;
+    --panel-2: #282828;
+    --line: #333;
+    --line-soft: #2c2c2c;
+    --text: #ececec;
+    --muted: #9b9b9b;
+    --faint: #6f6f6f;
+    --accent: #5b8def;
+    --amber: #e0913f;
+    --amber-soft: rgba(224, 145, 63, 0.14);
+    --green: #4cc38a;
+    --red: #e5675f;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+    display: flex;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* Sidebar (unchanged from current app) */
+  .side {
+    width: 232px; flex: none; background: var(--side);
+    padding: 16px 10px; display: flex; flex-direction: column; gap: 2px;
+    border-right: 1px solid #2e2e2e;
+  }
+  .dots { display: flex; gap: 8px; padding: 2px 8px 18px; }
+  .dots i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .back { font-weight: 600; padding: 4px 10px 10px; }
+  .search { margin: 0 2px 10px; border: 1px solid #353535; border-radius: 8px; padding: 6px 10px; color: var(--faint); }
+  .grp { color: var(--muted); font-size: 11px; font-weight: 600; padding: 10px 10px 4px; }
+  .nav { padding: 5px 10px; border-radius: 7px; color: #cfcfcf; }
+  .nav.on { background: #323232; color: #fff; font-weight: 600; }
+
+  main { flex: 1; overflow: hidden; display: flex; justify-content: center; }
+  .page { width: 760px; padding: 52px 0 40px; }
+  h1 { font-size: 28px; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); margin: 0 0 26px; }
+
+  /* Tabs row with provider switcher on the right */
+  .tabrow { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); margin-bottom: 28px; }
+  .tabs { display: flex; gap: 22px; }
+  .tab { padding: 10px 2px 12px; color: var(--muted); font-weight: 500; position: relative; font-size: 13.5px; }
+  .tab.on { color: var(--text); }
+  .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--text); border-radius: 2px; }
+
+  .prov-btn {
+    display: inline-flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px 0 6px;
+    background: var(--panel-2); border: 1px solid #3a3a3a; border-radius: 9px; margin-bottom: 8px;
+    position: relative;
+  }
+  .logo { width: 20px; height: 20px; border-radius: 6px; background: #f1f1f1; display: grid; place-items: center; flex: none; }
+  .logo svg { width: 13px; height: 13px; }
+  .logo.anth { background: #d97757; }
+  .logo.xai { background: #000; border: 1px solid #444; }
+  .logo.ol { background: #fff; }
+  .prov-btn b { font-weight: 600; }
+  .verified { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px rgba(76,195,138,.15); flex: none; }
+  .chev { color: var(--faint); margin-left: 2px; line-height: 1; transform: translateY(-3px); }
+
+  /* Dropdown */
+  .menu {
+    position: absolute; right: 0; top: 38px; width: 310px; z-index: 5;
+    background: #2b2b2b; border: 1px solid #3c3c3c; border-radius: 12px; padding: 6px;
+    box-shadow: 0 18px 50px rgba(0,0,0,.55);
+  }
+  .menu .item { display: flex; align-items: center; gap: 10px; padding: 8px 8px; border-radius: 8px; }
+  .menu .item.sel { background: #353535; }
+  .menu .item .nm { font-weight: 600; }
+  .menu .item .st { color: var(--muted); font-size: 12px; }
+  .menu .item .grow { flex: 1; display: flex; flex-direction: column; line-height: 1.3; }
+  .menu .check { color: var(--accent); font-weight: 700; }
+  .menu .sep { height: 1px; background: #3a3a3a; margin: 6px 4px; }
+  .menu .foot { padding: 6px 8px; color: var(--muted); font-size: 12px; }
+  .off { opacity: .6; }
+
+  /* Section headers */
+  .sec-h { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 12px; }
+  .sec-h h2 { font-size: 15px; font-weight: 650; margin: 0 0 3px; }
+  .sec-h p { margin: 0; color: var(--muted); }
+  .actions { display: flex; gap: 8px; align-items: center; }
+  .seg { display: inline-flex; padding: 2px; background: #262626; border: 1px solid #353535; border-radius: 8px; }
+  .seg span { padding: 4px 10px; border-radius: 6px; color: var(--muted); font-size: 12px; font-weight: 500; }
+  .seg span.on { background: #3a3a3a; color: var(--text); }
+  .icon-btn { width: 30px; height: 28px; border-radius: 8px; border: 1px solid #383838; background: #262626; display: grid; place-items: center; color: #cfcfcf; flex: none; }
+
+  /* Allowance card */
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+  .allow { padding: 20px 22px 18px; }
+  .allow-top { display: flex; justify-content: space-between; align-items: flex-start; }
+  .label-sm { color: var(--muted); font-size: 12px; font-weight: 500; margin-bottom: 6px; }
+  .big { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+  .big small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 6px; letter-spacing: 0; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+  .pill.amber { background: var(--amber-soft); color: var(--amber); }
+  .reset { text-align: right; }
+  .reset .when { font-weight: 600; margin-top: 8px; }
+  .reset .sub { color: var(--muted); font-size: 12px; }
+
+  .bar { position: relative; height: 10px; background: #343434; border-radius: 999px; margin: 26px 0 10px; }
+  .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px; background: linear-gradient(90deg, #c9772d, var(--amber)); }
+  .bar .pace { position: absolute; top: -5px; bottom: -5px; width: 2px; background: #bdbdbd; border-radius: 2px; }
+  .bar .pace::after { content: "Expected"; white-space: nowrap; position: absolute; top: -18px; left: 50%; transform: translateX(-50%); font-size: 10.5px; color: var(--muted); }
+  .scale { display: flex; justify-content: space-between; color: var(--faint); font-size: 11.5px; }
+  .hint { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft); color: var(--muted); }
+  .hint b { color: var(--text); font-weight: 600; }
+
+  /* Settings list card */
+  .row { display: flex; align-items: center; gap: 14px; padding: 16px 18px; }
+  .row + .row { border-top: 1px solid var(--line-soft); }
+  .row .ic { width: 30px; height: 30px; flex: none; border-radius: 8px; background: #2e2e2e; display: grid; place-items: center; color: #cfcfcf; }
+  .row .tx { flex: 1; min-width: 0; }
+  .row .t { font-weight: 600; margin-bottom: 2px; }
+  .row .d { color: var(--muted); }
+  .row .d em { font-style: normal; color: var(--text); }
+
+  .sw { width: 38px; height: 22px; border-radius: 999px; background: #444; position: relative; flex: none; }
+  .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #f3f3f3; box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .sw.on { background: var(--accent); }
+  .sw.on::after { left: 18px; }
+
+  .btn { height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid #3c3c3c; background: #2c2c2c; font-weight: 600; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; flex: none; }
+  .btn.danger { color: #f0a29c; border-color: rgba(229,103,95,.35); background: rgba(229,103,95,.08); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .foot-note { margin-top: 18px; color: var(--muted); display: flex; justify-content: space-between; }
+  .foot-note a { color: var(--accent); text-decoration: none; font-weight: 500; }
+
+  .banner { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; margin-bottom: 22px;
+    background: rgba(229,103,95,.09); border: 1px solid rgba(229,103,95,.3); }
+  .banner .tx { flex: 1; }
+  .banner b { display: block; }
+  .banner span { color: var(--muted); }
+
+  .gap { height: 34px; }
+
+  /* Variant B: provider identity strip */
+  .strip { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 22px; }
+  .strip .logo { width: 36px; height: 36px; border-radius: 10px; }
+  .strip .logo svg { width: 20px; height: 20px; }
+  .strip .nm { font-size: 15px; font-weight: 650; }
+  .strip .grow { flex: 1; }
+  .strip .meta { color: var(--muted); display: flex; gap: 10px; align-items: center; margin-top: 2px; }
+  .chip-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; background: rgba(76,195,138,.12); color: var(--green); font-size: 11.5px; font-weight: 600; }
+  .twocol { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .ctl { padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .ctl .head { display: flex; align-items: center; justify-content: space-between; min-height: 30px; }
+  .ctl .t { font-weight: 600; }
+  .ctl .d { color: var(--muted); }
+  .ctl .state { font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+</style>
+</head>
+<body>
+<aside class="side">
+  <div class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+  <div class="back">← Back to Sessions</div>
+  <div class="search">Search</div>
+  <div class="grp">Preferences</div>
+  <div class="nav">General</div><div class="nav">Appearance</div><div class="nav">Keyboard Shortcuts</div>
+  <div class="grp">AI &amp; Agents</div>
+  <div class="nav">Models &amp; accounts</div><div class="nav">Chat &amp; agents</div>
+  <div class="nav on">Usage &amp; limits</div><div class="nav">CLI Profiles</div><div class="nav">Permissions</div>
+  <div class="grp">Workspace</div>
+  <div class="nav">Workspace</div><div class="nav">Import projects</div><div class="nav">Tools</div>
+  <div class="grp">Gyro account</div>
+  <div class="nav">Gyro Cloud</div><div class="nav">Plan &amp; billing</div>
+  <div class="grp">System</div>
+  <div class="nav">Data &amp; privacy</div><div class="nav">Remote access</div><div class="nav">Updates</div><div class="nav">Help</div>
+</aside>
+<main><div class="page" id="page"></div></main>
+
+<script>
+const q = new URLSearchParams(location.search);
+const v = q.get("v") || "a";
+const open = q.get("open") === "1";
+const paused = q.get("paused") === "1";
+const logo = '<svg viewBox="0 0 24 24" fill="#111"><path d="M12 2.5a4.6 4.6 0 0 0-4.4 3.2A4.6 4.6 0 0 0 4.5 13a4.6 4.6 0 0 0 4.3 7.6 4.6 4.6 0 0 0 7.6-1.4 4.6 4.6 0 0 0 3.1-7.3A4.6 4.6 0 0 0 14.3 4 4.6 4.6 0 0 0 12 2.5Zm0 6.2 3 1.7v3.4l-3 1.7-3-1.7v-3.4l3-1.7Z"/></svg>';
+
+const ic = {
+  refresh: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>',
+  bell: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 21h4"/></svg>',
+  pause: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>',
+  play: '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  warn: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>',
+};
+
+const header = `
+  <h1>Usage &amp; limits</h1>
+  <p class="lead">Track provider allowances and the tokens you use in Gyro.</p>`;
+
+const providerMenu = `
+  <div class="menu">
+    <div class="item sel"><div class="logo">${logo}</div><div class="grow"><span class="nm">OpenAI</span><span class="st">Verified via Codex · plan windows</span></div><span class="check">✓</span></div>
+    <div class="item"><div class="logo anth"></div><div class="grow"><span class="nm">Anthropic</span><span class="st">Verified via Claude Code · plan windows</span></div></div>
+    <div class="item"><div class="logo xai"></div><div class="grow"><span class="nm">xAI</span><span class="st">API key · weekly credits</span></div></div>
+    <div class="item off"><div class="logo ol"></div><div class="grow"><span class="nm">Ollama</span><span class="st">Not connected · tokens only</span></div></div>
+    <div class="sep"></div>
+    <div class="foot">Manage providers in Models &amp; accounts →</div>
+  </div>`;
+
+const providerBtn = `
+  <div class="prov-btn">
+    <div class="logo">${logo}</div>
+    <b>OpenAI</b>
+    <span class="verified"><span class="dot"></span>via Codex</span>
+    <span class="chev">⌄</span>
+    ${open ? providerMenu : ""}
+  </div>`;
+
+const allowanceCard = (hint) => `
+  <div class="card allow">
+    <div class="allow-top">
+      <div>
+        <div class="label-sm">Weekly window</div>
+        <div class="big">10%<small>left</small></div>
+      </div>
+      <div class="reset">
+        <span class="pill amber">${ic.warn} Low allowance</span>
+        <div class="when">Resets in 17h 18m</div>
+        <div class="sub">Tuesday, 08:02</div>
+      </div>
+    </div>
+    <div class="bar"><div class="fill" style="width:10%"></div><div class="pace" style="left:10.3%"></div></div>
+    <div class="scale"><span>0%</span><span>100%</span></div>
+    ${hint ? `<div class="hint">Right on pace — <b>10% of your allowance</b> for the last 10% of the week. The marker shows where you should be.</div>` : ""}
+  </div>`;
+
+const pauseRow = paused
+  ? `<div class="row"><div class="ic" style="color:#f0a29c">${ic.pause}</div><div class="tx"><div class="t">Provider runs are paused</div><div class="d">Paused at 2:51 PM · 3 runs waiting, including 1 automation.</div></div><div class="btn primary">${ic.play} Resume runs</div></div>`
+  : `<div class="row"><div class="ic">${ic.pause}</div><div class="tx"><div class="t">Pause provider runs</div><div class="d">Hold every run, including automations, until you resume.</div></div><div class="btn danger">${ic.pause} Pause all</div></div>`;
+
+function variantA() {
+  return `${header}
+  ${paused ? `<div class="banner"><div style="color:#f0a29c">${ic.pause}</div><div class="tx"><b>All provider runs are paused</b><span>New chats and automations wait until you resume.</span></div><div class="btn primary">${ic.play} Resume</div></div>` : ""}
+  <div class="tabrow">
+    <div class="tabs"><div class="tab on">Usage</div><div class="tab">Tokens</div></div>
+    ${providerBtn}
+  </div>
+  <div class="sec-h">
+    <div><h2>Plan allowance</h2><p>Reported by OpenAI · updated 2:44 PM</p></div>
+    <div class="actions">
+      <div class="seg"><span class="on">Bars</span><span>Wheels</span></div>
+      <div class="icon-btn" title="Refresh">${ic.refresh}</div>
+    </div>
+  </div>
+  ${allowanceCard(true)}
+  <div class="gap"></div>
+  <div class="sec-h"><div><h2>Warnings &amp; run controls</h2><p>Applies to every provider.</p></div></div>
+  <div class="card">
+    <div class="row"><div class="ic">${ic.bell}</div><div class="tx"><div class="t">Daily pace warning</div><div class="d">Notify me when today’s usage passes <em>14%</em> of the weekly allowance.</div></div><div class="sw on"></div></div>
+    ${pauseRow}
+  </div>
+  <div class="foot-note"><span>Billing and plan limits are managed by your provider.</span><a>Open OpenAI billing ↗</a></div>`;
+}
+
+function variantB() {
+  return `${header}
+  <div class="card strip">
+    <div class="logo">${logo}</div>
+    <div class="grow">
+      <div class="nm">OpenAI</div>
+      <div class="meta"><span class="chip-badge"><span class="dot"></span>Verified via Codex</span><span>Updated 2:44 PM</span></div>
+    </div>
+    <div class="icon-btn" title="Refresh">${ic.refresh}</div>
+    <div class="btn">Switch provider <span class="chev">⌄</span></div>
+  </div>
+  <div class="tabrow" style="margin-bottom:22px">
+    <div class="tabs"><div class="tab on">Usage</div><div class="tab">Tokens</div></div>
+    <div class="seg" style="margin-bottom:8px"><span class="on">Bars</span><span>Wheels</span></div>
+  </div>
+  ${allowanceCard(false)}
+  <div class="gap" style="height:28px"></div>
+  <div class="sec-h"><div><h2>Warnings &amp; run controls</h2></div></div>
+  <div class="twocol">
+    <div class="card ctl">
+      <div class="head"><span class="t">Daily pace warning</span><div class="sw on"></div></div>
+      <div class="d">Notify me when today’s usage passes 14% of the weekly allowance.</div>
+      <div class="state"><span class="dot"></span>On · triggers at 14%</div>
+    </div>
+    <div class="card ctl">
+      <div class="head"><span class="t">Pause provider runs</span><div class="btn danger">${ic.pause} Pause all</div></div>
+      <div class="d">Hold every run, including automations, until you resume.</div>
+      <div class="state"><span class="dot"></span>Runs active</div>
+    </div>
+  </div>
+  <div class="foot-note"><span>Billing and plan limits are managed by your provider.</span><a>Open OpenAI billing ↗</a></div>`;
+}
+
+document.getElementById("page").innerHTML = v === "b" ? variantB() : variantA();
+</script>
+</body>
+</html>

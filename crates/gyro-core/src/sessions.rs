@@ -50,6 +50,13 @@ const MAX_SESSION_EVENT_BATCH: usize = 256;
 const MAX_SESSION_EVENT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const TRUNCATED_SESSION_EVENT_MARKER: &str = "… [truncated]";
 const MAX_MUTATION_PROPOSAL_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+/// How much of one turn a lost-baseline lookup reads: rows of recorded edits and
+/// the bytes it will decode from them. A turn is a handful of approvals, so the
+/// write that started a path sits close to the front; a turn that wrote more
+/// than this keeps its per-edit counts for a path whose first write is past the
+/// cap, which understates rather than overstates.
+const TURN_BASELINE_SCAN_ROWS: i64 = 64;
+const TURN_BASELINE_SCAN_BYTES: usize = 8 * 1024 * 1024;
 /// Bump when additive schema migrations change so reopen skips table_info scans.
 pub(crate) const SESSION_STORE_SCHEMA_VERSION: i32 = 20;
 /// Ceiling for one delete's sub-agent cleanup, so a cycle in the data — which
@@ -1148,6 +1155,148 @@ impl SessionStore {
         Ok(status.as_deref().map(MutationProposalStatus::from_str))
     }
 
+    /// Whether this turn already applied an edit to this path.
+    ///
+    /// A turn's line count is measured from the content before its *first* edit
+    /// of a path. When this process did not see that edit — the app restarted,
+    /// the baseline expired, or another process applied it — the count cannot
+    /// be measured from here and the path keeps its per-edit counts.
+    pub fn applied_edit_exists(&self, session_id: Uuid, turn_id: Uuid, path: &str) -> Result<bool> {
+        let applied: Option<i64> = self
+            .conn
+            .query_row(
+                "select 1 from mutation_proposals
+                 where session_id = ?1 and turn_id = ?2 and path = ?3 and status = ?4
+                 limit 1",
+                params![
+                    session_id.to_string(),
+                    turn_id.to_string(),
+                    path,
+                    MutationProposalStatus::Applied.as_str(),
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(applied.is_some())
+    }
+
+    /// Where a turn's first write of this path started, read back from the
+    /// turn's own records.
+    ///
+    /// The ledger keeps that content in memory, so a process that did not see
+    /// the first write — the app restarted mid-turn, the base outlived its life,
+    /// the ceilings made room — has nothing to measure the later ones against.
+    /// What the turn recorded is still here: the content every applied edit
+    /// replaced, oldest first, and the proposal each applied write came from.
+    /// The earliest entry for a path *is* where the turn began — provided this
+    /// edit did not write it. `edit` names the record of the write being
+    /// measured, whose replaced content is where that edit started and not where
+    /// the turn did, so it is skipped even when nothing older was kept. The
+    /// content returned is always the turn's start, never a later edit's.
+    ///
+    /// `None` is an honest abstention for a path nothing here can place, and the
+    /// caller keeps its per-edit counts. Both scans are bounded by rows and
+    /// bytes, so one lookup cannot become an unbounded read of a long turn.
+    pub(crate) fn turn_start_baseline(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        path: &str,
+        edit: Uuid,
+    ) -> Result<Option<Vec<u8>>> {
+        let wanted = crate::turn_changes::normalized_path(path);
+        let mut statement = self.conn.prepare(
+            "select entries_json from recorded_edits
+             where session_id = ?1 and turn_id = ?2 and id <> ?3
+             order by rowid limit ?4",
+        )?;
+        let rows = statement.query_map(
+            params![
+                session_id.to_string(),
+                turn_id.to_string(),
+                edit.to_string(),
+                TURN_BASELINE_SCAN_ROWS
+            ],
+            |row| match row.get_ref(0)? {
+                rusqlite::types::ValueRef::Blob(bytes) => Ok(bytes.to_vec()),
+                other => Ok(other.as_str()?.as_bytes().to_vec()),
+            },
+        )?;
+        let mut start: Option<Option<Vec<u8>>> = None;
+        let mut decoded = 0usize;
+        'rows: for row in rows {
+            let packed = row?;
+            if decoded.saturating_add(packed.len()) > TURN_BASELINE_SCAN_BYTES {
+                break;
+            }
+            // Rows from before the packing change are plain JSON, whose bytes
+            // were a JSON array of numbers; the entry reader takes both.
+            let json = stored_body::unpack_bytes(&packed, stored_body::MAX_UNPACKED_BODY)?;
+            decoded = decoded.saturating_add(json.len());
+            if decoded > TURN_BASELINE_SCAN_BYTES {
+                break;
+            }
+            let entries: Vec<crate::mutations::RecordedEditEntry> = serde_json::from_slice(&json)?;
+            for entry in &entries {
+                let (entry_path, before) = entry.wrote();
+                if crate::turn_changes::normalized_path(entry_path) == wanted {
+                    start = Some(before.map(<[u8]>::to_vec));
+                    break 'rows;
+                }
+            }
+        }
+        match start {
+            // A base this size is one the ledger will not hold either.
+            Some(Some(bytes)) if bytes.len() >= crate::turn_changes::MAX_BASE_BYTES => Ok(None),
+            Some(Some(bytes)) => Ok(Some(bytes)),
+            // The first write recorded no restore content. A path this turn
+            // created began as nothing; anything else cannot be measured.
+            Some(None) => self.turn_created_path(session_id, turn_id, &wanted),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the turn itself created this path, judged by the first approval
+    /// it made for it. Only an applied create says so: an approval that expected
+    /// an existing file, or one that was never applied, says nothing about where
+    /// the turn started.
+    fn turn_created_path(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let mut statement = self.conn.prepare(
+            "select path, base_exists, status from mutation_proposals
+             where session_id = ?1 and turn_id = ?2
+             order by rowid limit ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                session_id.to_string(),
+                turn_id.to_string(),
+                TURN_BASELINE_SCAN_ROWS
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        for row in rows {
+            let (proposal_path, base_exists, status) = row?;
+            if crate::turn_changes::normalized_path(&proposal_path) != path {
+                continue;
+            }
+            let created = !base_exists
+                && MutationProposalStatus::from_str(&status) == MutationProposalStatus::Applied;
+            return Ok(created.then(Vec::new));
+        }
+        Ok(None)
+    }
+
     pub fn list_pending_mutation_proposals(
         &self,
         session_id: Uuid,
@@ -1683,6 +1832,32 @@ impl SessionStore {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    /// The payload of a turn's last durable provider-status event.
+    ///
+    /// Recovery needs the payload, not just the status: it names the host that
+    /// owned the run and the lease version that host held. Reading it from a
+    /// window of recent events made an old interrupted turn unrecoverable —
+    /// once the turn's start frame aged out of the window, the lease version
+    /// aged out with it, the owner looked unknown, and every launch then
+    /// deferred to the legacy-host probe instead of closing the turn. The
+    /// turn's own log is the copy that survives the window.
+    pub fn latest_provider_status_payload_for_turn(
+        &self,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> Result<Option<serde_json::Value>> {
+        let events = self.read_events(session_id)?;
+        Ok(events
+            .into_iter()
+            .rev()
+            .find(|event| {
+                event.turn_id == Some(turn_id)
+                    && event.payload.get("kind").and_then(|kind| kind.as_str())
+                        == Some("provider-status")
+            })
+            .map(|event| event.payload))
     }
 
     /// Whether this conversation has a durable provider turn still in flight.
@@ -2958,6 +3133,14 @@ impl SessionStore {
     ) -> Result<()> {
         crate::efficiency::accounting::metadata(&self.conn, usage, price, attribution)
     }
+
+    /// Fill in prices for calls recorded before a snapshot matched them.
+    pub fn backfill_call_prices(
+        &self,
+        prices: &[crate::efficiency::pricing::PriceSnapshot],
+    ) -> Result<usize> {
+        crate::efficiency::accounting::backfill_prices(&self.conn, prices)
+    }
     pub fn efficiency_task_totals(
         &self,
         task: Uuid,
@@ -3440,67 +3623,184 @@ fn read_bounded_session_event_bytes(
     Ok(Some((read, has_trailing_newline)))
 }
 
+#[cfg(test)]
+thread_local! {
+    static TAIL_READ_PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_tail_buffer(bytes: usize) {
+    #[cfg(test)]
+    TAIL_READ_PEAK.with(|peak| {
+        if bytes > peak.get() {
+            peak.set(bytes);
+        }
+    });
+    #[cfg(not(test))]
+    {
+        let _ = bytes;
+    }
+}
+
+/// Bytes from the end of the log the doubling windows used to cover:
+/// 64 KiB, then 128 KiB, and so on, until a window reaches `max_bytes`.
+fn covered_event_tail_span(file_len: u64, max_bytes: usize) -> u64 {
+    if file_len == 0 || max_bytes == 0 {
+        return 0;
+    }
+    let mut window_bytes = SESSION_EVENT_TAIL_CHUNK_BYTES.min(max_bytes);
+    let mut covered = window_bytes as u64;
+    while window_bytes < max_bytes && covered < file_len {
+        window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
+        covered = covered.saturating_add(window_bytes as u64);
+    }
+    covered.min(file_len)
+}
+
+fn visit_event_line(bytes: &[u8], visit: &mut impl FnMut(&str) -> bool) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    !text.is_empty() && visit(text.as_ref())
+}
+
+fn visit_joined_line(
+    prefix: &[u8],
+    suffix: &[u8],
+    visit: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    if suffix.is_empty() {
+        return visit_event_line(prefix, visit);
+    }
+    let mut line = Vec::with_capacity(prefix.len() + suffix.len());
+    line.extend_from_slice(prefix);
+    line.extend_from_slice(suffix);
+    note_tail_buffer(line.len());
+    visit_event_line(&line, visit)
+}
+
+/// Largest chunk the walk holds. A recent line stops after 64 KiB; a deep
+/// scan grows toward this instead of allocating the whole tail.
+const EVENT_WALK_CHUNK_BYTES: usize = 1024 * 1024;
+
+/// `pending` is the start of a line whose end was already seen in a later chunk.
+fn visit_event_chunk(
+    chunk: &[u8],
+    pending: &mut Vec<u8>,
+    at_floor: bool,
+    visit: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    let Some(last_newline) = memchr::memrchr(b'\n', chunk) else {
+        if at_floor {
+            return visit_joined_line(chunk, pending, visit);
+        }
+        let mut combined = Vec::with_capacity(chunk.len() + pending.len());
+        combined.extend_from_slice(chunk);
+        combined.append(pending);
+        note_tail_buffer(combined.len());
+        *pending = combined;
+        return false;
+    };
+    if visit_joined_line(&chunk[last_newline + 1..], pending, visit) {
+        return true;
+    }
+    pending.clear();
+    let body = &chunk[..last_newline];
+    let (prefix, complete) = match memchr::memchr(b'\n', body) {
+        Some(index) => (&body[..index], &body[index + 1..]),
+        None => (body, &[][..]),
+    };
+    if !complete.is_empty() {
+        let text = String::from_utf8_lossy(complete);
+        for line in text.split('\n').rev() {
+            if !line.is_empty() && visit(line) {
+                return true;
+            }
+        }
+    }
+    if at_floor {
+        return visit_event_line(prefix, visit);
+    }
+    pending.extend_from_slice(prefix);
+    note_tail_buffer(pending.len());
+    false
+}
+
+/// Positioned read. `pread` keeps a long tail from paying a seek on every chunk.
+fn read_file_exact_at(file: &mut File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+    }
+    #[cfg(not(unix))]
+    {
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(buf)
+    }
+}
+
 /// Visits complete event lines from the end of the log, newest first.
 ///
-/// Stops when `visit` returns true, the log was visited, or `max_bytes` of the
-/// tail was read. Windows end on a line boundary, so an event that spans a
-/// window edge is read whole by the next, larger window instead of in halves.
+/// Stops when `visit` returns true or the tail span has been read. A reused
+/// chunk carries a line across a boundary, so a long chat does not allocate
+/// that span.
 fn visit_recent_event_lines(
     file: &mut std::fs::File,
     max_bytes: usize,
     mut visit: impl FnMut(&str) -> bool,
 ) -> Result<bool> {
     let file_len = file.seek(SeekFrom::End(0))?;
-    if file_len == 0 || max_bytes == 0 {
+    let span = covered_event_tail_span(file_len, max_bytes);
+    if span == 0 {
         return Ok(false);
     }
-    let mut window_bytes = SESSION_EVENT_TAIL_CHUNK_BYTES.min(max_bytes);
-    let mut window_end = file_len;
-    while window_end > 0 {
-        let window_start = window_end.saturating_sub(window_bytes as u64);
-        let length = usize::try_from(window_end - window_start)?;
-        file.seek(SeekFrom::Start(window_start))?;
-        let mut buffer = vec![0u8; length];
-        file.read_exact(&mut buffer)?;
-        let line_start = if window_start == 0 {
-            0
+    let floor = file_len - span;
+    let mut scratch = vec![0u8; SESSION_EVENT_TAIL_CHUNK_BYTES.min(span as usize).max(1)];
+    note_tail_buffer(scratch.len());
+    let mut pending = Vec::new();
+    let mut position = file_len;
+    let mut dropping_partial_tail = false;
+    let mut first_chunk = true;
+    while position > floor {
+        let remaining = position - floor;
+        let chunk_len = usize::try_from(remaining.min(scratch.len() as u64))?;
+        position -= chunk_len as u64;
+        read_file_exact_at(file, &mut scratch[..chunk_len], position)?;
+        let chunk = &scratch[..chunk_len];
+        let at_floor = position == floor;
+        if first_chunk {
+            first_chunk = false;
+            // A crashed append leaves a partial last line. Drop it even when
+            // it crosses a chunk boundary.
+            if !chunk.ends_with(b"\n") {
+                dropping_partial_tail = true;
+            }
+        }
+        let found = if dropping_partial_tail {
+            if let Some(newline) = memchr::memrchr(b'\n', chunk) {
+                dropping_partial_tail = false;
+                visit_event_chunk(&chunk[..=newline], &mut pending, at_floor, &mut visit)
+            } else {
+                false
+            }
         } else {
-            match buffer.iter().position(|byte| *byte == b'\n') {
-                Some(newline) => newline + 1,
-                None => {
-                    // Still inside one event; widen the window instead of
-                    // parsing a fragment.
-                    window_end = window_start;
-                    if window_bytes >= max_bytes {
-                        break;
-                    }
-                    window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
-                    continue;
-                }
-            }
+            visit_event_chunk(chunk, &mut pending, at_floor, &mut visit)
         };
-        let mut line_end = buffer.len();
-        if window_end == file_len && !buffer.ends_with(b"\n") {
-            // A crashed append left a partial last line; never parse it.
-            line_end = match buffer.iter().rposition(|byte| *byte == b'\n') {
-                Some(newline) => newline + 1,
-                None => 0,
-            };
+        if found || (dropping_partial_tail && at_floor) {
+            return Ok(found);
         }
-        if line_end > line_start {
-            let text = String::from_utf8_lossy(&buffer[line_start..line_end]);
-            for line in text.split('\n').rev().filter(|line| !line.is_empty()) {
-                if visit(line) {
-                    return Ok(true);
-                }
+        if position > floor && scratch.len() < EVENT_WALK_CHUNK_BYTES {
+            let next = usize::try_from(position - floor).unwrap_or(EVENT_WALK_CHUNK_BYTES);
+            let grown = scratch
+                .len()
+                .saturating_mul(4)
+                .min(EVENT_WALK_CHUNK_BYTES)
+                .min(next);
+            if grown > scratch.len() {
+                scratch.resize(grown, 0);
+                note_tail_buffer(scratch.len());
             }
         }
-        let aligned_start = window_start + line_start as u64;
-        if aligned_start == 0 || window_bytes >= max_bytes {
-            break;
-        }
-        window_end = aligned_start;
-        window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
     }
     Ok(false)
 }
@@ -3514,7 +3814,9 @@ fn read_recent_event_tail(file: &mut std::fs::File, max_lines: usize) -> Result<
         return Ok(String::new());
     }
 
-    let mut chunks = Vec::new();
+    // Find the kept range with one reused chunk, then read it once. Keeping
+    // every chunk until they were copied held the tail twice.
+    let mut scratch = vec![0u8; SESSION_EVENT_TAIL_CHUNK_BYTES];
     let mut position = file_len;
     let mut newline_count = 0usize;
     let mut current_line_bytes = 0usize;
@@ -3534,16 +3836,15 @@ fn read_recent_event_tail(file: &mut std::fs::File, max_lines: usize) -> Result<
         let remaining_limit = max_tail_bytes - bytes_read;
         let chunk_len = usize::try_from(
             position
-                .min(SESSION_EVENT_TAIL_CHUNK_BYTES as u64)
+                .min(scratch.len() as u64)
                 .min(remaining_limit as u64),
         )?;
         position -= chunk_len as u64;
-        file.seek(SeekFrom::Start(position))?;
-        let mut chunk = vec![0; chunk_len];
-        file.read_exact(&mut chunk)?;
+        read_file_exact_at(file, &mut scratch[..chunk_len], position)?;
         bytes_read += chunk_len;
+        let chunk = &scratch[..chunk_len];
         let mut end = chunk.len();
-        for newline in memchr::memrchr_iter(b'\n', &chunk) {
+        for newline in memchr::memrchr_iter(b'\n', chunk) {
             current_line_bytes += end - newline - 1;
             anyhow::ensure!(
                 current_line_bytes <= MAX_SESSION_EVENT_LINE_BYTES,
@@ -3560,11 +3861,12 @@ fn read_recent_event_tail(file: &mut std::fs::File, max_lines: usize) -> Result<
             "session event line exceeds the {} byte limit",
             MAX_SESSION_EVENT_LINE_BYTES
         );
-        chunks.push(chunk);
     }
-    let mut bytes = Vec::with_capacity(bytes_read);
-    for chunk in chunks.into_iter().rev() {
-        bytes.extend_from_slice(&chunk);
+    let length = usize::try_from(file_len - position)?;
+    note_tail_buffer(scratch.len().saturating_add(length));
+    let mut bytes = vec![0u8; length];
+    if length > 0 {
+        read_file_exact_at(file, &mut bytes, position)?;
     }
     if position > 0 {
         if let Some(first_newline) = bytes.iter().position(|byte| *byte == b'\n') {
@@ -3960,6 +4262,7 @@ fn payload_with_turn_id(payload: Value, turn_id: Uuid) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Seek, SeekFrom, Write};
 
     #[test]
     fn failed_first_event_does_not_leave_an_incomplete_session() {
@@ -5132,6 +5435,216 @@ mod tests {
                 assert!(tail.unwrap_err().to_string().contains("line exceeds"));
             }
         }
+    }
+
+    /// The previous walker. Kept here so the replacement can be checked against
+    /// the same lines and so the test can report its buffer peak.
+    fn wide_window_lines(file: &mut std::fs::File, max_bytes: usize) -> (Vec<String>, usize) {
+        let file_len = file.seek(SeekFrom::End(0)).unwrap();
+        let mut peak = 0usize;
+        let mut lines = Vec::new();
+        if file_len == 0 || max_bytes == 0 {
+            return (lines, peak);
+        }
+        let mut window_bytes = SESSION_EVENT_TAIL_CHUNK_BYTES.min(max_bytes);
+        let mut window_end = file_len;
+        while window_end > 0 {
+            let window_start = window_end.saturating_sub(window_bytes as u64);
+            let length = usize::try_from(window_end - window_start).unwrap();
+            peak = peak.max(length);
+            file.seek(SeekFrom::Start(window_start)).unwrap();
+            let mut buffer = vec![0u8; length];
+            file.read_exact(&mut buffer).unwrap();
+            let line_start = if window_start == 0 {
+                0
+            } else {
+                match buffer.iter().position(|byte| *byte == b'\n') {
+                    Some(newline) => newline + 1,
+                    None => {
+                        window_end = window_start;
+                        if window_bytes >= max_bytes {
+                            break;
+                        }
+                        window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
+                        continue;
+                    }
+                }
+            };
+            let mut line_end = buffer.len();
+            if window_end == file_len && !buffer.ends_with(b"\n") {
+                line_end = buffer
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .map(|newline| newline + 1)
+                    .unwrap_or(0);
+            }
+            if line_end > line_start {
+                let text = String::from_utf8_lossy(&buffer[line_start..line_end]);
+                for line in text.split('\n').rev().filter(|line| !line.is_empty()) {
+                    lines.push(line.to_string());
+                }
+            }
+            let aligned_start = window_start + line_start as u64;
+            if aligned_start == 0 || window_bytes >= max_bytes {
+                break;
+            }
+            window_end = aligned_start;
+            window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
+        }
+        (lines, peak)
+    }
+
+    fn wide_window_find(
+        file: &mut std::fs::File,
+        max_bytes: usize,
+        mut visit: impl FnMut(&str) -> bool,
+    ) -> (bool, usize) {
+        let file_len = file.seek(std::io::SeekFrom::End(0)).unwrap();
+        let mut peak = 0usize;
+        if file_len == 0 || max_bytes == 0 {
+            return (false, peak);
+        }
+        let mut window_bytes = SESSION_EVENT_TAIL_CHUNK_BYTES.min(max_bytes);
+        let mut window_end = file_len;
+        while window_end > 0 {
+            let window_start = window_end.saturating_sub(window_bytes as u64);
+            let length = usize::try_from(window_end - window_start).unwrap();
+            peak = peak.max(length);
+            file.seek(std::io::SeekFrom::Start(window_start)).unwrap();
+            let mut buffer = vec![0u8; length];
+            file.read_exact(&mut buffer).unwrap();
+            let line_start = if window_start == 0 {
+                0
+            } else {
+                match buffer.iter().position(|byte| *byte == b'\n') {
+                    Some(newline) => newline + 1,
+                    None => {
+                        window_end = window_start;
+                        if window_bytes >= max_bytes {
+                            break;
+                        }
+                        window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
+                        continue;
+                    }
+                }
+            };
+            let mut line_end = buffer.len();
+            if window_end == file_len && !buffer.ends_with(b"\n") {
+                line_end = buffer
+                    .iter()
+                    .rposition(|byte| *byte == b'\n')
+                    .map(|newline| newline + 1)
+                    .unwrap_or(0);
+            }
+            if line_end > line_start {
+                let text = String::from_utf8_lossy(&buffer[line_start..line_end]);
+                for line in text.split('\n').rev().filter(|line| !line.is_empty()) {
+                    if visit(line) {
+                        return (true, peak);
+                    }
+                }
+            }
+            let aligned_start = window_start + line_start as u64;
+            if aligned_start == 0 || window_bytes >= max_bytes {
+                break;
+            }
+            window_end = aligned_start;
+            window_bytes = (window_bytes.saturating_mul(2)).min(max_bytes);
+        }
+        (false, peak)
+    }
+
+    fn chunked_lines(bytes: &[u8], max_bytes: usize) -> Vec<String> {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        let mut lines = Vec::new();
+        visit_recent_event_lines(&mut file, max_bytes, |line| {
+            lines.push(line.to_string());
+            false
+        })
+        .unwrap();
+        lines
+    }
+
+    #[test]
+    fn chunked_event_walk_matches_the_wide_windows_and_holds_less() {
+        let long = format!("{}\n", "L".repeat(70 * 1024));
+        for bytes in [
+            b"aa\nbb\ncc\n".as_slice(),
+            b"aa\nbb".as_slice(),
+            b"no-newline-at-all".as_slice(),
+            b"".as_slice(),
+            long.as_bytes(),
+        ] {
+            let mut old_file = tempfile::tempfile().unwrap();
+            old_file.write_all(bytes).unwrap();
+            let (expected, _) = wide_window_lines(&mut old_file, 8 * 1024 * 1024);
+            assert_eq!(chunked_lines(bytes, 8 * 1024 * 1024), expected, "{bytes:?}");
+        }
+
+        let mut file = tempfile::tempfile().unwrap();
+        writeln!(file, "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}").unwrap();
+        let blob = "x".repeat(1_800);
+        for index in 0..4_000 {
+            writeln!(file, "{{\"n\":{index},\"blob\":\"{blob}\"}}").unwrap();
+        }
+        let bytes = file.seek(SeekFrom::End(0)).unwrap();
+        let find = |line: &str| line.contains("\"turn\":\"target\"");
+        let time_chunked = |file: &mut std::fs::File| {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            TAIL_READ_PEAK.with(|peak| peak.set(0));
+            let started = std::time::Instant::now();
+            let mut found = false;
+            let stopped = visit_recent_event_lines(file, 8 * 1024 * 1024, |line| {
+                found = find(line);
+                found
+            })
+            .unwrap();
+            (
+                stopped && found,
+                started.elapsed().as_micros(),
+                TAIL_READ_PEAK.with(|peak| peak.get()),
+            )
+        };
+        let time_wide = |file: &mut std::fs::File| {
+            file.seek(SeekFrom::Start(0)).unwrap();
+            let started = std::time::Instant::now();
+            let (found, peak) = wide_window_find(file, 8 * 1024 * 1024, find);
+            (found, started.elapsed().as_micros(), peak)
+        };
+        // First pass warms the page cache. The recorded times are the second pass.
+        let _ = time_wide(&mut file);
+        let _ = time_chunked(&mut file);
+        let (wide_found, wide_us, wide_peak) = time_wide(&mut file);
+        let (chunked, chunked_us, chunked_peak) = time_chunked(&mut file);
+
+        eprintln!(
+            "event walk deep log_bytes={bytes} wide_window_us={wide_us} wide_window_peak={wide_peak} chunked_us={chunked_us} chunked_peak={chunked_peak}"
+        );
+        assert!(chunked);
+        assert!(wide_found);
+        assert!(chunked_peak < wide_peak / 2, "{chunked_peak} vs {wide_peak}");
+        assert!(chunked_peak <= EVENT_WALK_CHUNK_BYTES);
+
+        // The usual lookup hits a workspace-context line at the end of the log
+        // and must stop inside the first 64 KiB chunk.
+        let mut recent = tempfile::tempfile().unwrap();
+        for index in 0..4_000 {
+            writeln!(recent, "{{\"n\":{index},\"blob\":\"{blob}\"}}").unwrap();
+        }
+        writeln!(recent, "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}").unwrap();
+        let recent_bytes = recent.seek(SeekFrom::End(0)).unwrap();
+        let _ = time_wide(&mut recent);
+        let _ = time_chunked(&mut recent);
+        let (recent_wide_found, recent_wide_us, recent_wide_peak) = time_wide(&mut recent);
+        let (recent_chunked, recent_chunked_us, recent_chunked_peak) =
+            time_chunked(&mut recent);
+        eprintln!(
+            "event walk recent log_bytes={recent_bytes} wide_window_us={recent_wide_us} wide_window_peak={recent_wide_peak} chunked_us={recent_chunked_us} chunked_peak={recent_chunked_peak}"
+        );
+        assert!(recent_chunked);
+        assert!(recent_wide_found);
+        assert!(recent_chunked_peak <= SESSION_EVENT_TAIL_CHUNK_BYTES);
     }
 
     #[test]
@@ -6530,6 +7043,202 @@ mod tests {
                 .unwrap()
                 .status,
             MutationProposalStatus::Rejected
+        );
+    }
+
+    /// A row as the store wrote it before bodies were packed: the replaced file
+    /// bytes as a JSON array of numbers, stored as plain text.
+    fn insert_recorded_edit_row(
+        store: &SessionStore,
+        workspace: &Path,
+        session: Uuid,
+        turn: Uuid,
+        id: Uuid,
+        entries: serde_json::Value,
+    ) {
+        store
+            .conn
+            .execute(
+                "insert into recorded_edits(id,session_id,turn_id,workspace_path,entries_json)
+                 values (?1,?2,?3,?4,?5)",
+                params![
+                    id.to_string(),
+                    session.to_string(),
+                    turn.to_string(),
+                    workspace.to_string_lossy(),
+                    entries.to_string().into_bytes(),
+                ],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn a_lost_turn_start_is_read_back_from_the_turns_first_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "baseline")
+            .unwrap();
+        let turn = Uuid::new_v4();
+
+        let first_edit = Uuid::new_v4();
+        insert_recorded_edit_row(
+            &store,
+            temp.path(),
+            session.id,
+            turn,
+            first_edit,
+            serde_json::json!([{ "path": "./src/app.ts", "before": [97, 10], "after_hash": "a" }]),
+        );
+        let second_edit = Uuid::new_v4();
+        insert_recorded_edit_row(
+            &store,
+            temp.path(),
+            session.id,
+            turn,
+            second_edit,
+            serde_json::json!([{ "path": "src/app.ts", "before": [97, 10, 98, 10], "after_hash": "b" }]),
+        );
+
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "src/app.ts", second_edit)
+                .unwrap(),
+            Some(b"a\n".to_vec()),
+            "the oldest write of the path is where the turn started"
+        );
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "./src/app.ts", Uuid::new_v4())
+                .unwrap(),
+            Some(b"a\n".to_vec()),
+            "a path is matched the way the ledger compares it"
+        );
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "src/app.ts", first_edit)
+                .unwrap(),
+            Some(b"a\nb\n".to_vec()),
+            "the edit being measured is never its own evidence"
+        );
+    }
+
+    #[test]
+    fn a_lost_turn_start_follows_the_create_or_abstains() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "created")
+            .unwrap();
+        let turn = Uuid::new_v4();
+
+        // A create keeps no restore content, because there was nothing to
+        // restore; the proposal it came from says the turn made the file.
+        let created = store
+            .create_mutation_proposal(session.id, Some(turn), "new.txt", "one\n", None, false)
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "update mutation_proposals set status = 'applied' where id = ?1",
+                [created.id.to_string()],
+            )
+            .unwrap();
+        insert_recorded_edit_row(
+            &store,
+            temp.path(),
+            session.id,
+            turn,
+            Uuid::new_v4(),
+            serde_json::json!([{ "path": "new.txt", "after_hash": "hash" }]),
+        );
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "new.txt", Uuid::new_v4())
+                .unwrap(),
+            Some(Vec::new()),
+            "a file the turn created began as nothing"
+        );
+
+        // The same absence of restore content on a path that already existed
+        // says nothing about where the turn started.
+        let update = store
+            .create_mutation_proposal(
+                session.id,
+                Some(turn),
+                "existing.txt",
+                "two\n",
+                Some("hash".to_string()),
+                true,
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "update mutation_proposals set status = 'applied' where id = ?1",
+                [update.id.to_string()],
+            )
+            .unwrap();
+        insert_recorded_edit_row(
+            &store,
+            temp.path(),
+            session.id,
+            turn,
+            Uuid::new_v4(),
+            serde_json::json!([{ "path": "existing.txt", "after_hash": "hash" }]),
+        );
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "existing.txt", Uuid::new_v4())
+                .unwrap(),
+            None,
+            "a write that kept no restore content leaves the path unmeasured"
+        );
+    }
+
+    #[test]
+    fn a_lost_turn_start_stops_at_the_scan_cap() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("Gyro"))).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "capped")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        for index in 0..TURN_BASELINE_SCAN_ROWS {
+            insert_recorded_edit_row(
+                &store,
+                temp.path(),
+                session.id,
+                turn,
+                Uuid::new_v4(),
+                serde_json::json!([{
+                    "path": format!("src/other{index}.ts"),
+                    "before": [97, 10],
+                    "after_hash": "a",
+                }]),
+            );
+        }
+        insert_recorded_edit_row(
+            &store,
+            temp.path(),
+            session.id,
+            turn,
+            Uuid::new_v4(),
+            serde_json::json!([{ "path": "src/late.ts", "before": [97, 10], "after_hash": "a" }]),
+        );
+
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "src/other0.ts", Uuid::new_v4())
+                .unwrap(),
+            Some(b"a\n".to_vec())
+        );
+        assert_eq!(
+            store
+                .turn_start_baseline(session.id, turn, "src/late.ts", Uuid::new_v4())
+                .unwrap(),
+            None,
+            "a first write past the cap is not read, so its path keeps its own counts"
         );
     }
 

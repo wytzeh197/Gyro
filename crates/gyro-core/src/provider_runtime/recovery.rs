@@ -124,13 +124,14 @@ pub fn manual_retry_request(
     }
 }
 
+/// Any transient fault after work resumes the saved native session with the
+/// continuation prompt, the same way a manual retry of a failed turn does, so a
+/// dropped connection mid-task no longer ends a long agent run.
 pub fn can_resume_transient_after_work(
     request: &ProviderChatRequest,
     attempt: &ProviderRunAttempt,
-    error: &str,
 ) -> bool {
-    (is_model_capacity_error(error) || is_rate_limit_error(error))
-        && durable_native_cursor(request, attempt.resume_cursor.as_ref())
+    durable_native_cursor(request, attempt.resume_cursor.as_ref())
 }
 
 /// Wait out a retry delay in short steps, returning the stop message if the
@@ -405,11 +406,7 @@ where
         Err(error)
             if is_transient_provider_error(&format!("{error:#}"))
                 && (!attempt.published_output
-                    || can_resume_transient_after_work(
-                        request,
-                        &attempt,
-                        &format!("{error:#}"),
-                    ))
+                    || can_resume_transient_after_work(request, &attempt))
                 && !runner_for(provider_adapter_for(&request.provider_id).kind)
                     .handles_transient_retries() =>
         {
@@ -518,11 +515,7 @@ where
                     Err(retry_error)
                         if is_transient_provider_error(&format!("{retry_error:#}"))
                             && (!last_attempt.published_output
-                                || can_resume_transient_after_work(
-                                    request,
-                                    &last_attempt,
-                                    &format!("{retry_error:#}"),
-                                ))
+                                || can_resume_transient_after_work(request, &last_attempt))
                             && retry_index + 1 < retry_ladder.len() =>
                     {
                         last_error = retry_error;

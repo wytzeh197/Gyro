@@ -131,6 +131,7 @@ commands.allow = [
   "set_auto_compact_percent",
   "git_commit",
   "git_branches",
+  "git_project_folder_heads",
   "git_checkout_branch",
   "git_rename_branch",
   "git_create_branch",

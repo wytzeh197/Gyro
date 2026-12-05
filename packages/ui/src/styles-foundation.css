@@ -120,6 +120,15 @@
   --gyro-blue: #60b0ff;
   --gyro-blue-action-text: #06111f;
   --gyro-blue-soft: color-mix(in srgb, var(--gyro-blue) 12%, transparent);
+  /* Project colors reuse the themed palette, so each reads in light and dark. */
+  --gyro-project-gray: var(--gyro-text-tertiary);
+  --gyro-project-red: var(--gyro-danger);
+  --gyro-project-orange: var(--gyro-permission-full);
+  --gyro-project-yellow: var(--gyro-warn);
+  --gyro-project-mint: var(--gyro-success);
+  --gyro-project-teal: var(--gyro-file-react);
+  --gyro-project-blue: var(--gyro-blue);
+  --gyro-project-purple: var(--gyro-effort-max);
   --gyro-canvas-subtle: var(--gyro-app);
   --gyro-window: var(--gyro-app);
   --gyro-workbench-line: rgba(255, 255, 255, 0.1);
@@ -215,7 +224,8 @@
   --gyro-font-mono:
     "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
   --gyro-mono: var(--gyro-font-mono);
-  --gyro-terminal-line-height: 1.2;
+  /* Rows must touch: any leading splits block and box-drawing glyphs. */
+  --gyro-terminal-line-height: 1;
   /* Type ladder, smallest first: tiny 10, caption 11, micro 12, support 13,
      chrome and body 14, lead 16, heading 22. Chat re-scopes body to its own
      reading size, so fixed 14px chrome uses chrome rather than body. */

@@ -14,17 +14,19 @@ const PARENT_CHANNEL_FD: i32 = 3;
 const MAX_ACCOUNT_BYTES: usize = 4096;
 const MAX_REPLY_BYTES: u64 = 1024 * 1024;
 const READ_DEADLINE: Duration = Duration::from_secs(3);
-#[cfg(not(test))]
-const INTERACTIVE_READ_DEADLINE: Duration = Duration::from_secs(60);
 pub(super) const REMOTE_IDENTITY_ACCOUNT: &str = "remote-device:dev.gyro.desktop";
 const ACCESS_DETAIL: &str = "Gyro could not read the saved credential from macOS Keychain without user interaction. Unlock your Mac and allow Gyro to access this credential, then send again.";
-const REMOTE_IDENTITY_ACCESS_DETAIL: &str = "Gyro needs macOS Keychain access to load this Mac's remote identity. Unlock your Mac and click Allow in the Keychain prompt, then try again.";
-const LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL: &str = "Gyro needs macOS Keychain access to migrate this Mac's previous remote identity. Unlock your Mac and click Allow in the Keychain prompt, then try again.";
+const REMOTE_IDENTITY_ACCESS_DETAIL: &str =
+    "Gyro could not load this Mac's remote identity yet. It will try again shortly.";
+const LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL: &str =
+    "Gyro could not migrate this Mac's previous remote identity yet. It will try again shortly.";
 
 #[cfg_attr(test, allow(dead_code))]
 #[allow(dead_code)]
 pub(super) fn access_needs_user_interaction(error: &anyhow::Error) -> bool {
-    error.is::<InteractionRequired>()
+    // Walk the chain: a refusal wrapped in context is still a refusal, and
+    // treating it as an ordinary failure would offer no way to recover.
+    error.chain().any(|cause| cause.is::<InteractionRequired>())
 }
 
 /// The silent reader was refused. The user-facing text stays the same, but
@@ -154,13 +156,11 @@ fn read_with_command(
 fn read_remote_with_command(
     command: Command,
     legacy: bool,
-    interactive: bool,
     deadline: Duration,
 ) -> Result<Option<String>> {
     let input = serde_json::to_vec(&serde_json::json!({
         "remoteIdentity": true,
         "legacy": legacy,
-        "interactive": interactive,
     }))?;
     let detail = if legacy {
         LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL
@@ -177,67 +177,46 @@ fn read_remote_with_command(
     Ok(reply.value)
 }
 
-/// Read this Mac's remote device identity from macOS Keychain. Background
-/// callers stay noninteractive; explicit user actions in Remote access settings
-/// retry with the macOS Keychain prompt when macOS refuses silent access.
+/// Read this Mac's remote device identity from macOS Keychain, silently. An
+/// item macOS refuses (its ACL names an earlier build) can never be used without
+/// a prompt, so it reads as absent and the caller makes a new identity. Any other
+/// failure, such as a slow reader, stays an error so a retry can still find it.
 #[cfg(not(test))]
-pub(super) fn get_remote_device_identity(interactive: bool) -> Result<Option<String>> {
-    match cached_read(REMOTE_IDENTITY_ACCOUNT) {
-        Some(Ok(value)) => return Ok(value),
-        Some(Err(_)) if !interactive => bail!("{REMOTE_IDENTITY_ACCESS_DETAIL}"),
-        _ => {}
+pub(super) fn get_remote_device_identity() -> Result<Option<String>> {
+    if let Some(cached) = cached_read(REMOTE_IDENTITY_ACCOUNT) {
+        return refused_as_absent(cached);
     }
     let _serialized = read_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    match cached_read(REMOTE_IDENTITY_ACCOUNT) {
-        Some(Ok(value)) => return Ok(value),
-        Some(Err(_)) if !interactive => bail!("{REMOTE_IDENTITY_ACCESS_DETAIL}"),
-        _ => {}
+    if let Some(cached) = cached_read(REMOTE_IDENTITY_ACCOUNT) {
+        return refused_as_absent(cached);
     }
-    let silent = read_remote_with_command(reader_command()?, false, false, READ_DEADLINE);
-    match silent {
-        Ok(value) => {
-            remember(REMOTE_IDENTITY_ACCOUNT, CachedRead::Value(value.clone()));
-            Ok(value)
-        }
-        Err(error) if interactive && error.is::<InteractionRequired>() => {
-            forget(REMOTE_IDENTITY_ACCOUNT);
-            match read_remote_with_command(
-                reader_command()?,
-                false,
-                true,
-                INTERACTIVE_READ_DEADLINE,
-            ) {
-                Ok(value) => {
-                    remember(REMOTE_IDENTITY_ACCOUNT, CachedRead::Value(value.clone()));
-                    Ok(value)
-                }
-                Err(_) => bail!("{REMOTE_IDENTITY_ACCESS_DETAIL}"),
-            }
-        }
+    let read = read_remote_with_command(reader_command()?, false, READ_DEADLINE);
+    match &read {
+        Ok(value) => remember(REMOTE_IDENTITY_ACCOUNT, CachedRead::Value(value.clone())),
         Err(error) if error.is::<InteractionRequired>() => {
-            remember(REMOTE_IDENTITY_ACCOUNT, CachedRead::Refused(Instant::now()));
-            bail!("{REMOTE_IDENTITY_ACCESS_DETAIL}");
+            remember(REMOTE_IDENTITY_ACCOUNT, CachedRead::Refused(Instant::now()))
         }
-        Err(_) => bail!("{REMOTE_IDENTITY_ACCESS_DETAIL}"),
+        Err(_) => {}
     }
+    refused_as_absent(read)
 }
 
-/// Migration of the desktop remote identity from the legacy service.
+/// Migration of the desktop remote identity from the legacy service, silently.
 #[cfg(not(test))]
-pub(super) fn remote_identity(interactive: bool) -> Result<Option<String>> {
-    let silent = read_remote_with_command(reader_command()?, true, false, READ_DEADLINE);
-    match silent {
-        Ok(value) => Ok(value),
-        Err(error) if interactive && error.is::<InteractionRequired>() => {
-            match read_remote_with_command(reader_command()?, true, true, INTERACTIVE_READ_DEADLINE)
-            {
-                Ok(value) => Ok(value),
-                Err(_) => bail!("{LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL}"),
-            }
-        }
-        Err(_) => bail!("{LEGACY_REMOTE_IDENTITY_ACCESS_DETAIL}"),
+pub(super) fn remote_identity() -> Result<Option<String>> {
+    refused_as_absent(read_remote_with_command(
+        reader_command()?,
+        true,
+        READ_DEADLINE,
+    ))
+}
+
+fn refused_as_absent(read: Result<Option<String>>) -> Result<Option<String>> {
+    match read {
+        Err(error) if error.is::<InteractionRequired>() => Ok(None),
+        other => other,
     }
 }
 
@@ -250,8 +229,6 @@ enum ReadRequest {
         remote_identity: bool,
         #[serde(default)]
         legacy: bool,
-        #[serde(default)]
-        interactive: bool,
     },
 }
 
@@ -379,26 +356,16 @@ pub(super) fn run_helper() -> Option<i32> {
         Ok(ReadRequest::RemoteIdentity {
             remote_identity: true,
             legacy,
-            interactive,
         }) => ReadRequest::RemoteIdentity {
             remote_identity: true,
             legacy,
-            interactive,
         },
         _ => return Some(2),
     };
-    let interactive = matches!(
-        request,
-        ReadRequest::RemoteIdentity {
-            interactive: true,
-            ..
-        }
-    );
     // Per-query no-auth flags do not suppress UI for the file-based Keychain
     // used by keyring. Set the legacy policy ONLY inside this disposable child,
-    // and only allow the macOS prompt for explicit interactive remote identity
-    // unlock. The parent keeps its own policy.
-    if !interactive && unsafe { SecKeychainSetUserInteractionAllowed(0) } != 0 {
+    // so no read ever shows a macOS prompt. The parent keeps its own policy.
+    if unsafe { SecKeychainSetUserInteractionAllowed(0) } != 0 {
         return Some(3);
     }
     let result = match request {
@@ -573,9 +540,8 @@ mod tests {
 
     #[test]
     fn remote_identity_reader_uses_remote_access_error_and_marks_denials() {
-        let error =
-            read_remote_with_command(shell("sleep 10"), false, false, Duration::from_millis(30))
-                .unwrap_err();
+        let error = read_remote_with_command(shell("sleep 10"), false, Duration::from_millis(30))
+            .unwrap_err();
         assert_eq!(error.to_string(), REMOTE_IDENTITY_ACCESS_DETAIL);
         assert!(!error.to_string().contains("send again"));
         assert!(!error.is::<InteractionRequired>());
@@ -583,16 +549,16 @@ mod tests {
         let denied = read_remote_with_command(
             shell("printf '%s' '{\"value\":null,\"denied\":true}'"),
             false,
-            false,
             READ_DEADLINE,
         )
         .unwrap_err();
         assert!(denied.is::<InteractionRequired>());
+        assert_eq!(refused_as_absent(Err(denied)).unwrap(), None);
+        assert!(refused_as_absent(Err(error)).is_err());
 
         let value = read_remote_with_command(
             shell("printf '%s' '{\"value\":\"id-secret\",\"denied\":false}'"),
             false,
-            true,
             READ_DEADLINE,
         )
         .unwrap();

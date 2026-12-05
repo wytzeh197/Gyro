@@ -24,6 +24,7 @@ import {
   type ReviewScope,
 } from "./review-scope.ts";
 import type { SourceControlState } from "./types.ts";
+import { workspaceFileBadge } from "./workspace-file-icons";
 import { workspaceRelativeFilePath } from "./workspace-project.ts";
 
 export type ComparisonDiffResult = {
@@ -121,11 +122,11 @@ export function GitComparisonReview({
         aria-label="Comparison scope"
       >
         <div className="gyro-review-identity">
-          <strong title={selected?.path}>
-            {selected
-              ? workspaceRelativeFilePath(selected.path, workspacePath)
-              : reviewScopeTitle(scope)}
-          </strong>
+          {selected ? (
+            <ReviewFileIdentity file={selected} workspacePath={workspacePath} />
+          ) : (
+            <strong>{reviewScopeTitle(scope)}</strong>
+          )}
           {hasFiles ? (
             <span className="gyro-review-scope-meta">
               <span>{reviewScopeTitle(scope)}</span>
@@ -133,7 +134,9 @@ export function GitComparisonReview({
                 · {listing.files.length}{" "}
                 {listing.files.length === 1 ? "file" : "files"}
               </span>
-              <FileChangeCountBadges counts={totals} showUnknown={false} />
+              {listing.files.length > 1 ? (
+                <FileChangeCountBadges counts={totals} showUnknown={false} />
+              ) : null}
             </span>
           ) : null}
         </div>
@@ -216,6 +219,38 @@ export function GitComparisonReview({
   );
 }
 
+/** The file name always stays readable; its folders give way first. */
+function ReviewFileIdentity({
+  file,
+  workspacePath,
+}: {
+  file: ReviewFile;
+  workspacePath?: string;
+}) {
+  const path = workspaceRelativeFilePath(file.path, workspacePath);
+  const nameStart = path.lastIndexOf("/") + 1;
+  const { icon: Icon, tone } = workspaceFileBadge(file.path);
+  return (
+    <div className="gyro-review-identity-file">
+      <Icon
+        className="gyro-workspace-search-file-icon"
+        data-file-tone={tone}
+        size={14}
+        aria-hidden="true"
+      />
+      <strong title={file.path}>
+        {nameStart ? (
+          <span className="gyro-review-path-folder">
+            <bdi dir="ltr">{path.slice(0, nameStart)}</bdi>
+          </span>
+        ) : null}
+        <span className="gyro-review-path-name">{path.slice(nameStart)}</span>
+      </strong>
+      <FileChangeCountBadges counts={file} showUnknown={false} />
+    </div>
+  );
+}
+
 function ScopedDiffPane({
   historical,
   ...props
@@ -278,6 +313,7 @@ function ScopedDiffPane({
           actions={controls}
           diff={patches[selectedEdit]!}
           lead="Recorded turn"
+          path={props.file.path}
         />
       ) : (
         <Empty
@@ -425,6 +461,7 @@ function ComparisonDiffPane({
         <PlainDiffView
           actions={toolbarAction}
           lead={scopeLabel}
+          path={file.path}
           diff={
             state.result.unified?.trim() ||
             syntheticUnified(

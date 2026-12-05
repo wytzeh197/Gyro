@@ -236,6 +236,49 @@ try {
       "escape",
     );
     checks.push(theme + ": stale error preserves comment; Escape closes");
+    if (name === "wide") {
+      await call("Page.navigate", {
+        url: origin + "/browser-annotations-fixture.html?theme=" + theme,
+      });
+      await until(
+        () =>
+          evaluate(
+            `!!document.querySelector('[aria-label="Browser options"]')`,
+          ),
+        "fixture",
+      );
+      await click("Annotatie");
+      await click("Fixture: choose target");
+      await selected();
+      await input("First");
+      await click("Add & pick another");
+      await until(
+        () =>
+          evaluate(
+            `document.querySelector('[aria-label="Element annotation"] [role="status"]')?.textContent.startsWith("1 added to message")`,
+          ),
+        "next round",
+      );
+      await click("Fixture: choose target");
+      await selected();
+      await input("Second");
+      await click("Add & close");
+      await until(
+        () =>
+          evaluate(
+            `!document.querySelector('[aria-label="Element annotation"]') && document.querySelector("output").textContent === "First | Second"`,
+          ),
+        "queued draft",
+      );
+      assert.equal(
+        await evaluate('document.querySelector("output").dataset.sends'),
+        "0",
+        "queued annotations do not send",
+      );
+      checks.push(
+        "wide: two annotations queued into one draft without sending",
+      );
+    }
   }
   await call("Page.navigate", {
     url: origin + "/browser-annotations-fixture.html?capture&theme=light",

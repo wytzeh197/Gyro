@@ -1,0 +1,151 @@
+{
+  "dateUTC": "2026-11-28T15:45:24.530256+00:00",
+  "macOS": "27.2.1",
+  "chip": "Apple M1",
+  "physicalMemoryBytes": 8589934592,
+  "agents": 1,
+  "sampleSeconds": 12,
+  "rounds": 1,
+  "builds": {
+    "cap-only": {
+      "backendSha256": "5093c972f5515f3346839dc7389385d285c8e1b71e65f965177a6f576069ce6d",
+      "indexSha256": "718f47ed0b14dfddbdf237974c8d1c0d60bd638c02cafcbfc0bcdc18813b2041"
+    },
+    "optimized": {
+      "backendSha256": "1acdf85672d3dc9d7c0a164b2995972be59c1b1f3fb89c1c520a358e7660ff2c",
+      "indexSha256": "419f23b213173aa4f3440fd2d4dc8cfd0bdddbd65905cf60a7c656cc8a417d0c"
+    }
+  },
+  "probeSha256": "59e5e160a8e321b2c4e995301294b9dc4594625d9884dc7e4cddda90f015d0b3",
+  "runs": [
+    {
+      "round": 1,
+      "durationSeconds": 12.007876666000811,
+      "cpuPercentOneCore": 56.36215798109705,
+      "gpuCoalitionId": 8744,
+      "gpuTimeMs": 169.814205,
+      "footprintMiB": {
+        "median": 377.7867660522461,
+        "min": 361.6148681640625,
+        "max": 405.4273452758789
+      },
+      "label": "cap-only",
+      "peakActive": 1,
+      "completed": 1,
+      "verifiedChunks": 486,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "warning"
+      ],
+      "firstVisibleReplyMs": 117.9,
+      "inputP95Ms": 33,
+      "inputSamples": 71,
+      "frameGapP95Ms": 22,
+      "frameSamples": 711,
+      "framesOver50Ms": 1
+    },
+    {
+      "round": 1,
+      "durationSeconds": 12.000927499999307,
+      "cpuPercentOneCore": 35.900153689512045,
+      "gpuCoalitionId": 8789,
+      "gpuTimeMs": 142.878823,
+      "footprintMiB": {
+        "median": 354.3570098876953,
+        "min": 340.8335723876953,
+        "max": 384.3647994995117
+      },
+      "label": "optimized",
+      "peakActive": 1,
+      "completed": 1,
+      "verifiedChunks": 486,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 111.2,
+      "inputP95Ms": 30,
+      "inputSamples": 71,
+      "frameGapP95Ms": 20,
+      "frameSamples": 709,
+      "framesOver50Ms": 0
+    }
+  ],
+  "interruptedWindows": [
+    {
+      "round": 1,
+      "label": "optimized",
+      "reason": "Error: Native benchmark window lost focus"
+    },
+    {
+      "round": 1,
+      "label": "optimized",
+      "reason": "Error: Native benchmark window lost focus"
+    },
+    {
+      "round": 2,
+      "label": "cap-only",
+      "reason": "Error: Native benchmark window lost focus"
+    }
+  ],
+  "plannedRounds": 2,
+  "unpairedCompletedWindowsExcludedFromMedians": [
+    {
+      "round": 2,
+      "durationSeconds": 12.004668457999287,
+      "cpuPercentOneCore": 35.83542497141397,
+      "gpuCoalitionId": 8794,
+      "gpuTimeMs": 141.264611,
+      "footprintMiB": {
+        "median": 362.1930389404297,
+        "min": 333.6618118286133,
+        "max": 381.5680618286133
+      },
+      "label": "optimized",
+      "peakActive": 1,
+      "completed": 1,
+      "verifiedChunks": 486,
+      "ongoingSidebarRings": 1,
+      "pressureAtBoundaries": [
+        "normal",
+        "normal"
+      ],
+      "firstVisibleReplyMs": 117.1,
+      "inputP95Ms": 30,
+      "inputSamples": 71,
+      "frameGapP95Ms": 20,
+      "frameSamples": 709,
+      "framesOver50Ms": 0
+    }
+  ],
+  "seriesNote": "Only the first round produced a matched pair. Round two had a successful optimized window. Its baseline lost foreground focus on one attempt and timed out without a completion receipt on a subsequent attempt.",
+  "summaryConvention": "Median of per-window values for each build. RAM uses physical footprint summed across processes attributed to the app. Typing p95 and frame interval p95 use nearest rank within each window. GPU time is app coalition GPU time.",
+  "medians": {
+    "cap-only": {
+      "gpuTimeMs": 169.814205,
+      "cpuPercentOneCore": 56.36215798109705,
+      "firstVisibleReplyMs": 117.9,
+      "inputP95Ms": 33,
+      "frameGapP95Ms": 22,
+      "framesOver50Ms": 1,
+      "ongoingSidebarRings": 1,
+      "footprintMedianMiB": 377.7867660522461,
+      "footprintPeakMiB": 405.4273452758789,
+      "highestSampledFootprintMiB": 405.4273452758789
+    },
+    "optimized": {
+      "gpuTimeMs": 142.878823,
+      "cpuPercentOneCore": 35.900153689512045,
+      "firstVisibleReplyMs": 111.2,
+      "inputP95Ms": 30,
+      "frameGapP95Ms": 20,
+      "framesOver50Ms": 0,
+      "ongoingSidebarRings": 1,
+      "footprintMedianMiB": 354.3570098876953,
+      "footprintPeakMiB": 384.3647994995117,
+      "highestSampledFootprintMiB": 384.3647994995117
+    }
+  }
+}

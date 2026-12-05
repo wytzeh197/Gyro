@@ -31,6 +31,16 @@ pub(super) fn execute(
                 .map_err(err)
         }
         (ProjectTool::Artifacts, _) => {
+            // A peer reaches only this project's artifacts and exports only into it.
+            let mut data = data;
+            if matches!(action, "list" | "create" | "export_to_workspace") {
+                data["workspacePath"] = json!(root);
+            }
+            if let Some(other) = data["sessionId"].as_str().filter(|id| *id != session_id) {
+                if runtime.session(other)?.workspace_path != session.workspace_path {
+                    return Err("That artifact belongs to another project".into());
+                }
+            }
             crate::features::artifacts::commands::handle(app, action, data).map_err(err)
         }
         (ProjectTool::Tasks, "list") => {
@@ -281,7 +291,7 @@ pub(super) fn execute(
                 if text.len() > 16384 {
                     return Err("Browser input is too long".into());
                 }
-                json!({"text":text})
+                json!({"text":text, "submit":data["submit"].as_bool().unwrap_or(false)})
             } else {
                 json!({"dy":data["dy"].as_i64().ok_or("Missing scroll distance")?.clamp(-2048,2048)})
             };

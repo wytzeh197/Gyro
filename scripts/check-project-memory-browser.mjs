@@ -301,7 +301,7 @@ try {
     "hover reveals project details",
   );
   await click(
-    "Edit project",
+    "Edit folder",
     "document.querySelector('.gyro-project-hover-card')",
   );
   await click(
@@ -408,7 +408,7 @@ try {
     "keyboard reveals project details",
   );
   await click(
-    "Edit project",
+    "Edit folder",
     "document.querySelector('.gyro-project-hover-card')",
   );
   await screenshot("project-settings-general-dark");
@@ -461,7 +461,7 @@ try {
   );
   assert.equal(
     layout.title,
-    "Edit project",
+    "Edit folder",
     "both tabs keep the same dialog title",
   );
   await screenshot("memory-project-settings-dark");

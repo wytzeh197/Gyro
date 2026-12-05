@@ -508,6 +508,7 @@ function Preview() {
           workspaceRoots={["/fixture/Gyro"]}
           onConfigChange={setConfig}
           onEfficiencyChange={async efficiency=>setConfig(current=>({...current,efficiency}))}
+          onSavingModeChange={savingMode=>setConfig(current=>({...current,savingMode}))}
           onAutoCompactPercentChange={autoCompactPercent=>setConfig(current=>({...current,usageGuard:{enabled:true,pause:{active:false,scope:"all"},budgets:[],windowMinutes:60,maxCallsPerWindow:0,maxUnattendedCallsPerWindow:0,maxTokensPerCall:0,maxToolRounds:0,maxResynthesesPerWindow:0,...current.usageGuard,autoCompactPercent}}))}
           cliLaunchPreset={extraPreferences.cliLaunchPreset}
           onCliLaunchPresetChange={preset=>updateFixturePreference({type:"set-cli-launch-preset",preset})}

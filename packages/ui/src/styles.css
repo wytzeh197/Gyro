@@ -284,7 +284,7 @@
 
 .gyro-sidebar-thread-title {
   display: grid;
-  gap: calc(3px * var(--gyro-ui-scale, 1));
+  gap: calc(2px * var(--gyro-ui-scale, 1));
   min-width: 0;
 }
 
@@ -294,37 +294,57 @@
   white-space: nowrap;
 }
 
+/* Second line of a chat row: project, branch, workspace and summary. */
 .gyro-session-badges {
+  align-items: center;
+  color: color-mix(in srgb, var(--gyro-muted) 70%, transparent);
   display: flex;
-  flex-wrap: wrap;
+  font-size: calc(10.5px * var(--gyro-ui-scale, 1));
+  font-weight: 400;
   gap: 4px;
+  line-height: 1.25;
+  min-width: 0;
 }
 
 .gyro-session-badge {
-  align-items: center;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
+  border: 0;
   border-radius: var(--gyro-radius-pill);
-  color: var(--gyro-muted);
-  display: inline-flex;
-  font-size: var(--gyro-font-tiny);
-  font-weight: 500;
-  gap: 3px;
-  letter-spacing: 0.01em;
-  line-height: 1;
-  padding: 2px 6px;
+  color: inherit;
+  display: inline-block;
+  flex: 0 1 auto;
+  max-width: 132px;
+  padding: 1px 6px;
+}
+
+/* Outranks the row-wide 14px glyph size so the chip keeps line 2's height. */
+:root[data-theme] .gyro-sidebar-thread-main .gyro-session-badge > svg {
+  height: calc(10px * var(--gyro-ui-scale, 1));
+  margin-right: 3px;
+  vertical-align: -1px;
+  width: calc(10px * var(--gyro-ui-scale, 1));
+}
+
+.gyro-sidebar-thread-main .gyro-session-badges > .gyro-session-summary {
+  color: color-mix(in srgb, var(--gyro-muted) 80%, transparent);
+  flex: 1 1 0;
+}
+
+.gyro-session-meta-separator {
+  flex: none;
+  opacity: 0.5;
 }
 
 .gyro-session-badge.is-agent-workspace {
-  background: rgba(88, 140, 255, 0.12);
-  border-color: rgba(88, 140, 255, 0.24);
-  color: #9bb8ff;
+  background: color-mix(in srgb, var(--gyro-blue) 13%, transparent);
+  color: color-mix(in srgb, var(--gyro-blue) 75%, var(--gyro-muted));
+  flex: none;
 }
 
 .gyro-session-badge.is-cli {
-  background: rgba(120, 200, 160, 0.1);
-  border-color: rgba(120, 200, 160, 0.22);
-  color: #8fd6b0;
+  background: color-mix(in srgb, var(--gyro-success) 10%, transparent);
+  color: color-mix(in srgb, var(--gyro-success) 75%, var(--gyro-muted));
+  flex: none;
 }
 
 .gyro-session-row.is-active,
@@ -3032,7 +3052,7 @@ button.gyro-account-menu-row:hover {
   line-height: 1.65;
 }
 
-.gyro-diff-line span {
+.gyro-diff-line > span {
   color: var(--gyro-faint);
   padding-right: 12px;
   text-align: right;
@@ -10186,8 +10206,6 @@ body {
 .gyro-provider-card:hover,
 .gyro-task-card:hover,
 .gyro-kanban-column:hover,
-.gyro-settings-row:hover,
-.gyro-provider-row:hover,
 .gyro-provider-model-picker button:hover,
 .gyro-secondary-button:hover,
 .gyro-icon-button:hover {
@@ -10626,17 +10644,21 @@ body {
   height: auto;
 }
 
-/* FitAddon measures its direct parent. Keep padding on the outer host. */
+/*
+ * FitAddon measures its direct parent. Keep padding on the outer host.
+ * It also reserves a scrollbar column, so let that sit in the right padding;
+ * otherwise the right margin is visibly wider than the left.
+ */
 .gyro-xterm-mount {
   height: 100%;
-  width: 100%;
+  width: calc(100% + 14px);
   min-width: 0;
   min-height: 0;
 }
 
 .gyro-xterm-host {
   contain: strict;
-  font-family: var(--gyro-font-mono);
+  font-family: "Gyro Terminal Glyphs", var(--gyro-font-mono);
   font-size: var(--gyro-font-micro);
   line-height: var(--gyro-terminal-line-height);
   height: 100%;
@@ -11595,8 +11617,6 @@ textarea,
 .gyro-provider-card,
 .gyro-task-card,
 .gyro-kanban-column,
-.gyro-settings-row,
-.gyro-provider-row,
 .gyro-provider-model-picker button,
 .gyro-terminal-pane,
 .gyro-session-menu,
@@ -12820,8 +12840,6 @@ textarea:focus-visible,
   border-color: var(--gyro-border-light);
 }
 
-.gyro-settings-row:hover,
-.gyro-provider-row:hover,
 .gyro-provider-model-picker button:hover,
 .gyro-profile-table-row:hover {
   background: color-mix(in srgb, var(--gyro-control) 72%, transparent);
@@ -14052,11 +14070,6 @@ textarea:focus-visible,
   border-bottom: 0;
 }
 
-.gyro-settings-row:hover,
-.gyro-settings-section-body > .gyro-provider-list > .gyro-provider-row:hover {
-  background: color-mix(in srgb, var(--gyro-text) 4%, transparent);
-}
-
 .gyro-settings-row strong,
 .gyro-settings-section-body > .gyro-provider-list .gyro-provider-row strong {
   font-size: var(--gyro-font-chrome);
@@ -15261,13 +15274,6 @@ button.gyro-settings-row em::after {
 :root[data-density="comfortable"] .gyro-provider-table > .gyro-provider-row {
   min-height: calc(72px * var(--gyro-ui-scale, 1));
   padding-block: calc(16px * var(--gyro-ui-scale, 1));
-}
-
-.gyro-settings-row:hover,
-.gyro-settings-group .gyro-provider-row:hover,
-.gyro-provider-table > .gyro-provider-row:hover {
-  background: color-mix(in srgb, var(--gyro-text) 3.5%, transparent);
-  transform: none;
 }
 
 .gyro-settings-row:has(:focus-visible),
@@ -18640,25 +18646,6 @@ button.gyro-account-menu-row:hover,
  * the group rather than the list means the title leaves once its own chats are
  * past, instead of stacking with every project above it.
  */
-.gyro-sidebar-project-chat-list .gyro-sidebar-project-row {
-  background: var(--gyro-sidebar);
-  position: sticky;
-  top: 0;
-  z-index: 3;
-}
-
-.gyro-sidebar-project-chat-list .gyro-sidebar-project-row:hover {
-  background: var(--gyro-sidebar-soft);
-}
-
-/*
- * The section titles ride along with the rows they label, so "Pinned" and
- * "Projects" need the same opaque backing where a sticky title passes them.
- */
-.gyro-sidebar-project-chat-list .gyro-sidebar-small-title {
-  background: var(--gyro-sidebar);
-}
-
 /* ---- Workspace browser + tool panel: final geometry (do not override below) ---- */
 .gyro-workspace-route.is-code {
   --gyro-ide-tab-height: calc(35px * var(--gyro-ui-scale, 1));
@@ -21975,7 +21962,7 @@ textarea:focus-visible,
   display: flex;
   align-items: center;
   color: var(--gyro-text);
-  margin: 0 1px 4px;
+  margin: var(--gyro-space-standard) 1px;
   padding: 0 9px;
   min-height: 30px;
   font-size: var(--gyro-font-chrome);

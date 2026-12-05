@@ -490,6 +490,11 @@ pub fn run_ollama_chat(
         (None, Vec::new())
     };
     let read_only = focus.is_some_and(|focus| focus.read_only);
+    system.push_str(provider_tool_batch::owned_work_contract(
+        request.mode,
+        native_tools,
+        read_only,
+    ));
     let runner::OwnedContextSections {
         stable,
         dynamic,
@@ -690,8 +695,11 @@ pub fn run_ollama_chat(
         let mut warned_path = None;
         let mut missing_edit_path_seen = false;
         let mut verification_followup = requested_verification;
+        let mut finish_repair_sent = false;
+        let mut turn_ledger = provider_tool_batch::TurnLedger::default();
         let mut missing_edit_followup_pending = false;
         let mut context_recovery_attempted = false;
+        let mut empty_replies = 0usize;
         for round in 0.. {
             if round_budget.is_some_and(|limit| round > limit) {
                 break;
@@ -869,6 +877,19 @@ pub fn run_ollama_chat(
                 }
             };
             messages = round_request.messages;
+            if turn
+                .as_ref()
+                .is_err_and(|error| error.is::<crate::ollama::OllamaEmptyResponse>())
+                && empty_replies < super::openai_compatible::EMPTY_REPLY_RETRIES
+                && !cancellation.is_cancelled()
+            {
+                empty_replies += 1;
+                messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": super::openai_compatible::EMPTY_REPLY_CONTINUATION
+                }));
+                continue;
+            }
             let turn = turn.map_err(|error| {
                 if error.to_string().contains(OLLAMA_CANCELLED_MESSAGE)
                     || cancellation.is_cancelled()
@@ -1049,6 +1070,8 @@ pub fn run_ollama_chat(
                         let spill_requested = arguments["path"]
                             .as_str()
                             .is_some_and(crate::efficiency::spill::is_address);
+                        let test_command =
+                            provider_tool_batch::is_workspace_test(capability_id, &arguments);
                         let result = provider_tool_batch::invoke_compatibility_tool(
                             host,
                             &request.session_id,
@@ -1058,6 +1081,7 @@ pub fn run_ollama_chat(
                         )?;
                         provider_tool_batch::observe_response(&result, spill_requested);
                         catalog_memory.observe(&result);
+                        turn_ledger.note(capability_id, test_command, &result);
                         malformed_responses = 0;
                         messages
                             .push(serde_json::json!({"role":"assistant","content":turn.content}));
@@ -1077,7 +1101,24 @@ pub fn run_ollama_chat(
                 // A reply given with tools withheld is the checkpoint the budget
                 // asked for, not the model choosing to stop: the turn is paused
                 // and the user is told so, rather than left with prose alone.
-                paused_at_tool_budget = round_budget.is_some_and(|limit| round >= limit);
+                let at_tool_budget = round_budget.is_some_and(|limit| round >= limit);
+                if let Some(repair) =
+                    provider_tool_batch::finish_repair(provider_tool_batch::FinishCheck {
+                        mode: request.mode,
+                        tools_offered,
+                        at_tool_budget,
+                        already_repaired: finish_repair_sent,
+                        test_requested: requested_verification,
+                        ledger: &turn_ledger,
+                        reply: &turn.content,
+                    })
+                {
+                    finish_repair_sent = true;
+                    messages.push(serde_json::json!({"role":"assistant","content":turn.content}));
+                    messages.push(serde_json::json!({"role":"user","content":repair}));
+                    continue;
+                }
+                paused_at_tool_budget = at_tool_budget;
                 response = Some(turn);
                 break;
             }
@@ -1174,8 +1215,13 @@ pub fn run_ollama_chat(
             ) {
                 anyhow::bail!("{PROVIDER_STOP_MARKER}: repeated unchanged tool results after a workspace path correction");
             }
-            for result in &results {
+            for ((id, arguments), result) in batch.iter().zip(&results) {
                 catalog_memory.observe(result);
+                turn_ledger.note(
+                    *id,
+                    provider_tool_batch::is_workspace_test(*id, arguments),
+                    result,
+                );
             }
             let restore_catalog = batch.iter().zip(&results).any(|((id, _), response)| {
                 provider_tool_batch::catalog_discovery_failed(compact_catalog, *id, response)

@@ -63,6 +63,7 @@ export function appliedFileChangeCounts(events: readonly SessionEvent[]) {
  */
 export function turnFileChangeCounts(events: readonly SessionEvent[]) {
   const totals = appliedFileChangeCounts(events);
+  const turnMeasured = turnMeasuredFilePaths(events);
   const settled = settledMutationIds(events);
   const pending = sumFileChangeEntries(events, (event) => {
     if (event.kind !== "approval-requested") return undefined;
@@ -82,6 +83,10 @@ export function turnFileChangeCounts(events: readonly SessionEvent[]) {
     return payload;
   });
   for (const [path, counts] of pending) {
+    // A path whose applied edits carry the turn's net already answers "how
+    // much did this file change"; a pending share measured against the current
+    // file would add a change that has not happened yet on top of it.
+    if (turnMeasured.has(path)) continue;
     const previous = totals.get(path);
     totals.set(path, {
       additions: (previous?.additions ?? 0) + counts.additions,
@@ -89,6 +94,27 @@ export function turnFileChangeCounts(events: readonly SessionEvent[]) {
     });
   }
   return totals;
+}
+
+/** Paths a receipt already reported the whole turn's net for. */
+function turnMeasuredFilePaths(events: readonly SessionEvent[]) {
+  const paths = new Set<string>();
+  for (const event of events) {
+    const payload = event.payload as Record<string, unknown> | undefined;
+    if (!payload || !Array.isArray(payload.fileChanges)) continue;
+    for (const entry of payload.fileChanges) {
+      if (
+        entry &&
+        typeof entry === "object" &&
+        typeof entry.path === "string" &&
+        typeof entry.turnAdditions === "number" &&
+        typeof entry.turnDeletions === "number"
+      ) {
+        paths.add(filePathKey(entry.path));
+      }
+    }
+  }
+  return paths;
 }
 
 function settledMutationIds(events: readonly SessionEvent[]) {
@@ -105,6 +131,17 @@ function settledMutationIds(events: readonly SessionEvent[]) {
   return settled;
 }
 
+/**
+ * The key a file is counted under. Receipts spell the same path both ways; the
+ * backend compares them without a leading `./` and with `/` separators, and so
+ * must every map here, or one spelling's turn net would sit beside another's
+ * per-edit sum.
+ */
+function filePathKey(path: string) {
+  const normalized = path.trim().replace(/\\/g, "/");
+  return normalized.startsWith("./") ? normalized.slice(2) : normalized;
+}
+
 function sumFileChangeEntries(
   events: readonly SessionEvent[],
   payloadFor: (
@@ -113,6 +150,8 @@ function sumFileChangeEntries(
 ) {
   const totals = new Map<string, { additions: number; deletions: number }>();
   const seen = new Set<string>();
+  /** Paths whose total a receipt already stated as the whole turn's net. */
+  const netted = new Set<string>();
   for (const event of events) {
     const payload = payloadFor(event);
     if (!payload || !Array.isArray(payload.fileChanges)) continue;
@@ -120,18 +159,45 @@ function sumFileChangeEntries(
     for (const entry of payload.fileChanges) {
       if (!entry || typeof entry !== "object" || typeof entry.path !== "string")
         continue;
+      // Every map here is keyed by the file, not by how a receipt spelled it:
+      // the backend strips a leading `./` and uses `/`, so a net written for
+      // `src/a.ts` must supersede the per-edit sum written for `./src/a.ts`.
+      const path = filePathKey(entry.path);
+      const turnCounts = measuredFileCounts({
+        additions:
+          typeof entry.turnAdditions === "number"
+            ? entry.turnAdditions
+            : undefined,
+        deletions:
+          typeof entry.turnDeletions === "number"
+            ? entry.turnDeletions
+            : undefined,
+      });
+      if (turnCounts) {
+        // The net is cumulative: it already counts every earlier edit of the
+        // same file, so it replaces whatever the sums had reached by this point
+        // in the turn. Anything measured after it — a later edit, or a command
+        // the turn went on to run — is a separate change and adds on, which is
+        // why the fold follows event order rather than applying every net last.
+        totals.set(path, turnCounts);
+        netted.add(path);
+        continue;
+      }
+      // A later edit whose net the backend could not state — its base was
+      // dropped by a restart, the ledger's ceiling, or another process — must
+      // not be added to a net that already covers the content it started from:
+      // its numbers are measured against what that net left behind, so the sum
+      // reads high. The net stands as a lower bound, which is the honest side.
+      // A command receipt is a separate change measured after that net, and it
+      // still adds.
+      if (netted.has(path) && payload.schema !== COMMAND_EDITS_SCHEMA) continue;
       const counts = measuredFileCounts(entry);
       if (!counts) continue;
-      const key = JSON.stringify([
-        event.sessionId,
-        event.turnId,
-        mutationId,
-        entry.path,
-      ]);
+      const key = JSON.stringify([event.sessionId, event.turnId, mutationId, path]);
       if (seen.has(key)) continue;
       seen.add(key);
-      const previous = totals.get(entry.path);
-      totals.set(entry.path, {
+      const previous = totals.get(path);
+      totals.set(path, {
         additions: (previous?.additions ?? 0) + counts.additions,
         deletions: (previous?.deletions ?? 0) + counts.deletions,
       });

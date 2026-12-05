@@ -29,6 +29,7 @@ import { CloudV3Navigation } from "./cloud-v3-navigation";
 import type { BrowserViewportMode } from "@gyro-dev/ui";
 import { useChatCouncilPresets } from "./chat-council-presets";
 import type { GithubSetupAction } from "@gyro-dev/ui";
+import type { GyroProject } from "@gyro-dev/ui";
 import {
   askTextValue,
   reconcileGitPreparation,
@@ -435,6 +436,13 @@ import {
   activeChatCompanionPanel,
   AppChrome,
   ArtifactsPage,
+  ProjectsPage,
+  projectDraftKey,
+  projectFolderForPath,
+  projectForChat,
+  projectForSession,
+  projectIdFromDraftKey,
+  projectSessionRoots,
   artifactsTabPath,
   artifactsTabWorkspace,
   AppearanceContext,
@@ -545,6 +553,7 @@ import {
   type EditorSelection,
   type FileReviewSummary,
   type GitBranchCatalog,
+  type GitProjectBranchHeads,
   type GithubPullRequest,
   type GithubWorkflowRunDetail,
   type GitReviewActionId,
@@ -650,6 +659,74 @@ const GITHUB_SETUP_POLL_ATTEMPTS = 900;
 const SourceControlDiffEditor = lazy(
   () => import("./source-control-diff-editor"),
 );
+
+/** Keep a full branch catalog. A head-only read fills a folder that has none. */
+function mergeProjectFolderHeads(
+  current: ReadonlyMap<string, GitBranchCatalog>,
+  folders: GitProjectBranchHeads["folders"],
+): ReadonlyMap<string, GitBranchCatalog> {
+  let next: Map<string, GitBranchCatalog> | undefined;
+  for (const head of folders) {
+    const key = normalizeProjectPath(head.path);
+    if (!key) continue;
+    const previous = (next ?? current).get(key);
+    const currentBranch = head.current ?? undefined;
+    const worktrees = head.worktrees ?? [];
+    if (previous?.tips) {
+      const sameBranch = (previous.current ?? undefined) === currentBranch;
+      const previousTrees = previous.worktrees ?? [];
+      const sameTrees =
+        previousTrees.length === worktrees.length &&
+        previousTrees.every(
+          (tree, index) =>
+            tree.branch === worktrees[index]?.branch &&
+            tree.path === worktrees[index]?.path,
+        );
+      if (sameBranch && sameTrees) continue;
+      next ??= new Map(current);
+      next.set(key, {
+        ...previous,
+        available: head.available || previous.available,
+        current: currentBranch ?? previous.current,
+        worktrees,
+      });
+      continue;
+    }
+    const previousTrees = previous?.worktrees ?? [];
+    const sameTrees =
+      previousTrees.length === worktrees.length &&
+      previousTrees.every(
+        (tree, index) =>
+          tree.branch === worktrees[index]?.branch &&
+          tree.path === worktrees[index]?.path,
+      );
+    if (
+      previous &&
+      !previous.tips &&
+      previous.available === head.available &&
+      (previous.current ?? undefined) === currentBranch &&
+      sameTrees
+    ) {
+      continue;
+    }
+    next ??= new Map(current);
+    next.set(key, {
+      available: head.available,
+      branches: currentBranch ? [currentBranch] : [],
+      current: currentBranch,
+      error: head.error ?? undefined,
+      readState: head.readState,
+      worktrees,
+    });
+  }
+  if (!next) return current;
+  const keep = new Set(folders.map((folder) => normalizeProjectPath(folder.path)));
+  for (const key of [...next.keys()]) {
+    if (next.size <= 24) break;
+    if (!keep.has(key)) next.delete(key);
+  }
+  return next;
+}
 
 export function App() {
   useEffect(observeMacResources, []);
@@ -808,6 +885,7 @@ export function App() {
   const [branchCatalogs, setBranchCatalogs] = useState<ReadonlyMap<string, GitBranchCatalog>>(
     () => new Map(),
   );
+  const [projectBranchHeads, setProjectBranchHeads] = useState<GitProjectBranchHeads>();
   const setBranchCatalog = useCallback((root: string, catalog: GitBranchCatalog) => {
     setBranchCatalogs((current) => {
       const key = normalizeProjectPath(root);
@@ -1002,6 +1080,9 @@ export function App() {
   const selectedTerminalPaneIdRef = useRef(workbench.selectedTerminalPaneId);
   const terminalPanesRef = useRef(workbench.terminalPanes);
   const terminalOutputRevisionRef = useRef<Record<string, number>>({});
+  // Each native write runs on its own worker, so two in flight can swap
+  // keystrokes. Send one at a time per pane; typing meanwhile is coalesced.
+  const terminalInputQueueRef = useRef(new Map<string, string>());
   const terminalReadInFlightRef = useRef(new Set<string>());
   const terminalReadQueuedRef = useRef(new Set<string>());
   const terminalSourceControlRequestRef = useRef<Record<string, number>>({});
@@ -1130,6 +1211,9 @@ export function App() {
     message: string;
     context?: ChatTurnContextSnapshot;
   }>();
+  // A decision option chosen on the Artifacts page waits for its chat to be
+  // active, so the turn carries that chat's goal, plan and model.
+  const pendingArtifactSendRef = useRef<{ sessionId: string; message: string }>();
   // The companion dock: one strip of tool tabs per chat pane, following
   // whichever pane has focus. The solo chat surfaces (workspace AI view, empty
   // grid, onboarding) all share one pane key, since only one of them is ever on
@@ -1423,6 +1507,35 @@ export function App() {
     workbench.isToolPanelOpen &&
     Boolean(activeWorkspaceRoot);
   const configuredWorkspaceRoots = useMemo(() => {
+    // A project chat works in every project folder, whatever the folder's own
+    // saved roots say. Once created, its persisted (canonical) roots win.
+    const projects = workbench.preferences.projects ?? [];
+    const linkedProject = projectForSession(projects, activeSession?.id);
+    const gridLayout =
+      chatGrid.layouts[
+        chatGrid.activeProjectKey ??
+          chatProjectKey(activeSession?.workspacePath ?? workspacePath)
+      ];
+    const focusedPane = gridLayout?.slots.find(
+      (pane) => pane?.paneId === gridLayout.focusedPaneId,
+    );
+    const draftProjectId =
+      focusedPane?.kind === "draft"
+        ? projectIdFromDraftKey(focusedPane.draftKey)
+        : undefined;
+    const project =
+      linkedProject ??
+      (draftProjectId
+        ? projects.find((item) => item.id === draftProjectId)
+        : undefined);
+    if (project && activeWorkspaceRoot) {
+      const persisted = linkedProject
+        ? activeSession?.workspaceIdentity?.roots.map((root) => root.path)
+        : undefined;
+      return persisted?.[0] === activeWorkspaceRoot
+        ? persisted
+        : projectSessionRoots(project, activeWorkspaceRoot);
+    }
     const configured = workspaceFolderPaths(
       activeWorkspaceRoot,
       workbench.preferences.workspaceFolders,
@@ -1442,10 +1555,15 @@ export function App() {
     );
     return persisted?.[0] === activeWorkspaceRoot ? persisted : configured;
   }, [
+    activeSession?.id,
     activeSession?.workspaceIdentity,
+    activeSession?.workspacePath,
     activeWorkspaceRoot,
+    chatGrid,
+    workspacePath,
     workbench.preferences.workspaceFolders,
     workbench.preferences.projectDetails,
+    workbench.preferences.projects,
   ]);
   // Unavailable roots stay configured but leave the session, Explorer, and agent.
   const workspaceRootHealth = useWorkspaceRootHealth(
@@ -1533,6 +1651,48 @@ export function App() {
   const activeChatPane = activeChatLayout?.slots.find(
     (pane) => pane?.paneId === activeChatLayout.focusedPaneId,
   );
+  // The project the chat in front belongs to: the session's own project, or
+  // the project its unsent draft was typed for. New session keeps it, so a
+  // chat sent to a project comes back as a project chat, not a folder chat.
+  const activeChatProject = projectForChat(
+    workbench.preferences.projects,
+    activeSessionId,
+    activeChatPane?.kind === "draft" ? activeChatPane.draftKey : undefined,
+  );
+  // The branch chip's +N is read here, not when the menu opens. Shell warm-up
+  // used to drop that menu request, so the count waited until the branch was opened.
+  const projectFolderList =
+    activeChatProject && activeChatProject.folders.length > 1
+      ? activeChatProject.folders
+      : [];
+  const projectFolderKey = projectFolderList.join("\0");
+  const projectOpenPath = activeSession?.workspacePath ?? workspacePath;
+  const projectCurrentKey = projectFolderList
+    .map((folder) => branchCatalogs.get(normalizeProjectPath(folder))?.current ?? "")
+    .join("\0");
+  useEffect(() => {
+    if (isShellOptimizing) return;
+    if (!projectFolderKey || !isTauriRuntime()) {
+      setProjectBranchHeads(undefined);
+      return;
+    }
+    let cancelled = false;
+    const folders = projectFolderKey.split("\0");
+    void invoke<GitProjectBranchHeads>("git_project_folder_heads", {
+      request: { folders, openPath: projectOpenPath },
+    })
+      .then((summary) => {
+        if (cancelled) return;
+        setProjectBranchHeads(summary);
+        setBranchCatalogs((current) => mergeProjectFolderHeads(current, summary.folders));
+      })
+      .catch(() => {
+        // The last heads stay. Opening the branch menu still loads a full catalog.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isShellOptimizing, projectCurrentKey, projectFolderKey, projectOpenPath]);
   const companionFocusPaneId =
     activeChatLayout?.focusedPaneId ?? SOLO_CHAT_PANE_ID;
   // The companion Terminal is a complete terminal surface beside the chat.
@@ -2396,6 +2556,8 @@ export function App() {
           );
           if (
             persistedRoots &&
+            // A project chat's roots belong to the project, not the folder's config.
+            !projectForSession(workbench.preferences.projects, updated.id) &&
             persistedRoots.some((path, index) => path !== workspaceRoots[index])
           ) {
             dispatchWorkbench({
@@ -4302,9 +4464,9 @@ export function App() {
   );
 
   const removeWorkspaceWorktree = useCallback(
-    async (branch: string) => {
-      const root = activeSession?.workspacePath ?? workspacePath;
-      const worktree = branchCatalog?.worktrees?.find(
+    async (branch: string, workspaceOverride?: string) => {
+      const root = workspaceOverride ?? activeSession?.workspacePath ?? workspacePath;
+      const worktree = branchCatalogs.get(normalizeProjectPath(root))?.worktrees?.find(
         (candidate) => candidate.branch === branch,
       );
       if (!root || !worktree) {
@@ -4351,7 +4513,7 @@ export function App() {
     },
     [
       activeSession?.workspacePath,
-      branchCatalog?.worktrees,
+      branchCatalogs,
       notify,
       refreshWorkspaceBranches,
       sessions,
@@ -7895,6 +8057,8 @@ export function App() {
         workspacePath?: string;
         draftKey?: string;
         initialDraft?: string;
+        /** Leave the target draft's text as it is. */
+        keepDraft?: boolean;
         preserveOpenPanes?: boolean;
         /** The draft whose composer switched folder; its contents follow. */
         carryDraftFrom?: string;
@@ -7910,7 +8074,9 @@ export function App() {
       // Picking a folder moves the composer to this project's draft. Carry a
       // prompt (and its images) typed while no folder was open so the message
       // the user already wrote is not silently discarded.
-      if (options.initialDraft === undefined)
+      if (options.keepDraft) {
+        // The project page shows this draft's composer; keep what was typed.
+      } else if (options.initialDraft === undefined)
         carryFolderlessDraft(draftKey, options.carryDraftFrom);
       else
         setChatDrafts((current) => ({
@@ -9784,6 +9950,121 @@ export function App() {
     [activeDraftKey, activeSessionId, chatAttachments, notify, workspacePath],
   );
 
+  /* A project chat opens a new draft in one of the project's folders with the
+     prompt filled in and the project's instructions and files attached. The
+     person reviews it and presses Return; nothing is sent automatically. */
+  const startProjectChat = useCallback(
+    async (project: GyroProject, prompt?: string, open = true) => {
+      // The chat's own folder is the first one; the rest join it as roots
+      // when the first message creates the session.
+      const folder = project.folders[0] ?? "";
+      const draftKey = projectDraftKey(project.id);
+      if (open) selectDestination("workspace");
+      startNewChat({
+        workspacePath: folder,
+        initialDraft: prompt,
+        keepDraft: prompt === undefined,
+        keepLayout: !open,
+        draftKey,
+      });
+      if (!isTauriRuntime()) return;
+      const prepared: ChatAttachment[] = [];
+      const rejected: string[] = [];
+      const instructions = project.instructions.trim();
+      if (instructions) {
+        try {
+          prepared.push(
+            await invoke<ChatAttachment>("prepare_chat_attachment", {
+              request: {
+                sessionId: NEW_CHAT_DRAFT_KEY,
+                path: "",
+                workspacePath: folder,
+                kind: "ide-snapshot",
+                name: `${project.name} instructions.md`,
+                relativePath: "project-instructions.md",
+                bytes: Array.from(new TextEncoder().encode(instructions)),
+              },
+            }),
+          );
+        } catch (error) {
+          rejected.push(`Instructions: ${String(error)}`);
+        }
+      }
+      let images = 0;
+      for (const file of project.files) {
+        if (file.kind === "image" && images >= MAX_CHAT_IMAGES_PER_MESSAGE) {
+          rejected.push(`${file.name}: image limit reached`);
+          continue;
+        }
+        const fileFolder =
+          file.kind === "image" ? folder : projectFolderForPath(project, file.path);
+        if (!fileFolder) {
+          rejected.push(`${file.name}: not inside a project folder`);
+          continue;
+        }
+        try {
+          const attachment = await invoke<ChatAttachment>(
+            "prepare_chat_attachment",
+            {
+              request: {
+                sessionId: NEW_CHAT_DRAFT_KEY,
+                path: file.path,
+                workspacePath: fileFolder,
+                kind: file.kind === "image" ? "image" : "workspace-file",
+              },
+            },
+          );
+          if (file.kind === "image") images += 1;
+          prepared.push({
+            ...attachment,
+            previewUrl:
+              attachment.kind === "image"
+                ? convertFileSrc(attachment.path)
+                : undefined,
+          });
+        } catch (error) {
+          rejected.push(`${file.name}: ${String(error)}`);
+        }
+      }
+      if (prepared.length) {
+        setChatAttachments((current) => {
+          const draft = current[draftKey] ?? [];
+          // Snapshots have fresh paths each time, so the instructions dedupe by name.
+          const seen = new Set(
+            draft.map((item) =>
+              item.kind === "ide-snapshot" ? `snapshot:${item.name}` : item.path,
+            ),
+          );
+          const fresh = prepared.filter((item) => {
+            const key =
+              item.kind === "ide-snapshot" ? `snapshot:${item.name}` : item.path;
+            return !seen.has(key) && Boolean(seen.add(key));
+          });
+          return { ...current, [draftKey]: [...draft, ...fresh] };
+        });
+      }
+      if (rejected.length) {
+        notify(
+          "command-failed",
+          "Some project context was not attached",
+          rejected.join("\n"),
+        );
+      }
+    },
+    [notify, selectDestination, startNewChat],
+  );
+
+  /* New session → New Chat stays on the project the chat in front belongs to,
+     so the composer keeps the project and its folders instead of falling back
+     to a folder. Picking a folder in the target picker still switches there. */
+  const startNewSessionChat = useCallback(() => {
+    if (activeChatProject) {
+      void startProjectChat(activeChatProject);
+      return;
+    }
+    startNewChat();
+  }, [activeChatProject, startNewChat, startProjectChat]);
+
   /* Explorer "Ask Gyro" attaches the selection and leaves sending to Return.
      A folder is a short listing, not a recursive copy of its files. */
   const askWorkspacePath = useCallback(
@@ -10260,6 +10541,14 @@ export function App() {
         workspacePath?: string;
       },
     ) => {
+      if (action.startsWith("load-folder-branches:")) {
+        if (!isShellOptimizing)
+          void refreshWorkspaceBranches(
+            decodeURIComponent(action.slice("load-folder-branches:".length)),
+            true,
+          );
+        return;
+      }
       if (isShellOptimizing) {
         const allowedWhileOptimizing =
           action.startsWith("select-provider:") ||
@@ -10295,7 +10584,7 @@ export function App() {
           dispatchWorkbench({ type: "close-tool-panel" });
           notify(
             "terminal",
-            nextMode === "worktree" ? "Agent workspace" : "Project folder",
+            nextMode === "worktree" ? "Agent workspace" : "This folder",
             nextMode === "worktree"
               ? "New runs get a private branch. Your main project stays untouched."
               : "New runs will use the current workspace branch.",
@@ -10488,12 +10777,17 @@ export function App() {
         return;
       }
 
-      if (action.startsWith("select-branch:")) {
-        const encodedBranch = action.replace("select-branch:", "");
+      // A multi-folder project names the folder after `@`; none means the chat's.
+      const [branchAction = action, encodedFolder] = action.split("@");
+      const branchFolder = encodedFolder
+        ? decodeURIComponent(encodedFolder)
+        : undefined;
+      if (branchAction.startsWith("select-branch:")) {
+        const encodedBranch = branchAction.replace("select-branch:", "");
         try {
           const branch = decodeURIComponent(encodedBranch);
           if (branch) {
-            void switchWorkspaceBranch(branch);
+            void switchWorkspaceBranch(branch, branchFolder);
           }
         } catch {
           notify(
@@ -10505,18 +10799,23 @@ export function App() {
         return;
       }
 
-      if (action.startsWith("rename-current-branch:")) {
+      if (branchAction.startsWith("rename-current-branch:")) {
         void createWorkspaceBranch(
-          decodeURIComponent(action.slice("rename-current-branch:".length)),
+          decodeURIComponent(branchAction.slice("rename-current-branch:".length)),
           true,
+          branchFolder,
         );
         return;
       }
 
-      if (action.startsWith("create-branch-from:")) {
-        const encodedStartPoint = action.replace("create-branch-from:", "");
+      if (branchAction.startsWith("create-branch-from:")) {
+        const encodedStartPoint = branchAction.replace("create-branch-from:", "");
         try {
-          void createWorkspaceBranch(decodeURIComponent(encodedStartPoint));
+          void createWorkspaceBranch(
+            decodeURIComponent(encodedStartPoint),
+            false,
+            branchFolder,
+          );
         } catch {
           notify(
             "command-failed",
@@ -10527,12 +10826,12 @@ export function App() {
         return;
       }
 
-      if (action.startsWith("remove-worktree:")) {
-        const encodedBranch = action.replace("remove-worktree:", "");
+      if (branchAction.startsWith("remove-worktree:")) {
+        const encodedBranch = branchAction.replace("remove-worktree:", "");
         try {
           const branch = decodeURIComponent(encodedBranch);
           if (branch) {
-            void removeWorkspaceWorktree(branch);
+            void removeWorkspaceWorktree(branch, branchFolder);
           }
         } catch {
           notify(
@@ -11663,11 +11962,49 @@ export function App() {
             preparation.check();
             // The backend owns the persisted fallback and its pending state.
             // Keep the optimistic name local until that atomic initialization.
-            const persistedSession = await createTauriThreadSession(
+            let persistedSession = await createTauriThreadSession(
               chatWorkspacePath,
               workbench.workspaceMode,
               sessionModel,
             );
+            const sendProjectId = projectIdFromDraftKey(activeDraftKey);
+            const sendProject = sendProjectId
+              ? workbench.preferences.projects?.find(
+                  (project) => project.id === sendProjectId,
+                )
+              : undefined;
+            if (sendProject?.folders.length && persistedSession.workspacePath) {
+              // Give the chat every project folder before its first turn runs.
+              try {
+                persistedSession = await invoke<Session>(
+                  "set_session_workspace_identity",
+                  {
+                    request: {
+                      sessionId: persistedSession.id,
+                      roots: projectSessionRoots(
+                        sendProject,
+                        persistedSession.workspacePath,
+                      ),
+                      activeRoot: persistedSession.workspacePath,
+                    },
+                  },
+                );
+              } catch (error) {
+                notify(
+                  "command-failed",
+                  "Project folders not attached",
+                  `This chat only works in its first folder. ${String(error)}`,
+                );
+              }
+            }
+            if (sendProject) {
+              // A project without folders still lists its chats.
+              dispatchWorkbench({
+                type: "link-project-session",
+                projectId: sendProject.id,
+                sessionId: persistedSession.id,
+              });
+            }
             optimisticSessionId = persistedSession.id;
             const migratedEvents = rekeySessionEvents(
               optimisticEvents,
@@ -12415,6 +12752,7 @@ export function App() {
       scopedIde.sourceControl,
       liveEditorEvidence,
       workbench.providerStatuses,
+      workbench.preferences.projects,
       workbench.workspaceMode,
       workspacePath,
     ],
@@ -12598,6 +12936,13 @@ export function App() {
     pendingPaneSendRef.current = undefined;
     void sendDraft(pending.message, pending.context);
   }, [activeChatPane?.paneId, sendDraft]);
+
+  useEffect(() => {
+    const pending = pendingArtifactSendRef.current;
+    if (!pending || activeSessionId !== pending.sessionId) return;
+    pendingArtifactSendRef.current = undefined;
+    void sendDraft(pending.message, { sessionId: pending.sessionId });
+  }, [activeSessionId, sendDraft]);
 
   const handlePlanDecision = useCallback(
     async (
@@ -14617,16 +14962,28 @@ export function App() {
         );
         return;
       }
+      const queue = terminalInputQueueRef.current;
+      const queued = queue.get(paneId);
+      if (queued !== undefined) {
+        queue.set(paneId, queued + input);
+        return;
+      }
+      queue.set(paneId, "");
       try {
-        await invoke<TerminalPaneSnapshot>("write_terminal_input", {
-          input,
-          paneId,
-        });
+        for (let next = input; next; next = queue.get(paneId) ?? "") {
+          queue.set(paneId, "");
+          await invoke<TerminalPaneSnapshot>("write_terminal_input", {
+            input: next,
+            paneId,
+          });
+        }
         window.setTimeout(() => {
           void refreshTerminalPane(paneId);
         }, 200);
       } catch {
         notify("command-failed", "Terminal input failed", paneId);
+      } finally {
+        queue.delete(paneId);
       }
     },
     [
@@ -15731,11 +16088,11 @@ export function App() {
             )).catch(error => resolve({error:String(error)}));
           });
         }
-        if (result.attachment) {
-          const attachment = result.attachment;
+        const added = result.attachments ?? (result.attachment ? [result.attachment] : []);
+        if (added.length) {
           setChatAttachments((current) => ({
             ...current,
-            [owner.draftKey]: [...(current[owner.draftKey] ?? []), attachment],
+            [owner.draftKey]: [...(current[owner.draftKey] ?? []), ...added],
           }));
         }
         if (result.note) {
@@ -17387,6 +17744,49 @@ export function App() {
     };
   }, [notify, refreshEvents, refreshSessions]);
 
+  const pickProjectPaths = async (directory: boolean) => {
+    if (!isTauriRuntime()) return [];
+    const selected = await open({
+      directory,
+      multiple: true,
+      title: directory ? "Add folders to project" : "Add project files",
+    });
+    return typeof selected === "string" ? [selected] : (selected ?? []);
+  };
+
+  const renderProjects = () => (
+    <ProjectsPage
+      projects={workbench.preferences.projects ?? []}
+      folders={savedProjects}
+      sessions={visibleSessions}
+      onSaveProject={(project) =>
+        dispatchWorkbench({ type: "save-project", project })
+      }
+      onDeleteProject={(id) => dispatchWorkbench({ type: "delete-project", id })}
+      pickFolders={() => pickProjectPaths(true)}
+      pickFiles={() => pickProjectPaths(false)}
+      onOpenSession={(id) => {
+        void refreshSessions().then(() => {
+          selectDestination("workspace");
+          selectSession(id);
+        });
+      }}
+      composer={(project) =>
+        // The draft keeps the folder it opened with; re-open it when the
+        // project's first folder changes (e.g. folders added after creation).
+        activeDraftKey === projectDraftKey(project.id) &&
+        activeChatPane?.workspacePath === (project.folders[0] ?? "") ? (
+          renderWorkspaceChat(true)
+        ) : (
+          <RunOnMount
+            key={`${project.id}:${project.folders[0] ?? ""}`}
+            run={() => void startProjectChat(project, undefined, false)}
+          />
+        )
+      }
+    />
+  );
+
   const renderArtifacts = (root?: string) => (
     <ArtifactsPage
       runtime={isTauriRuntime() ? artifactsClient : undefined}
@@ -17400,6 +17800,19 @@ export function App() {
           selectDestination("workspace");
           selectSession(id);
         });
+      }}
+      onChooseDecisionOption={(sessionId, prompt) => {
+        if (sessionId === activeSessionId) {
+          selectDestination("workspace");
+          void sendDraft(prompt, { sessionId });
+          return;
+        }
+        selectDestination("workspace");
+        // An unloaded chat only opens: a queued send could fire much later.
+        if (sessions.some((s) => s.id === sessionId)) {
+          pendingArtifactSendRef.current = { sessionId, message: prompt };
+        }
+        selectSession(sessionId);
       }}
     />
   );
@@ -18371,6 +18784,7 @@ export function App() {
       id: string;
       title: string;
       workspacePath: string;
+      projectId?: string;
     }> = [];
     const seen = new Set<string>();
     for (const layout of Object.values(chatGrid.layouts)) {
@@ -18381,6 +18795,7 @@ export function App() {
           id: pane.paneId,
           title: "New chat",
           workspacePath: pane.workspacePath,
+          projectId: projectIdFromDraftKey(pane.draftKey),
         });
       }
     }
@@ -18479,8 +18894,9 @@ export function App() {
     onNewChat: () => startNewChat({ keepLayout: true }),
   };
 
-  const renderWorkspaceChat = () => (
+  const renderWorkspaceChat = (composerOnly = false) => (
     <ChatSurface
+      composerOnly={composerOnly}
       {...projectImport.chatProps(activeSession)}
       {...taskHandoff.chatProps(activeSession)}
       browserTrace={browserTraceRuntime(activeSession, openEditorLocation)}
@@ -18604,7 +19020,15 @@ export function App() {
       onMutationApprovalAction={handleMutationApprovalAction}
       onProviderApprovalAction={handleProviderApprovalAction}
       onProviderStatusAction={handleProviderStatusAction}
-      onSend={sendDraft}
+      onSend={
+        composerOnly
+          ? (...args: Parameters<typeof sendDraft>) => {
+              // A message sent from a project page continues in the chat.
+              selectDestination("workspace");
+              return sendDraft(...args);
+            }
+          : sendDraft
+      }
       onToggleEnvironmentRail={soloEnvironment.toggle}
       onTogglePlanPanel={() => dispatchWorkbench({ type: "toggle-chat-plan" })}
       providerReadiness={workbench.providerReadiness}
@@ -18653,7 +19077,7 @@ export function App() {
     <AppChrome
       sidebarProjectsReady={sessionsLoadedRef.current}
       onRetrySessionLoad={refreshSessions}
-      renderAiChat={renderWorkspaceChat}
+      renderAiChat={() => renderWorkspaceChat()}
       activePaneTab={workbench.activePaneTab}
       activeDestination={activeDestination}
       activeSessionId={sidebarActiveSessionId}
@@ -18718,7 +19142,7 @@ export function App() {
       notifications={workbench.notifications}
       onAddTerminalPane={addTerminalPane}
       onCloseTerminalPane={requestCloseTerminalPane}
-      onCreateSession={startNewChat}
+      onCreateSession={startNewSessionChat}
       onSelectNewSessionProject={(path, draft) =>
         startNewChat({ workspacePath: path ?? "", initialDraft: draft })
       }
@@ -18896,6 +19320,16 @@ export function App() {
         pane?.kind === "session" ? [pane.sessionId] : [],
       )}
       draftChats={sidebarDraftChats}
+      projects={workbench.preferences.projects ?? []}
+      branchCatalogs={branchCatalogs}
+      projectBranchHeads={projectBranchHeads}
+      onNewProjectChat={(projectId, draft) => {
+        const project = workbench.preferences.projects?.find(
+          (item) => item.id === projectId,
+        );
+        if (project) void startProjectChat(project, draft ?? "");
+      }}
+      activeProjectId={activeChatProject?.id}
       activeDraftId={activeDraftChatId}
       onSelectDraftChat={selectSidebarDraft}
       savedProjects={savedProjects}
@@ -19119,7 +19553,7 @@ export function App() {
                     sessionSummary={activeSession?.summary}
                     sessionTitle={activeSession?.title}
                     sourceControl={scopedIde.sourceControl}
-                    terminalPanes={workbench.terminalPanes}
+                                  terminalPanes={workbench.terminalPanes}
                     turnSourceControlBaselines={turnSourceControlBaselines}
                     worktreeName={activeSession?.worktreeName}
                     workspaceMode={workbench.workspaceMode}
@@ -19684,6 +20118,12 @@ export function App() {
           onAutoCompactPercentChange={(percent) =>
             void setAutoCompactPercent(percent)
           }
+          onSavingModeChange={(savingMode) =>
+            void persistConfig(
+              { ...configRef.current, savingMode },
+              { notifySuccess: false },
+            )
+          }
           themeMode={workbench.preferences.theme}
           defaultWorkspaceMode={workbench.preferences.defaultWorkspaceMode}
           onDefaultWorkspaceModeChange={(mode) =>
@@ -19760,6 +20200,7 @@ export function App() {
         </div>
       ) : null}
       {activeDestination === "artifacts" ? renderArtifacts(activeWorkspaceRoot) : null}
+      {activeDestination === "projects" ? renderProjects() : null}
       {activeDestination === "automations" ? (
         <WorkflowDestination runtime={isTauriRuntime()?workflowClient:undefined} initialSessionId={activeSessionId} onOpenSession={id=>{void refreshSessions().then(()=>selectSession(id));}} openSchedulesToken={automationCreateRequestToken} extractionRequest={workflowExtractionRequest} onExtractionHandled={()=>setWorkflowExtractionRequest(undefined)} renderSchedules={(renderScheduleIndex) => (
         <AutomationsSurface
@@ -20288,4 +20729,11 @@ export function App() {
       </ProviderSignInContext.Provider>
     </ChatRetryContext.Provider>
   );
+}
+
+/** Runs `run` once when mounted, for starting work from render. */
+function RunOnMount({ run }: { run: () => void }) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(run, []);
+  return null;
 }

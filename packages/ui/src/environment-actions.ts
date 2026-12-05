@@ -379,3 +379,88 @@ export function environmentFocus({
         : undefined,
   };
 }
+
+/** One folder of a multi-folder project and the branch it is on. */
+export type ProjectFolderBranch = {
+  folder: string;
+  /** The folder's name, e.g. "gyro-website". */
+  name: string;
+  branch: string;
+};
+
+/**
+ * The branches of a project's other folders, for the environment card: the
+ * card's own row already shows the chat's folder. The chat's folder is the one
+ * holding `workspacePath` (or one of its worktrees), else the first, as in the
+ * composer's branch picker. One folder, or folders not in git, give nothing.
+ */
+export function projectFolderBranches(
+  folders: readonly string[],
+  catalogFor: (
+    folder: string,
+  ) =>
+    | { available: boolean; current?: string; worktrees?: { path: string }[] }
+    | undefined,
+  workspacePath?: string,
+): ProjectFolderBranch[] {
+  if (folders.length < 2) return [];
+  const key = (path?: string) => path?.trim().replace(/\/+$/, "") ?? "";
+  const workspace = key(workspacePath);
+  const chatFolder =
+    folders.find(
+      (folder) =>
+        workspace === key(folder) ||
+        workspace.startsWith(`${key(folder)}/`) ||
+        Boolean(
+          catalogFor(folder)?.worktrees?.some(
+            (worktree) => key(worktree.path) === workspace,
+          ),
+        ),
+    ) ?? folders[0];
+  return folders.flatMap((folder) => {
+    const catalog = catalogFor(folder);
+    if (folder === chatFolder || !catalog?.available || !catalog.current)
+      return [];
+    const name = key(folder).split("/").filter(Boolean).at(-1) ?? folder;
+    return [{ folder, name, branch: catalog.current }];
+  });
+}
+
+function uniqueBranches(names: readonly string[]) {
+  return [...new Set(names)].sort().join("\0");
+}
+
+/**
+ * Branch chip text. The backend count is shown as soon as it arrives. Once a
+ * checkout moves a folder ahead of that read, the loaded catalogs win until
+ * the next read agrees with them.
+ */
+export function branchChipFromHeads(input: {
+  branchLabel: string;
+  openCatalogAvailable: boolean;
+  folderCurrents: readonly string[];
+  heads?: {
+    chipBranch?: string | null;
+    otherBranchCount: number;
+    currents: readonly string[];
+  };
+}) {
+  const liveChip =
+    !input.openCatalogAvailable && input.folderCurrents[0]
+      ? input.folderCurrents[0]
+      : input.branchLabel;
+  const liveCount = input.folderCurrents.filter((name) => name !== liveChip).length;
+  const heads = input.heads;
+  if (!heads) return { branch: liveChip, otherCount: liveCount };
+  const agrees =
+    Boolean(heads.chipBranch) &&
+    heads.currents.length > 0 &&
+    uniqueBranches(heads.currents) === uniqueBranches(input.folderCurrents);
+  if (agrees || input.folderCurrents.length === 0) {
+    return {
+      branch: heads.chipBranch || liveChip,
+      otherCount: heads.otherBranchCount,
+    };
+  }
+  return { branch: liveChip, otherCount: liveCount };
+}

@@ -17,6 +17,11 @@ mod context;
 use context::{request_context_window, resident_context_window};
 pub(crate) use context::{OllamaContextOverflow, OllamaContextReuse};
 
+/// The model ended its reply with no text and no tool call; the runner re-asks.
+#[derive(Debug, thiserror::Error)]
+#[error("Ollama finished without a text response")]
+pub(crate) struct OllamaEmptyResponse;
+
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434/api";
 pub const OLLAMA_CANCELLED_MESSAGE: &str = "Ollama chat cancelled";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -681,7 +686,7 @@ where
         ));
     }
     if content.is_empty() && tool_calls.is_empty() {
-        return Err(anyhow!("Ollama finished without a text response"));
+        return Err(OllamaEmptyResponse.into());
     }
     Ok(OllamaChatResponse {
         content,

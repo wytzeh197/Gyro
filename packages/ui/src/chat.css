@@ -1973,13 +1973,13 @@
 }
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-controls {
   gap: var(--gyro-chat-space-1);
 }
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-button {
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-muted);
@@ -1989,18 +1989,18 @@
 }
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-button:hover,
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-button.is-active {
   background: var(--gyro-control-bg);
   color: var(--gyro-text);
 }
 :root[data-theme]
   .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-button:focus-visible {
   outline: 2px solid var(--gyro-accent);
   outline-offset: 1px;
@@ -2008,7 +2008,7 @@
 @media (prefers-reduced-motion: reduce) {
   :root[data-theme]
     .gyro-app-shell:is(.is-thread-layout, .is-settings-layout)
-    .gyro-chat-thread-topbar
+    :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
     .gyro-chat-surface-button {
     transition: none;
   }
@@ -2100,7 +2100,7 @@
 
 :root[data-theme] .gyro-chat-companion-host:is(.is-overlay, .is-expanded) {
   position: absolute;
-  inset: 0;
+  inset: var(--gyro-row-titlebar-height, 0px) 0 0;
   z-index: 90;
 }
 
@@ -2374,7 +2374,7 @@
 }
 
 :root[data-theme] .gyro-chat-companion-content .gyro-review-file-filter {
-  margin: var(--gyro-space-standard) var(--gyro-companion-content-inset);
+  margin: var(--gyro-space-standard);
   background: color-mix(in srgb, var(--gyro-text) 4%, transparent);
   min-height: var(--gyro-companion-control-height);
 }
@@ -2427,8 +2427,7 @@
 :root[data-theme] .gyro-chat-companion-content .gyro-plain-diff-hunk > header {
   padding-inline: var(--gyro-companion-content-inset);
   color: var(--gyro-muted);
-  background: transparent;
-  font-family: var(--gyro-font-mono);
+  background: color-mix(in srgb, var(--gyro-text) 3%, transparent);
 }
 
 :root[data-theme] .gyro-chat-companion-content .gyro-recorded-diff-controls {
@@ -2980,7 +2979,16 @@
 }
 
 :root[data-theme] .gyro-workspace-mode-picker .gyro-composer-menu-item {
+  /* The last column holds the check or the trailing "Recommended". */
+  grid-template-columns: 16px minmax(0, 1fr) minmax(14px, auto);
   padding-block: var(--gyro-space-standard);
+}
+
+/* Folder rows of a many-folder project: icon, name, current branch, caret. */
+:root[data-theme]
+  .gyro-chat-context-branch-picker
+  .gyro-composer-menu-item.is-disclosure {
+  grid-template-columns: 16px minmax(0, 1fr) auto 14px;
 }
 
 :root[data-theme] .gyro-workspace-mode-picker .gyro-composer-menu-item-title {
@@ -6781,6 +6789,12 @@
   }
 }
 
+.gyro-chat-dependency-notice {
+  margin: var(--gyro-chat-space-2) 0 0;
+  color: var(--gyro-muted);
+  font-size: 12px;
+}
+
 .gyro-chat-turn-actions {
   display: flex;
   flex-wrap: wrap;
@@ -10431,6 +10445,20 @@ button.gyro-response-changed-files:hover {
   transform: translateX(-50%);
   width: 1px;
 }
+/* The split seam starts under the top bar. The bar itself stays clear. */
+.gyro-chat-grid.has-multiple-panes[data-arrangement="columns"] {
+  background: var(--gyro-app);
+}
+.gyro-chat-grid[data-arrangement="columns"] > .gyro-chat-grid-sash:not(:hover, :focus-visible)::after {
+  background: linear-gradient(
+      var(--gyro-premium-hairline-strong),
+      var(--gyro-premium-hairline-strong)
+    )
+    0 var(--gyro-window-header-height) / 1px 100% no-repeat;
+}
+.gyro-chat-grid.is-split-resizing[data-arrangement] > .gyro-chat-grid-sash::after {
+  background: var(--gyro-accent);
+}
 .gyro-chat-grid-sash:hover::after,
 .gyro-chat-grid-sash:focus-visible::after,
 .gyro-chat-grid.is-split-resizing > .gyro-chat-grid-sash::after {
@@ -11031,7 +11059,7 @@ button.gyro-response-changed-files:hover {
   max-width: 172px;
 }
 
-.gyro-chat-thread-topbar .gyro-chat-surface-button {
+:is(.gyro-chat-thread-topbar, .gyro-titlebar-title) .gyro-chat-surface-button {
   border-radius: var(--gyro-radius-md);
   height: 28px;
   min-width: 28px;
@@ -11194,13 +11222,13 @@ button.gyro-response-changed-files:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.gyro-chat-grid.is-count-3 .gyro-chat-surface.is-tiled .gyro-chat-transcript,
-.gyro-chat-grid.is-count-4 .gyro-chat-surface.is-tiled .gyro-chat-transcript,
-.gyro-chat-grid.is-count-3 .gyro-chat-surface.is-tiled .gyro-chat-composer-dock,
-.gyro-chat-grid.is-count-4
+/* Three chats side by side: give the gutter back to the text, and keep the
+   composer's controls on one row for longer. */
+@container gyro-chat-pane (max-width: 360px) {
   .gyro-chat-surface.is-tiled
-  .gyro-chat-composer-dock {
-  padding-inline: var(--gyro-chat-gutter);
+    :is(.gyro-chat-transcript, .gyro-chat-composer-dock) {
+    padding-inline: var(--gyro-chat-block-gap);
+  }
 }
 
 .gyro-ide-assistant-chat .gyro-chat-surface {
@@ -11235,6 +11263,114 @@ button.gyro-response-changed-files:hover {
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   width: 100%;
+}
+
+/* The task card is a grid row above the scroller, so the thread can grow
+   without carrying the steps off screen. The composer still covers the bottom
+   of the whole canvas. */
+.gyro-chat-surface.is-thread > .gyro-chat-thread-canvas:has(> .gyro-task-steps) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.gyro-chat-surface.is-thread
+  > .gyro-chat-thread-canvas:has(> .gyro-task-steps)
+  > .gyro-task-steps {
+  grid-column: 1;
+  grid-row: 1;
+}
+.gyro-chat-surface.is-thread
+  > .gyro-chat-thread-canvas:has(> .gyro-task-steps)
+  > .gyro-chat-transcript {
+  grid-column: 1;
+  grid-row: 2;
+  padding-top: var(--gyro-chat-space-2);
+}
+.gyro-chat-surface.is-thread
+  > .gyro-chat-thread-canvas:has(> .gyro-task-steps)
+  > .gyro-chat-composer-dock {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+.gyro-task-steps {
+  background: var(--gyro-pane);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--gyro-chat-space-2) var(--gyro-chat-gutter) 0;
+}
+.gyro-chat-surface.is-tiled .gyro-task-steps {
+  padding-inline: var(--gyro-chat-space-4);
+}
+.gyro-task-steps > ol {
+  background: var(--gyro-surface);
+  border: 1px solid var(--gyro-border);
+  border-radius: var(--gyro-radius-lg);
+  box-sizing: border-box;
+  display: grid;
+  gap: 0;
+  list-style: none;
+  margin: 0 auto;
+  max-width: var(--gyro-chat-content-width);
+  padding: var(--gyro-chat-space-1) var(--gyro-chat-space-2);
+  width: min(100%, var(--gyro-chat-content-width));
+}
+.gyro-task-steps > ol > li {
+  align-items: center;
+  color: var(--gyro-text-secondary);
+  column-gap: var(--gyro-chat-block-gap);
+  display: grid;
+  font-size: var(--gyro-chat-small-size);
+  grid-template-columns: 20px minmax(0, 1fr);
+  line-height: 1.35;
+  min-height: 28px;
+  min-width: 0;
+  padding: 0 var(--gyro-chat-space-2);
+}
+.gyro-task-steps > ol > li > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gyro-task-steps > ol > li.is-in-progress {
+  color: var(--gyro-text-primary);
+  font-weight: var(--gyro-weight-medium);
+}
+.gyro-task-steps > ol > li.is-todo,
+.gyro-task-steps > ol > li.is-later {
+  color: var(--gyro-text-tertiary);
+}
+.gyro-task-steps-mark {
+  align-items: center;
+  display: inline-flex;
+  height: 20px;
+  justify-content: center;
+  width: 20px;
+}
+.gyro-task-steps .gyro-plan-step-status {
+  align-items: center;
+  border-radius: var(--gyro-radius-pill);
+  box-shadow: inset 0 0 0 1.5px var(--gyro-border-strong);
+  box-sizing: border-box;
+  color: var(--gyro-app);
+  display: inline-flex;
+  height: 16px;
+  justify-content: center;
+  overflow: visible;
+  width: 16px;
+}
+.gyro-task-steps .gyro-plan-step-status.is-in-progress {
+  box-shadow: inset 0 0 0 1.5px
+    color-mix(in srgb, var(--gyro-status-running) 22%, transparent);
+  color: var(--gyro-status-running);
+}
+.gyro-task-steps .gyro-plan-step-status.is-blocked {
+  background: var(--gyro-warn);
+  box-shadow: none;
+}
+/* A finished step is progress, not a success. The check stays grey. */
+.gyro-task-steps .gyro-plan-step-status.is-complete {
+  background: var(--gyro-text-tertiary);
+  box-shadow: none;
+  color: var(--gyro-app);
 }
 
 .gyro-chat-surface.is-thread .gyro-chat-thread-canvas > .gyro-chat-transcript {
@@ -12312,11 +12448,6 @@ button.gyro-response-changed-files:hover {
     border-right: 1px solid var(--gyro-border);
   }
 
-  .gyro-environment-rail.is-tool .gyro-diff-review-toolbar,
-  .gyro-environment-rail.is-tool .gyro-diff-actions {
-    flex-wrap: nowrap;
-  }
-
   .gyro-environment-rail.is-tool .gyro-diff-review-footer {
     align-items: center;
     display: flex;
@@ -12780,7 +12911,7 @@ button.gyro-response-changed-files:hover {
   position: absolute;
   right: 14px;
   top: 56px;
-  width: min(320px, calc(100% - 28px));
+  width: min(280px, calc(100% - 28px));
   z-index: 100;
 }
 
@@ -15086,6 +15217,37 @@ button.gyro-response-changed-files:hover {
   padding: var(--gyro-chat-block-gap);
 }
 
+/* Spend reads as a second account ledger under the plan meters: same panel,
+   same type scale, one row per window the provider bills in. */
+.gyro-composer-spend {
+  border-top: 1px solid color-mix(in srgb, var(--gyro-text) 8%, transparent);
+}
+
+.gyro-composer-spend-mark {
+  color: var(--gyro-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.gyro-composer-spend-row {
+  align-items: baseline;
+  display: flex;
+  gap: var(--gyro-chat-space-2);
+  justify-content: space-between;
+}
+
+.gyro-composer-spend-row > span {
+  color: var(--gyro-muted);
+  font-size: var(--gyro-chat-meta-size);
+}
+
+.gyro-composer-spend-row > strong {
+  color: var(--gyro-text);
+  font-size: var(--gyro-chat-meta-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
 .gyro-composer-context-section.is-warning,
 .gyro-composer-limit-row.is-warning,
 .gyro-composer-limit-toggle-summary > b.is-warning {
@@ -15688,7 +15850,7 @@ button.gyro-response-changed-files:hover {
 
 :root
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-chat-surface-button {
   box-sizing: border-box;
   flex-shrink: 0;
@@ -15708,7 +15870,8 @@ button.gyro-response-changed-files:hover {
 :root
   .gyro-app-shell
   .gyro-chat-overflow-menu
-  > .gyro-chat-header-compact-action {
+  > .gyro-chat-header-compact-action,
+:root .gyro-app-shell .gyro-chat-surface-menu-anchor.is-compact-only {
   display: none;
 }
 
@@ -15740,9 +15903,10 @@ button.gyro-response-changed-files:hover {
     .gyro-chat-grid-slot.is-window-origin
     > .gyro-chat-surface.is-tiled
     .gyro-thread-project-icon,
+  :root .gyro-app-shell .gyro-titlebar-pane .gyro-thread-mode-badge,
   :root
     .gyro-app-shell
-    .gyro-chat-surface.is-thread.is-tiled
+    :is(.gyro-chat-surface.is-thread.is-tiled, .gyro-titlebar-pane)
     .gyro-thread-topbar-actions
     .gyro-chat-surface-controls
     > button:not([data-chat-pane-action="close"]) {
@@ -15750,9 +15914,13 @@ button.gyro-response-changed-files:hover {
   }
   :root
     .gyro-app-shell
-    .gyro-chat-surface.is-tiled
+    :is(.gyro-chat-surface.is-tiled, .gyro-titlebar-pane)
     .gyro-chat-overflow-menu
-    > .gyro-chat-header-compact-action {
+    > .gyro-chat-header-compact-action,
+  :root
+    .gyro-app-shell
+    :is(.gyro-chat-surface.is-tiled, .gyro-titlebar-pane)
+    .gyro-chat-surface-menu-anchor.is-compact-only {
     display: flex;
   }
 }
@@ -15867,7 +16035,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   :is(.gyro-thread-topbar-actions, .gyro-chat-surface-controls) {
   align-items: center;
   gap: var(--gyro-space-compact);
@@ -15875,7 +16043,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-thread-topbar-actions
   .gyro-chat-surface-button {
   width: var(--gyro-chat-header-control-size);
@@ -15893,7 +16061,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-thread-topbar-actions
   .gyro-chat-surface-button
   > svg {
@@ -15904,7 +16072,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-thread-topbar-actions
   .gyro-chat-surface-button:not(:disabled):hover {
   background-color: color-mix(in srgb, var(--gyro-text) 7%, transparent);
@@ -15913,7 +16081,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-thread-topbar-actions
   .gyro-chat-surface-button.is-active {
   background-color: var(--gyro-control-bg);
@@ -15922,7 +16090,7 @@ button.gyro-response-changed-files:hover {
 
 :root[data-theme]
   .gyro-app-shell.is-thread-layout
-  .gyro-chat-thread-topbar
+  :is(.gyro-chat-thread-topbar, .gyro-titlebar-title)
   .gyro-thread-topbar-actions
   .gyro-chat-surface-button:focus-visible {
   outline: 2px solid var(--gyro-focus-ring);
@@ -18953,7 +19121,7 @@ button.gyro-response-changed-files:hover {
   /* Reserve the scaled card width plus breathing room at every pane width. */
   grid-template-columns:
     minmax(0, 1fr)
-    min(calc(340px * var(--gyro-ui-scale, 1)), 40%);
+    min(calc(300px * var(--gyro-ui-scale, 1)), 40%);
   column-gap: var(--gyro-chat-block-gap);
 }
 .gyro-chat-surface.is-thread.has-environment-popover:not(.has-companion, .is-tiled)
@@ -18993,7 +19161,7 @@ button.gyro-response-changed-files:hover {
   grid-row: 2;
   top: var(--gyro-chat-space-2);
   right: var(--gyro-chat-space-2);
-  width: min(320px, calc(100% - 2 * var(--gyro-chat-space-2)));
+  width: min(280px, calc(100% - 2 * var(--gyro-chat-space-2)));
   max-height: calc(100% - 2 * var(--gyro-chat-space-2));
 }
 
@@ -19005,17 +19173,18 @@ button.gyro-response-changed-files:hover {
   cursor: grabbing;
 }
 
-/* Window frame: the focused chat's title sits in the top bar. */
-:root .gyro-app-shell .gyro-titlebar-title > .gyro-chat-thread-identity {
+/* Window frame: a chat's title and actions sit in the top bar. */
+:root .gyro-app-shell .gyro-titlebar-title .gyro-chat-thread-identity {
   align-items: center;
   color: var(--gyro-text);
   display: flex;
   flex: 0 1 auto;
   gap: var(--gyro-space-standard);
+  margin-right: auto;
   min-width: 0;
 }
 
-.gyro-titlebar-title > .gyro-chat-thread-identity > strong {
+.gyro-titlebar-title .gyro-chat-thread-identity > strong {
   font-size: inherit;
   font-weight: inherit;
 }
@@ -19035,23 +19204,25 @@ button.gyro-response-changed-files:hover {
     border-radius: var(--gyro-shell-open-radius);
   }
 
-  /* Without its title the single-chat header only holds actions. */
+  /* The top bar holds this header's title and actions, so its row closes. */
   :root[data-theme]
     .gyro-app-shell.is-thread-layout
-    .gyro-chat-surface:not(.is-tiled)
-    > .gyro-chat-thread-topbar {
-    justify-content: flex-end;
+    .gyro-chat-surface:has(> .gyro-chat-thread-topbar:empty) {
+    --gyro-chat-header-hairline-width: 0px;
+    --gyro-chat-header-height: 0px;
   }
 
-  /* One toggle. The card header's copy stays for compact windows and for
-     unfocused split panes. */
+  /* One companion toggle on the window's right, including every split pane.
+     Compact windows keep the copy in the card header. */
   :root[data-theme]
     .gyro-app-shell.is-thread-layout:has(
       > .gyro-titlebar-side-panel
     )
     :is(
-      .gyro-chat-grid-slot.is-current-pane:not(.is-hidden-by-maximize),
-      .gyro-chat-grid-empty
+      .gyro-chat-grid-slot,
+      .gyro-chat-grid-empty,
+      .gyro-titlebar-title,
+      .gyro-titlebar-pane
     )
     .gyro-chat-surface-controls
     > button[aria-label="Show companion"],

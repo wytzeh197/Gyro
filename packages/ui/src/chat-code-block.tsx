@@ -3,7 +3,7 @@ import { WrapText } from "./icons";
 import { IconButton } from "./primitives";
 import type { CodeToken } from "./theme/highlight-code";
 
-const syntaxColors: Record<NonNullable<CodeToken["role"]>, string> = {
+export const syntaxColors: Record<NonNullable<CodeToken["role"]>, string> = {
   keyword: "var(--gyro-code-keyword, var(--gyro-accent))",
   string: "var(--gyro-code-string, var(--gyro-success))",
   number: "var(--gyro-code-number, var(--gyro-attention))",

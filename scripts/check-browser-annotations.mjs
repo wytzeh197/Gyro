@@ -282,6 +282,39 @@ assert.ok(
   !JSON.stringify(sendCalls).includes("never-send-this"),
   "never submits the full viewport backdrop",
 );
+const queueCalls = [];
+const queue = load(async (command, args) => {
+  queueCalls.push({ command, args });
+  return { id: args.request.name, kind: args.request.kind };
+});
+const queued = await queue({
+  action: "annotate-queue",
+  sessionId: "owner",
+  feedback: {
+    ...feedback,
+    annotationCapture: {
+      annotation: {
+        ...annotation,
+        source: {
+          file: "src/Card.tsx",
+          line: 12,
+          exact: false,
+          components: ["Card", "Settings"],
+        },
+      },
+      image: "data:image/png;base64,AQID",
+      width: 30,
+      height: 40,
+    },
+  },
+});
+assert.equal(queued.message, undefined, "queue never sends");
+assert.equal(queued.attachments.length, 2);
+assert.equal(queueCalls[0].args.request.kind, "image");
+assert.equal(
+  queued.note,
+  "Browser annotation (ref_one_1) in src/Card.tsx:12 (approx.) <Card>: Make it clearer",
+);
 const failedSend = load(async () => {
   throw Error("disk full");
 });
@@ -365,6 +398,72 @@ assert.equal(
   "acknowledges persisted message without waiting for model completion",
 );
 
+// React source lookup, run on fake fibers like React 18 and 19 dev builds attach.
+const pageScript = readFileSync(
+  "apps/desktop/src-tauri/src/browser_annotations.js",
+  "utf8",
+);
+const sourceCode = pageScript.slice(
+  pageScript.indexOf("const devHost"),
+  pageScript.indexOf("const describe"),
+);
+const sourceOf = (hostname, el) => {
+  const json = vm.runInNewContext(
+    `${sourceCode}; JSON.stringify(sourceOf(el))`,
+    { location: { hostname }, URL, el },
+  );
+  return json === undefined ? undefined : JSON.parse(json);
+};
+const card = { type: function Card() {} };
+const react18 = {
+  __reactFiber$abc: {
+    _debugSource: {
+      fileName: "/app/src/Card.tsx",
+      lineNumber: 7,
+      columnNumber: 3,
+    },
+    _debugOwner: {
+      ...card,
+      _debugOwner: { type: { displayName: "Settings" } },
+    },
+  },
+};
+assert.deepEqual(sourceOf("localhost", react18), {
+  file: "/app/src/Card.tsx",
+  line: 7,
+  column: 3,
+  exact: true,
+  components: ["Card", "Settings"],
+});
+assert.equal(sourceOf("example.com", react18), undefined, "dev hosts only");
+const react19 = (stack) => ({
+  __reactFiber$abc: { _debugStack: { stack }, _debugOwner: card },
+});
+for (const [stack, file] of [
+  [
+    "Error: react-stack-top-frame\n    at exports.jsxDEV (http://localhost:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js?v=1:250:30)\n    at Card (http://localhost:5173/src/Card.tsx?t=17:21:9)",
+    "src/Card.tsx",
+  ],
+  [
+    "jsxDEV@http://127.0.0.1:5173/node_modules/.vite/deps/react_jsx-dev-runtime.js:250:30\nCard@http://127.0.0.1:5173/src/Card.tsx:21:9",
+    "src/Card.tsx",
+  ],
+  [
+    "Error\n    at Card (webpack-internal:///(app-pages-browser)/./app/card.tsx:21:9)",
+    "app/card.tsx",
+  ],
+])
+  assert.deepEqual(
+    sourceOf("localhost", react19(stack)),
+    { file, line: 21, column: 9, exact: false, components: ["Card"] },
+    stack,
+  );
+assert.equal(
+  sourceOf("localhost", {}),
+  undefined,
+  "non-React pages add nothing",
+);
+
 const controls = ts.transpileModule(
   readFileSync("packages/ui/src/browser-annotation-controls.tsx", "utf8"),
   {
@@ -399,5 +498,5 @@ for (const target of [
   );
 }
 console.log(
-  "Inline annotations: scaled/clipped crops, image+metadata send, failure retention, owner routing, early acceptance and corner placement passed",
+  "Inline annotations: scaled/clipped crops, image+metadata send, queued adds, React source lookup, failure retention, owner routing, early acceptance and corner placement passed",
 );

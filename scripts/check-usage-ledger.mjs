@@ -12,6 +12,26 @@ import {
   summarizeUsageSafety,
   weeklyLimitTokens,
 } from "../packages/ui/src/usage-ledger.ts";
+import {
+  providerCatalog,
+  providerUsesPlanAllowance,
+} from "../packages/ui/src/provider-catalog.ts";
+
+// Plan pacing is for subscription sign-ins, never API keys or local models.
+for (const [id, expected] of [
+  ["openai", true],
+  ["anthropic", true],
+  ["deepseek", false],
+  ["mistral", false],
+  ["openrouter", false],
+  ["ollama", false],
+]) {
+  const provider = providerCatalog.find((entry) => entry.id === id);
+  assert.ok(provider, id);
+  assert.equal(providerUsesPlanAllowance(provider), expected, id);
+}
+assert.equal(providerUsesPlanAllowance({ authMode: "env" }), false);
+assert.equal(providerUsesPlanAllowance(undefined), false);
 
 assert.deepEqual(
   planUsageNotices("openai", [
@@ -169,14 +189,36 @@ assert.equal(
   undefined,
 );
 
+const heavyDayLedger = {
+  providerId: "anthropic",
+  dailyReferenceTokens: 2_000_000,
+  fiveHour: totals({ totalTokens: 100_000 }),
+  day: totals({ totalTokens: 2_100_000 }),
+  week: totals({ totalTokens: 3_000_000 }),
+};
+// The display reference is not an allowance: no limit and no budget, no warning.
+assert.equal(
+  dailyPaceNotice("anthropic", {
+    enabled: true,
+    ledger: heavyDayLedger,
+    now: new Date("2026-09-11T15:00:00.000Z"),
+  }),
+  undefined,
+);
 const pacedDay = dailyPaceNotice("anthropic", {
   enabled: true,
   ledger: {
-    providerId: "anthropic",
-    dailyReferenceTokens: 2_000_000,
-    fiveHour: totals({ totalTokens: 100_000 }),
-    day: totals({ totalTokens: 2_100_000 }),
-    week: totals({ totalTokens: 3_000_000 }),
+    ...heavyDayLedger,
+    budget: {
+      providerId: "anthropic",
+      usedTokens: 2_100_000,
+      maxTokens: 14_000_000,
+      percent: 15,
+      level: "ok",
+      windowHours: 168,
+      windowResetsAt: "2026-09-18T00:00:00.000Z",
+      hasEstimates: false,
+    },
   },
   now: new Date("2026-09-11T15:00:00.000Z"),
 });

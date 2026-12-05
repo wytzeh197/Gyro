@@ -11,6 +11,32 @@ pub(super) async fn set_session_model(
     reasoning_effort: Option<String>,
 ) -> Result<Session, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        apply(
+            &app,
+            &session_id,
+            provider_id,
+            provider_label,
+            model_id,
+            model_label,
+            reasoning_effort,
+        )
+    })
+    .await
+    .map_err(|error| format!("session model worker failed: {error}"))?
+}
+
+/// Shared by the desktop picker and remote devices, so a switch from either
+/// revokes provider-bound grants and records the same switch event.
+pub(crate) fn apply(
+    app: &tauri::AppHandle,
+    session_id: &str,
+    provider_id: Option<String>,
+    provider_label: Option<String>,
+    model_id: Option<String>,
+    model_label: Option<String>,
+    reasoning_effort: Option<String>,
+) -> Result<Session, String> {
+    {
         let store = open_store()?;
         let session_id = parse_uuid(&session_id)?;
         let previous = store
@@ -18,7 +44,7 @@ pub(super) async fn set_session_model(
             .map_err(to_string)?
             .ok_or_else(|| "session not found".to_string())?;
         if previous.provider_id != provider_id {
-            crate::chat_permissions::revoke(&app, session_id)?;
+            crate::chat_permissions::revoke(app, session_id)?;
         }
         let updated = store
             .update_session_model(
@@ -62,7 +88,5 @@ pub(super) async fn set_session_model(
                 .map_err(to_string)?;
         }
         Ok(updated)
-    })
-    .await
-    .map_err(|error| format!("session model worker failed: {error}"))?
+    }
 }

@@ -1,3 +1,4 @@
+import { projectColorVar, type GyroProjectColor } from "./projects/model";
 import { gitSetupMessage } from "./workspace-preparation";
 import { githubSetupStep, type GithubSetupAction } from "./github-setup";
 import {
@@ -45,6 +46,7 @@ import {
   RotateCcw,
   ScrollText,
   Search,
+  Layers,
   Shapes,
   SlidersHorizontal,
   Sparkles,
@@ -770,7 +772,9 @@ export function WorkspaceSidebarContent({
   workspacePath,
   pinnedSessionIds,
   openChatSessionIds,
-  draftChats = [],
+  draftChats: allDraftChats = [],
+  projects = [],
+  onNewProjectChat,
   activeDraftId,
   onSelectDraftChat,
   onSelectSession,
@@ -873,6 +877,14 @@ export function WorkspaceSidebarContent({
   pinnedSessionIds: string[];
   openChatSessionIds: string[];
   draftChats?: SidebarDraftChat[];
+  /** Projects group folders; chats started from one list under it only. */
+  projects?: Array<{
+    id: string;
+    name: string;
+    color: GyroProjectColor;
+    sessionIds: string[];
+  }>;
+  onNewProjectChat?: (projectId: string) => void;
   activeDraftId?: string;
   onSelectDraftChat?: (draftId: string) => void;
   onSelectSession: (sessionId: string) => void;
@@ -995,11 +1007,20 @@ export function WorkspaceSidebarContent({
     }
     return sessionHasStartedForSidebar(session);
   });
-  const projectSessions = recentSessions.filter((session) =>
-    isUserSelectedWorkspacePath(session.workspacePath),
+  // Project chats list under their project, not again under a folder or Recents.
+  const projectChatIds = new Set(projects.flatMap((project) => project.sessionIds));
+  const draftChats = allDraftChats.filter((draft) => !draft.projectId);
+  const projectSessions = recentSessions.filter(
+    (session) =>
+      !projectChatIds.has(session.id) &&
+      isUserSelectedWorkspacePath(session.workspacePath),
   );
   const unprojectedRecentSessions = recentSessions
-    .filter((session) => !isUserSelectedWorkspacePath(session.workspacePath))
+    .filter(
+      (session) =>
+        !projectChatIds.has(session.id) &&
+        !isUserSelectedWorkspacePath(session.workspacePath),
+    )
     .sort(
       (first, second) =>
         new Date(second.updatedAt).getTime() -
@@ -1997,7 +2018,7 @@ export function WorkspaceSidebarContent({
           {!workspacePath ? (
             <SidebarSection grow title="Workspace">
               <div className="gyro-sidebar-mini-copy">
-                Open a project to see its files, search, and changes here.
+                Open a folder to see its files, search, and changes here.
               </div>
             </SidebarSection>
           ) : null}
@@ -3830,7 +3851,7 @@ export function WorkspaceSidebarContent({
                         onClick={onOpenWorkspace}
                         title="Choose where the CLI should run"
                       >
-                        Open project
+                        Open folder
                       </Menu.Item>
                     ) : null}
                     {readyCommandProfiles.map((profile) => (
@@ -3854,7 +3875,7 @@ export function WorkspaceSidebarContent({
                         title={
                           newCliWorkspacePath
                             ? profile.displayName
-                            : "Open a project to start a CLI session"
+                            : "Open a folder to start a CLI session"
                         }
                       >
                         {profile.displayName}
@@ -3934,6 +3955,18 @@ export function WorkspaceSidebarContent({
               <Workflow size={15} />
             </button>
             <button
+              aria-current={activeDestination === "projects" ? "page" : undefined}
+              className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "projects" ? " is-active" : ""}`}
+              onClick={() => {
+                setIsNewSessionMenuOpen(false);
+                onSelectDestination("projects");
+              }}
+              type="button"
+            >
+              <Layers size={15} />
+              <span>Projects</span>
+            </button>
+            <button
               aria-current={activeDestination === "artifacts" ? "page" : undefined}
               className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "artifacts" ? " is-active" : ""}`}
               onClick={() => {
@@ -3994,12 +4027,96 @@ export function WorkspaceSidebarContent({
                   {pinnedSessions.map((session) => renderSessionRow(session))}
                 </>
               ) : null}
+              {projects.length > 0 ? (
+                <div className="gyro-sidebar-small-title">Projects</div>
+              ) : null}
+              {projects.map((project) => {
+                const key = `project:${project.id}`;
+                const isCollapsed = collapsedProjectIds.includes(key);
+                const items = recentSessions
+                  .filter((session) => project.sessionIds.includes(session.id))
+                  .sort(
+                    (first, second) =>
+                      new Date(second.updatedAt).getTime() -
+                      new Date(first.updatedAt).getTime(),
+                  );
+                const visibleCount =
+                  projectVisibleCounts[key] ??
+                  SIDEBAR_INITIAL_PROJECT_SESSION_COUNT;
+                const shown = items.slice(0, visibleCount);
+                const active = items.find(
+                  (session) => session.id === activeSessionId,
+                );
+                if (active && !shown.includes(active)) shown.push(active);
+                return (
+                  <div
+                    className="gyro-sidebar-project-group has-project-color"
+                    key={key}
+                    style={
+                      {
+                        "--gyro-project-color": projectColorVar(project.color),
+                      } as CSSProperties
+                    }
+                  >
+                    <SidebarProjectRow
+                      icon={Layers}
+                      isCollapsed={isCollapsed}
+                      label={project.name}
+                      onClick={() => toggleProject(key)}
+                    />
+                    {!isCollapsed ? (
+                      <div className="gyro-sidebar-project-children">
+                        {shown.length > 0 ? (
+                          shown.map((session) => renderSessionRow(session, true))
+                        ) : (
+                          <button
+                            className="gyro-sidebar-thread is-empty"
+                            onClick={() => onNewProjectChat?.(project.id)}
+                            type="button"
+                          >
+                            <span>New chat</span>
+                          </button>
+                        )}
+                        {items.length > shown.length ||
+                        visibleCount > SIDEBAR_INITIAL_PROJECT_SESSION_COUNT ? (
+                          <div className="gyro-sidebar-more-actions">
+                            {items.length > shown.length ? (
+                              <button
+                                aria-label={`Show more chats in ${project.name}`}
+                                className="gyro-sidebar-more-button"
+                                onClick={() =>
+                                  showMoreProjectSessions(key, items.length)
+                                }
+                                type="button"
+                              >
+                                <ChevronDown aria-hidden="true" size={12} />
+                                <span>more</span>
+                              </button>
+                            ) : null}
+                            {visibleCount > SIDEBAR_INITIAL_PROJECT_SESSION_COUNT ? (
+                              <button
+                                aria-label={`Show fewer chats in ${project.name}`}
+                                className="gyro-sidebar-more-button"
+                                onClick={() => showLessProjectSessions(key)}
+                                type="button"
+                              >
+                                <ChevronUp aria-hidden="true" size={12} />
+                                <span>less</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
               <div className="gyro-sidebar-small-title gyro-sidebar-projects-heading">
-                <span>Projects</span>
+                <span>Folders</span>
                 <button
                   type="button"
-                  aria-label="Open project"
-                  title="Open project"
+                  aria-label="Open folder"
+                  title="Open folder"
                   onClick={onOpenWorkspace}
                 >
                   <Plus size={15} />
@@ -4538,7 +4655,23 @@ export function SessionSidebarRow({
     isAgentWorkspace ? "Isolated agent workspace" : undefined,
     isCliOrigin ? "Started from CLI" : undefined,
   ].filter(Boolean);
-  const ariaTitle = [session.title, session.summary, ...badgeLabels]
+  // Nested rows already sit under their project, so only top-level rows name it.
+  const projectName = isNested
+    ? undefined
+    : session.workspacePath?.split(/[\\/]/).filter(Boolean).at(-1);
+  const worktreeLabel =
+    session.worktreeName ?? (isAgentWorkspace ? "Isolated" : undefined);
+  const summary = session.summary?.trim();
+  // The meta line exists for a branch or workspace mark; project and summary ride along.
+  const hasMetaLine = Boolean(session.branch || worktreeLabel || isCliOrigin);
+  const ariaTitle = [
+    session.title,
+    hasMetaLine && projectName ? `Project ${projectName}` : undefined,
+    session.branch ? `Branch ${session.branch}` : undefined,
+    session.worktreeName ? `Worktree ${session.worktreeName}` : undefined,
+    summary,
+    ...badgeLabels,
+  ]
     .filter(Boolean)
     .join(". ");
 
@@ -4587,15 +4720,26 @@ export function SessionSidebarRow({
         ) : null}
         <span className="gyro-sidebar-thread-title">
           <span>{session.title}</span>
-          {isAgentWorkspace || isCliOrigin ? (
+          {hasMetaLine ? (
+            // The button's aria-label already reads every value shown here.
             <span className="gyro-session-badges" aria-hidden="true">
-              {isAgentWorkspace ? (
+              {projectName ? (
+                <span className="gyro-session-badge" title={session.workspacePath}>
+                  {projectName}
+                </span>
+              ) : null}
+              {session.branch ? (
+                <span className="gyro-session-badge" title={session.branch}>
+                  {session.branch}
+                </span>
+              ) : null}
+              {worktreeLabel ? (
                 <span
                   className="gyro-session-badge is-agent-workspace"
                   title="Agent workspace — private branch under Gyro"
                 >
                   <GitBranch size={10} />
-                  Isolated
+                  {worktreeLabel}
                 </span>
               ) : null}
               {isCliOrigin ? (
@@ -4606,6 +4750,12 @@ export function SessionSidebarRow({
                   <Terminal size={10} />
                   CLI
                 </span>
+              ) : null}
+              {summary ? (
+                <>
+                  <span className="gyro-session-meta-separator">·</span>
+                  <span className="gyro-session-summary">{summary}</span>
+                </>
               ) : null}
             </span>
           ) : null}
@@ -4764,6 +4914,7 @@ export type SidebarDraftChat = {
   id: string;
   title: string;
   workspacePath: string;
+  projectId?: string;
 };
 
 export type SidebarProjectGroupData = {

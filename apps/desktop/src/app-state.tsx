@@ -693,6 +693,7 @@ export function normalizeStoredDestination(
     destination === "settings" ||
     destination === "automations" ||
     destination === "artifacts" ||
+    destination === "projects" ||
     destination === "providers" ||
     destination === "onboarding"
   ) {

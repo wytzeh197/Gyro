@@ -555,6 +555,10 @@ pub struct UsageTotals {
     /// an explicit provider zero remains Some(0). Budgets use total_tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_total_tokens: Option<u64>,
+    /// Money Gyro measured for these calls, from the snapshot stored with each
+    /// one. Empty until a metered call has a price.
+    #[serde(default)]
+    pub spend: crate::efficiency::pricing::Spend,
     pub by_origin: Vec<UsageOriginTotals>,
     pub first_call_at: Option<DateTime<Utc>>,
     pub last_call_at: Option<DateTime<Utc>>,
@@ -1204,17 +1208,39 @@ pub fn insert_usage_entry(conn: &Connection, entry: &UsageEntry) -> Result<Uuid>
     Ok(id)
 }
 
+/// Whether priced call metadata exists in this database.
+///
+/// The table is created by the efficiency accounting schema, which every store
+/// open runs, but a hand-built database in a test may only have the ledger.
+fn call_metadata_present(conn: &Connection) -> bool {
+    conn.query_row(
+        "select count(*) from sqlite_master where type = 'table' and name = 'efficiency_call_metadata'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .map(|count| count > 0)
+    .unwrap_or(false)
+}
+
 fn totals_from_rows(
     conn: &Connection,
     where_clause: &str,
     bind: &[&dyn rusqlite::ToSql],
 ) -> Result<UsageTotals> {
     let mut totals = UsageTotals::default();
+    // Call metadata is a separate table. A database that predates it still
+    // reads its tokens; only the money is missing there.
+    let price_column = if call_metadata_present(conn) {
+        "(select price_json from efficiency_call_metadata m where m.usage_id = usage_ledger.id)"
+    } else {
+        "null"
+    };
     let mut stmt = conn.prepare(&format!(
         "select origin, measured, input_tokens, cached_input_tokens, output_tokens,
-                total_tokens, occurred_at,
+                total_tokens, occurred_at, provider_id,
                 (select tokens_json from usage_receipt_revisions r
-                 where r.usage_id = usage_ledger.id order by r.id desc limit 1)
+                 where r.usage_id = usage_ledger.id order by r.id desc limit 1),
+                {price_column}
          from usage_ledger where {where_clause} order by occurred_at asc"
     ))?;
     let rows = stmt.query_map(bind, |row| {
@@ -1226,7 +1252,9 @@ fn totals_from_rows(
             row.get::<_, i64>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, String>(6)?,
-            row.get::<_, Option<String>>(7)?,
+            row.get::<_, String>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<String>>(9)?,
         ))
     })?;
 
@@ -1240,9 +1268,14 @@ fn totals_from_rows(
             mut output_tokens,
             mut total_tokens,
             occurred_at,
+            provider_id,
             receipt,
+            price,
         ) = row?;
         let coverage;
+        // Only tokens the provider fully named can be priced; anything else is
+        // counted as unpriced rather than costed from a guess.
+        let mut spend_tokens = None;
         if let Some(tokens) = receipt
             .as_deref()
             .and_then(|value| serde_json::from_str::<UsageTokens>(value).ok())
@@ -1275,6 +1308,8 @@ fn totals_from_rows(
                 cached_input_tokens = 0;
                 output_tokens = 0;
                 total_tokens = 0;
+            } else {
+                spend_tokens = Some(tokens);
             }
             coverage = if unknown_consumption {
                 UsageCoverage::Unavailable
@@ -1296,6 +1331,23 @@ fn totals_from_rows(
             UsageCoverage::Estimated => totals.estimated_calls += 1,
             UsageCoverage::Partial => totals.partial_calls += 1,
             UsageCoverage::Unavailable => totals.unavailable_calls += 1,
+        }
+        // Money comes from the snapshot recorded with the call, so a later
+        // price change cannot rewrite what this window already spent. Calls a
+        // subscription plan paid for carry no snapshot at all and stay out of
+        // the spend line instead of reading as an unpriced estimate.
+        if crate::efficiency::controls(&provider_id).owns_requests && provider_id != "ollama" {
+            let priced = price
+                .as_deref()
+                .and_then(|value| {
+                    serde_json::from_str::<crate::efficiency::pricing::PriceSnapshot>(value).ok()
+                })
+                .zip(spend_tokens)
+                .and_then(|(snapshot, tokens)| snapshot.price(tokens));
+            match priced {
+                Some(cost) => totals.spend.add(&cost),
+                None => totals.spend.add_unpriced(),
+            }
         }
         totals.input_tokens += input_tokens.max(0) as u64;
         // Clamped to the input it is a share of: a provider that reports a
@@ -1692,6 +1744,57 @@ mod tests {
             wall_ms: 1_200,
             retry_count: 0,
         }
+    }
+
+    /// Spend is read from the snapshot stored with the call, so a window total
+    /// says what it cost and never invents a price for a plan-billed call.
+    #[test]
+    fn window_totals_carry_measured_spend() {
+        let conn = memory_conn();
+        let session_id = Uuid::new_v4();
+        let prices = crate::efficiency::pricing::bundled_prices();
+        let snapshot = crate::efficiency::pricing::snapshot(
+            &prices,
+            "deepseek",
+            "deepseek-flash",
+            &Utc::now().format("%Y-%m-%d").to_string(),
+        )
+        .expect("bundled deepseek rate");
+        let tokens = UsageTokens::measured(
+            Some(1_000_000),
+            Some(0),
+            Some(1_000_000),
+            None,
+            Some(2_000_000),
+        );
+
+        let mut metered = entry(session_id, UsageOrigin::Chat, tokens);
+        metered.provider_id = "deepseek".into();
+        metered.model_id = Some("deepseek-flash".into());
+        let id = insert_usage_entry(&conn, &metered).expect("insert metered call");
+        crate::efficiency::accounting::metadata(
+            &conn,
+            id,
+            Some(snapshot),
+            &crate::efficiency::context::Attribution::default(),
+        )
+        .expect("store the snapshot with the call");
+        insert_usage_entry(&conn, &entry(session_id, UsageOrigin::Chat, tokens))
+            .expect("insert plan call");
+
+        let since = Utc::now() - chrono::Duration::hours(1);
+        let metered_totals =
+            provider_usage_totals_since(&conn, "deepseek", since).expect("metered totals");
+        assert_eq!(metered_totals.spend.currency, "USD");
+        assert_eq!(metered_totals.spend.priced_calls, 1);
+        assert_eq!(metered_totals.spend.unpriced_calls, 0);
+        assert_eq!(metered_totals.spend.micros, 700_000);
+
+        // A plan-billed call carries no snapshot, and saying "0 unpriced" there
+        // is what keeps a subscription from rendering as an unpaid bill.
+        let plan = provider_usage_totals_since(&conn, "anthropic", since).expect("plan totals");
+        assert_eq!(plan.calls, 1);
+        assert!(plan.spend.is_empty());
     }
 
     #[test]

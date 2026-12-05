@@ -46,6 +46,8 @@ export type AccessStatus = {
   invitationActive?: boolean;
   settings: { enabled: boolean; name: string };
   deviceId?: string | null;
+  /** Set when this session had to create a new identity and drop its pairings. */
+  identityReplaced?: boolean;
   peers: Peer[];
   pending: Peer[];
   projects: Project[];
@@ -209,7 +211,7 @@ export type HostOperation =
     };
 export type HostEvent = {
   sessionId: string;
-  topic: "provider" | "refresh" | "resync" | "checkpoint" | "terminal" | "terminalChanged";
+  topic: "provider" | "refresh" | "resync" | "checkpoint" | "terminal" | "terminalChanged" | "artifacts";
   payload: Record<string, unknown> | null;
 };
 export type HostRequest = {

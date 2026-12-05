@@ -152,6 +152,14 @@ pub fn preview_within(capability: &str, tool: &str, text: &str, inline_bytes: us
     preview_with(capability, tool, text, window + 1, head, kept - head)
 }
 
+/// A failing log keeps a short head and the tail, where the assertion lands.
+/// The preview stays under [`SPILL_MIN_BYTES`] so a later head/tail spill leaves it.
+pub fn preview_failure(capability: &str, tool: &str, text: &str) -> Preview {
+    const HEAD: usize = 240;
+    let tail = SPILL_HEAD_BYTES + SPILL_TAIL_BYTES - HEAD;
+    preview_with(capability, tool, text, SPILL_MIN_BYTES, HEAD, tail)
+}
+
 fn preview_with(
     capability: &str,
     tool: &str,

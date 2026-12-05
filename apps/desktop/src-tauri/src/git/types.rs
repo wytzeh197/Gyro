@@ -94,6 +94,37 @@ pub(crate) struct GitLinkedWorktree {
     pub(crate) path: String,
 }
 
+/// Checked-out branch of one project folder. This is the head read the
+/// composer chip needs; it is not the full branch list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitFolderHead {
+    pub(crate) path: String,
+    pub(crate) available: bool,
+    pub(crate) current: Option<String>,
+    pub(crate) worktrees: Vec<GitLinkedWorktree>,
+    pub(crate) read_state: gyro_core::workspace_check::GitReadState,
+    pub(crate) error: Option<String>,
+}
+
+/// Every folder in a project, plus the branch chip: the open folder's
+/// checked-out branch and how many other folders are on a different one.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitProjectBranchHeads {
+    pub(crate) folders: Vec<GitFolderHead>,
+    pub(crate) chip_branch: Option<String>,
+    pub(crate) other_branch_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitProjectFolderHeadsRequest {
+    pub(crate) folders: Vec<String>,
+    #[serde(default)]
+    pub(crate) open_path: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitCheckoutBranchRequest {

@@ -63,3 +63,26 @@ Installed and reopened `~/Applications/Gyro.app`. Its ad-hoc signature passed st
 Native testing confirmed the migration limitation on this Mac: macOS refused noninteractive access to the old device identity. Settings reports that the identity is protected, and Remote access cannot start with that legacy key. The existing MacBook trust and both shared project records remain intact; no key or pairing was reset. Recovery requires either one explicit Keychain approval to preserve that identity, or a fresh private-storage identity and re-pairing. No password sheet was opened by the migration code. The user has not authorized either recovery action.
 
 This verifies installation and data preservation, not a successful two-Mac remote run. The MacBook also needs the updated implementation for the new UI and automatic coordination behavior.
+
+## Remote identity storage — 4 December 2026
+
+The remote device identity no longer uses the login Keychain. It is a
+machine-generated 32-byte seed, not a typed credential, so it lives in the same
+sealed credential store as the provider keys: one AES-256-GCM record in
+`~/Library/Application Support/Gyro/secrets.json` (`0700` directory, `0600`
+file), sealed against this Mac's hardware UUID, with a best-effort mirror in the
+data-protection Keychain for identity-signed builds. Reads stay in-process, so
+no Keychain ACL or code-signature match is involved and ad-hoc rebuilds cannot
+trigger a prompt. `docs/credential-storage.md` is the reference.
+
+An installation that predates the vault may still have the seed in the login
+Keychain. Startup resolves the identity without interaction; if macOS refuses
+that read, the refusal is recorded and no replacement is generated.
+`remote-device:dev.gyro.desktop` is written to the vault on the first
+successful resolve, so the login Keychain is never written again. Remote access
+Settings then offers two explicit paths: **Use existing identity**, which asks
+for the macOS Keychain approval once and keeps existing pairings, or **Reset
+identity**, which writes a fresh seed without consulting the unreadable copy and
+clears paired devices so they can pair again. Unit coverage:
+`crates/gyro-remote/src/store.rs` (`reset_clears_pairings_and_pending_approvals`);
+`cargo test -p gyro-core --lib keychain::`.

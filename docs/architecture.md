@@ -245,8 +245,13 @@ stale socket cannot be mistaken for a successful handoff.
 ## Security Boundaries
 
 - Gyro-saved API keys live in a private local `secrets.json` file (0700 directory,
-  0600 file on macOS), without encryption at rest. Provider CLI logins remain
-  provider-owned; optional Cloud refresh tokens use macOS Keychain.
+  0600 file on macOS) sealed with AES-256-GCM under this Mac's hardware UUID and
+  a per-install salt; the plaintext never reaches disk. Signed builds mirror the
+  same values into a data-protection Keychain item
+  (`kSecUseDataProtectionKeychain`), which is scoped by access group rather than
+  by the creating binary's code signature, so a rebuilt app keeps reading it
+  without a prompt. See [credential storage](credential-storage.md). Provider CLI
+  logins remain provider-owned; optional Cloud refresh tokens use macOS Keychain.
 - Logs redact common API key and token patterns.
 - File access must stay inside the selected workspace unless the user explicitly approves another path.
 - Terminal commands and file writes require approval by default.

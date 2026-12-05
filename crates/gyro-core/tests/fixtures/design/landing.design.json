@@ -1,0 +1,122 @@
+{
+  "schema": "gyro.design.v1",
+  "name": "Landing",
+  "width": 1200,
+  "height": 900,
+  "colorScheme": "dark",
+  "theme": {
+    "bg": "#0b0c10",
+    "surface": "#14161c",
+    "ink": "#f5f6f8",
+    "muted": "#9aa3b2",
+    "accent": "#5b8cff"
+  },
+  "components": {
+    "button/primary": {
+      "id": "master-button",
+      "type": "text",
+      "text": "Button",
+      "layout": { "padX": 22, "padY": 12 },
+      "style": { "fill": "$accent", "radius": 999 },
+      "font": { "size": 16, "weight": 600, "color": "#08111f" }
+    }
+  },
+  "nodes": [
+    {
+      "id": "hero",
+      "type": "frame",
+      "name": "Hero",
+      "layout": { "dir": "col", "gap": 24, "pad": 64, "align": "center" },
+      "style": { "fill": "$bg" }
+    },
+    {
+      "id": "eyebrow",
+      "type": "text",
+      "parent": "hero",
+      "text": "GYRO 0.3",
+      "font": {
+        "size": 13,
+        "weight": 600,
+        "color": "$accent",
+        "letterSpacing": 2
+      }
+    },
+    {
+      "id": "title",
+      "type": "text",
+      "parent": "hero",
+      "text": "Ship faster with a canvas you can edit",
+      "font": {
+        "size": 56,
+        "weight": 700,
+        "lineHeight": 1.05,
+        "color": "$ink"
+      },
+      "size": { "w": "fill" }
+    },
+    {
+      "id": "subtitle",
+      "type": "text",
+      "parent": "hero",
+      "text": "Ask for a layout, then change one radius. The pane patches, never reloads.",
+      "font": { "size": 20, "lineHeight": 1.5, "color": "$muted" },
+      "size": { "w": "fill" }
+    },
+    {
+      "id": "cta",
+      "type": "instance",
+      "parent": "hero",
+      "component": "button/primary",
+      "overrides": { "text": "Get started" }
+    },
+    {
+      "id": "features",
+      "type": "frame",
+      "name": "Features",
+      "layout": { "dir": "row", "gap": 24, "pad": 48, "align": "stretch" },
+      "style": { "fill": "$surface", "radius": 24 }
+    },
+    {
+      "id": "card-fast",
+      "type": "frame",
+      "parent": "features",
+      "name": "Fast",
+      "layout": { "dir": "col", "gap": 8 }
+    },
+    {
+      "id": "card-fast-title",
+      "type": "text",
+      "parent": "card-fast",
+      "text": "Patched, not reloaded",
+      "font": { "size": 18, "weight": 600, "color": "$ink" }
+    },
+    {
+      "id": "card-fast-body",
+      "type": "text",
+      "parent": "card-fast",
+      "text": "One op batch updates one node in place.",
+      "font": { "size": 15, "lineHeight": 1.5, "color": "$muted" }
+    },
+    {
+      "id": "card-cheap",
+      "type": "frame",
+      "parent": "features",
+      "name": "Cheap",
+      "layout": { "dir": "col", "gap": 8 }
+    },
+    {
+      "id": "card-cheap-title",
+      "type": "text",
+      "parent": "card-cheap",
+      "text": "Ops, not documents",
+      "font": { "size": 18, "weight": 600, "color": "$ink" }
+    },
+    {
+      "id": "card-cheap-body",
+      "type": "text",
+      "parent": "card-cheap",
+      "text": "Thirty tokens to change a radius instead of four thousand.",
+      "font": { "size": 15, "lineHeight": 1.5, "color": "$muted" }
+    }
+  ]
+}

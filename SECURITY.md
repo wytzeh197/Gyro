@@ -37,9 +37,13 @@ times are best-effort while the project is maintainer-led.
 - Sessions, configuration, and history remain local by default.
 - Gyro sends no telemetry by default.
 - Provider CLI credentials remain in provider-owned storage. API keys saved by
-  Gyro are stored in a private local `secrets.json` file (0700 directory, 0600
-  file on macOS), not encrypted by Keychain. Optional Cloud refresh tokens use
-  a separate macOS Keychain store.
+  Gyro live in a private local `secrets.json` file (0700 directory, 0600 file on
+  macOS) sealed with AES-256-GCM under this Mac's hardware UUID and a
+  per-install salt, so the file alone is unusable on another machine. Signed
+  builds also mirror them into a data-protection Keychain item. The storage
+  design and its trade-offs are documented in
+  [credential storage](docs/credential-storage.md). Optional Cloud refresh
+  tokens use a separate macOS Keychain store.
 - Commands and file changes follow the user's explicit approval policy.
 - Common secret patterns are redacted from diagnostics and session logs.
 - Workspace access is bounded to the selected workspace unless another path is

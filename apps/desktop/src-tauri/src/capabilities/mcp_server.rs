@@ -250,7 +250,7 @@ fn build_desktop_capability_tool_schema(id: CapabilityId) -> serde_json::Value {
     if capability_uses_workspace_root(id) {
         schema["properties"]["rootId"] = serde_json::json!({
             "type": "string",
-            "description": "Root ID; only for multi-root workspaces."
+            "description": "Root ID from gyro_workspace_get_context. Omit it to use this chat's active root."
         });
     }
     schema
@@ -334,6 +334,7 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
         .or_else(|| memory_capability::schema(id))
         .or_else(|| crate::features::artifacts::capability::schema(id))
         .or_else(|| crate::canvas_agent::schema(id))
+        .or_else(|| crate::canvas_design::schema(id))
         .or_else(|| crate::features::advisor::schema(id))
         .or_else(|| subagent_capability::schema(id))
         .or_else(|| delegated_agents::schema(id))

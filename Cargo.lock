@@ -2290,6 +2290,7 @@ dependencies = [
 name = "gyro-core"
 version = "0.2.1"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "bytes",
@@ -2307,6 +2308,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
+ "security-framework 3.7.0",
  "semver",
  "serde",
  "serde_json",

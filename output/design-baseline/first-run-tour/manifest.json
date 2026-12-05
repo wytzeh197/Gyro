@@ -1,0 +1,1930 @@
+{
+  "result": "passed",
+  "checks": [
+    "Tab and Shift+Tab stay in the tour",
+    "dark zoom1: three composer anchors, bounds, style and completion",
+    "Tab and Shift+Tab stay in the tour",
+    "dark zoom1.1: three composer anchors, bounds, style and completion",
+    "Tab and Shift+Tab stay in the tour",
+    "light zoom1: three composer anchors, bounds, style and completion",
+    "Tab and Shift+Tab stay in the tour",
+    "light zoom1.1: three composer anchors, bounds, style and completion",
+    "Active chat with an open companion skips Project and shows input and model in both themes at zoom1.1",
+    "Focused split chat wins over the first matching anchor",
+    "Large appearance plus body zoom1.1 preserves anchor/card geometry",
+    "Back moves within the composer; Escape dismissal is recorded",
+    "Highlighted control receives the click and ends the tour; the rest of the app is blocked",
+    "Tour does not open over a draft in progress",
+    "Version 1 tour record migrates without replaying the tour",
+    "Missing model anchor yields two steps ending in Finish",
+    "Target removal clears the old cutout and leaves a dismissible neutral card",
+    "Disconnected users see model setup options and can open Models & accounts",
+    "Connected users end on one first-task primary that prepares an editable prompt in both themes"
+  ],
+  "captures": [
+    {
+      "name": "home-dark-zoom-1-project",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 481,
+          "top": 894,
+          "right": 556.8125,
+          "bottom": 922,
+          "width": 75.8125,
+          "height": 28
+        },
+        "card": {
+          "left": 348.90625,
+          "top": 692.921875,
+          "right": 688.90625,
+          "bottom": 880,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 475,
+          "top": 888,
+          "right": 562.8125,
+          "bottom": 928,
+          "width": 87.8125,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-dark-zoom-1-composer",
+      "step": "composer",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 478,
+          "top": 928,
+          "right": 1196,
+          "bottom": 975,
+          "width": 718,
+          "height": 47
+        },
+        "card": {
+          "left": 667,
+          "top": 686.640625,
+          "right": 1007,
+          "bottom": 914,
+          "width": 340,
+          "height": 227.359375
+        },
+        "spotlight": {
+          "left": 472,
+          "top": 922,
+          "right": 1202,
+          "bottom": 981,
+          "width": 730,
+          "height": 59
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-dark-zoom-1-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 899.84375,
+          "top": 984,
+          "right": 1048.3125,
+          "bottom": 1012,
+          "width": 148.46875,
+          "height": 28
+        },
+        "card": {
+          "left": 804.078125,
+          "top": 782.921875,
+          "right": 1144.078125,
+          "bottom": 970,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 893.84375,
+          "top": 978,
+          "right": 1054.3125,
+          "bottom": 1018,
+          "width": 160.46875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-dark-zoom-1.1-project",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1.1-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 457.09375,
+          "top": 882.3125,
+          "right": 540.265625,
+          "bottom": 913.109375,
+          "width": 83.171875,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 311.671875,
+          "top": 662.78125,
+          "right": 685.671875,
+          "bottom": 868.3125,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 451.09375,
+          "top": 876.3125,
+          "right": 546.265625,
+          "bottom": 919.109375,
+          "width": 95.171875,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-dark-zoom-1.1-composer",
+      "step": "composer",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1.1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 453.703125,
+          "top": 919.609375,
+          "right": 1243.703125,
+          "bottom": 970.203125,
+          "width": 790,
+          "height": 50.59375
+        },
+        "card": {
+          "left": 661.703125,
+          "top": 655.765625,
+          "right": 1035.703125,
+          "bottom": 905.609375,
+          "width": 374,
+          "height": 249.84375
+        },
+        "spotlight": {
+          "left": 447.703125,
+          "top": 913.609375,
+          "right": 1249.703125,
+          "bottom": 976.203125,
+          "width": 802,
+          "height": 62.59375
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-dark-zoom-1.1-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-dark-zoom-1.1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 918.328125,
+          "top": 980,
+          "right": 1081.390625,
+          "bottom": 1010.796875,
+          "width": 163.0625,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 812.859375,
+          "top": 760.46875,
+          "right": 1186.859375,
+          "bottom": 966,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 912.328125,
+          "top": 974,
+          "right": 1087.390625,
+          "bottom": 1016.796875,
+          "width": 175.0625,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1-project",
+      "step": "project",
+      "theme": "light",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 481,
+          "top": 894,
+          "right": 556.8125,
+          "bottom": 922,
+          "width": 75.8125,
+          "height": 28
+        },
+        "card": {
+          "left": 348.90625,
+          "top": 692.921875,
+          "right": 688.90625,
+          "bottom": 880,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 475,
+          "top": 888,
+          "right": 562.8125,
+          "bottom": 928,
+          "width": 87.8125,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1-composer",
+      "step": "composer",
+      "theme": "light",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 478,
+          "top": 928,
+          "right": 1196,
+          "bottom": 975,
+          "width": 718,
+          "height": 47
+        },
+        "card": {
+          "left": 667,
+          "top": 686.640625,
+          "right": 1007,
+          "bottom": 914,
+          "width": 340,
+          "height": 227.359375
+        },
+        "spotlight": {
+          "left": 472,
+          "top": 922,
+          "right": 1202,
+          "bottom": 981,
+          "width": 730,
+          "height": 59
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1-model",
+      "step": "model",
+      "theme": "light",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 899.84375,
+          "top": 984,
+          "right": 1048.3125,
+          "bottom": 1012,
+          "width": 148.46875,
+          "height": 28
+        },
+        "card": {
+          "left": 804.078125,
+          "top": 782.921875,
+          "right": 1144.078125,
+          "bottom": 970,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 893.84375,
+          "top": 978,
+          "right": 1054.3125,
+          "bottom": 1018,
+          "width": 160.46875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1.1-project",
+      "step": "project",
+      "theme": "light",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1.1-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 457.09375,
+          "top": 882.3125,
+          "right": 540.265625,
+          "bottom": 913.109375,
+          "width": 83.171875,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 311.671875,
+          "top": 662.78125,
+          "right": 685.671875,
+          "bottom": 868.3125,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 451.09375,
+          "top": 876.3125,
+          "right": 546.265625,
+          "bottom": 919.109375,
+          "width": 95.171875,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1.1-composer",
+      "step": "composer",
+      "theme": "light",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1.1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 453.703125,
+          "top": 919.609375,
+          "right": 1243.703125,
+          "bottom": 970.203125,
+          "width": 790,
+          "height": 50.59375
+        },
+        "card": {
+          "left": 661.703125,
+          "top": 655.765625,
+          "right": 1035.703125,
+          "bottom": 905.609375,
+          "width": 374,
+          "height": 249.84375
+        },
+        "spotlight": {
+          "left": 447.703125,
+          "top": 913.609375,
+          "right": 1249.703125,
+          "bottom": 976.203125,
+          "width": 802,
+          "height": 62.59375
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "home-light-zoom-1.1-model",
+      "step": "model",
+      "theme": "light",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/home-light-zoom-1.1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 918.328125,
+          "top": 980,
+          "right": 1081.390625,
+          "bottom": 1010.796875,
+          "width": 163.0625,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 812.859375,
+          "top": 760.46875,
+          "right": 1186.859375,
+          "bottom": 966,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 912.328125,
+          "top": 974,
+          "right": 1087.390625,
+          "bottom": 1016.796875,
+          "width": 175.0625,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "thread-dark-zoom-1.1-composer",
+      "step": "composer",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "files",
+      "scene": "thread",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/thread-dark-zoom-1.1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 291.390625,
+          "top": 494.796875,
+          "right": 944.015625,
+          "bottom": 545.390625,
+          "width": 652.625,
+          "height": 50.59375
+        },
+        "card": {
+          "left": 430.703125,
+          "top": 230.953125,
+          "right": 804.703125,
+          "bottom": 480.796875,
+          "width": 374,
+          "height": 249.84375
+        },
+        "spotlight": {
+          "left": 285.390625,
+          "top": 488.796875,
+          "right": 950.015625,
+          "bottom": 551.390625,
+          "width": 664.625,
+          "height": 62.59375
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "thread-dark-zoom-1.1-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "files",
+      "scene": "thread",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/thread-dark-zoom-1.1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 631.859375,
+          "top": 555.1875,
+          "right": 794.921875,
+          "bottom": 585.984375,
+          "width": 163.0625,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 526.390625,
+          "top": 335.65625,
+          "right": 900.390625,
+          "bottom": 541.1875,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 625.859375,
+          "top": 549.1875,
+          "right": 800.921875,
+          "bottom": 591.984375,
+          "width": 175.0625,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "thread-light-zoom-1.1-composer",
+      "step": "composer",
+      "theme": "light",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "files",
+      "scene": "thread",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/thread-light-zoom-1.1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 291.390625,
+          "top": 494.796875,
+          "right": 944.015625,
+          "bottom": 545.390625,
+          "width": 652.625,
+          "height": 50.59375
+        },
+        "card": {
+          "left": 430.703125,
+          "top": 230.953125,
+          "right": 804.703125,
+          "bottom": 480.796875,
+          "width": 374,
+          "height": 249.84375
+        },
+        "spotlight": {
+          "left": 285.390625,
+          "top": 488.796875,
+          "right": 950.015625,
+          "bottom": 551.390625,
+          "width": 664.625,
+          "height": 62.59375
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "thread-light-zoom-1.1-model",
+      "step": "model",
+      "theme": "light",
+      "zoom": "1.1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "files",
+      "scene": "thread",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/thread-light-zoom-1.1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 631.859375,
+          "top": 555.1875,
+          "right": 794.921875,
+          "bottom": 585.984375,
+          "width": 163.0625,
+          "height": 30.796875
+        },
+        "card": {
+          "left": 526.390625,
+          "top": 335.65625,
+          "right": 900.390625,
+          "bottom": 541.1875,
+          "width": 374,
+          "height": 205.53125
+        },
+        "spotlight": {
+          "left": 625.859375,
+          "top": 549.1875,
+          "right": 800.921875,
+          "bottom": 591.984375,
+          "width": 175.0625,
+          "height": 42.796875
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "split-focused-composer",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": true,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/split-focused-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 865.5,
+          "top": 894,
+          "right": 941.3125,
+          "bottom": 922,
+          "width": 75.8125,
+          "height": 28
+        },
+        "card": {
+          "left": 733.40625,
+          "top": 692.921875,
+          "right": 1073.40625,
+          "bottom": 880,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 859.5,
+          "top": 888,
+          "right": 947.3125,
+          "bottom": 928,
+          "width": 87.8125,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 2,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "large-zoom-1.1-project",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "large",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/large-zoom-1.1-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 457.09375,
+          "top": 862.484375,
+          "right": 550.09375,
+          "bottom": 897.890625,
+          "width": 93,
+          "height": 35.40625
+        },
+        "card": {
+          "left": 316.59375,
+          "top": 632.890625,
+          "right": 690.59375,
+          "bottom": 848.484375,
+          "width": 374,
+          "height": 215.59375
+        },
+        "spotlight": {
+          "left": 451.09375,
+          "top": 856.484375,
+          "right": 556.09375,
+          "bottom": 903.890625,
+          "width": 105,
+          "height": 47.40625
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "large-zoom-1.1-composer",
+      "step": "composer",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "large",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/large-zoom-1.1-composer.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 453.703125,
+          "top": 905.203125,
+          "right": 1243.703125,
+          "bottom": 961.296875,
+          "width": 790,
+          "height": 56.09375
+        },
+        "card": {
+          "left": 661.703125,
+          "top": 624.671875,
+          "right": 1035.703125,
+          "bottom": 891.203125,
+          "width": 374,
+          "height": 266.53125
+        },
+        "spotlight": {
+          "left": 447.703125,
+          "top": 899.203125,
+          "right": 1249.703125,
+          "bottom": 967.296875,
+          "width": 802,
+          "height": 68.09375
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Describe a task",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "large-zoom-1.1-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1.1",
+      "size": "large",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/large-zoom-1.1-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1.1",
+        "anchor": {
+          "left": 874.015625,
+          "top": 972.40625,
+          "right": 1061.203125,
+          "bottom": 1007.8125,
+          "width": 187.1875,
+          "height": 35.40625
+        },
+        "card": {
+          "left": 780.609375,
+          "top": 742.8125,
+          "right": 1154.609375,
+          "bottom": 958.40625,
+          "width": 374,
+          "height": 215.59375
+        },
+        "spotlight": {
+          "left": 868.015625,
+          "top": 966.40625,
+          "right": 1067.203125,
+          "bottom": 1013.8125,
+          "width": 199.1875,
+          "height": 47.40625
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "narrow-project",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 900,
+      "height": 700,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/narrow-project.png",
+      "metrics": {
+        "viewport": {
+          "width": 900,
+          "height": 700
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 218,
+          "top": 570,
+          "right": 293.8125,
+          "bottom": 598,
+          "width": 75.8125,
+          "height": 28
+        },
+        "card": {
+          "left": 85.90625,
+          "top": 368.921875,
+          "right": 425.90625,
+          "bottom": 556,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 212,
+          "top": 564,
+          "right": 299.8125,
+          "bottom": 604,
+          "width": 87.8125,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 900,
+          "bottom": 700,
+          "width": 900,
+          "height": 700
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "narrow-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 900,
+      "height": 700,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/narrow-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 900,
+          "height": 700
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 572.84375,
+          "top": 660,
+          "right": 721.3125,
+          "bottom": 688,
+          "width": 148.46875,
+          "height": 28
+        },
+        "card": {
+          "left": 477.078125,
+          "top": 458.921875,
+          "right": 817.078125,
+          "bottom": 646,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": {
+          "left": 566.84375,
+          "top": 654,
+          "right": 727.3125,
+          "bottom": 694,
+          "width": 160.46875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 900,
+          "bottom": 700,
+          "width": 900,
+          "height": 700
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "target-removed",
+      "step": "project",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/target-removed.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": null,
+        "card": {
+          "left": 550,
+          "top": 418.453125,
+          "right": 890,
+          "bottom": 605.53125,
+          "width": 340,
+          "height": 187.078125
+        },
+        "spotlight": null,
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "false",
+        "placement": "center",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": false,
+        "visibleAnchorCount": 0,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Your project folder",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "disconnected-dark-model",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "none",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/disconnected-dark-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 996.953125,
+          "top": 984,
+          "right": 1121,
+          "bottom": 1012,
+          "width": 124.046875,
+          "height": 28
+        },
+        "card": {
+          "left": 888.96875,
+          "top": 762.78125,
+          "right": 1228.96875,
+          "bottom": 970,
+          "width": 340,
+          "height": 207.21875
+        },
+        "spotlight": {
+          "left": 990.953125,
+          "top": 978,
+          "right": 1127,
+          "bottom": 1018,
+          "width": 136.046875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Set up a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "disconnected-light-model",
+      "step": "model",
+      "theme": "light",
+      "zoom": "1",
+      "size": "default",
+      "provider": "none",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 1440,
+      "height": 1024,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/disconnected-light-model.png",
+      "metrics": {
+        "viewport": {
+          "width": 1440,
+          "height": 1024
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 996.953125,
+          "top": 984,
+          "right": 1121,
+          "bottom": 1012,
+          "width": 124.046875,
+          "height": 28
+        },
+        "card": {
+          "left": 888.96875,
+          "top": 762.78125,
+          "right": 1228.96875,
+          "bottom": 970,
+          "width": 340,
+          "height": 207.21875
+        },
+        "spotlight": {
+          "left": 990.953125,
+          "top": 978,
+          "right": 1127,
+          "bottom": 1018,
+          "width": 136.046875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 1440,
+          "bottom": 1024,
+          "width": 1440,
+          "height": 1024
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Set up a model",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "first-task-dark",
+      "step": "model",
+      "theme": "dark",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 900,
+      "height": 700,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/first-task-dark.png",
+      "metrics": {
+        "viewport": {
+          "width": 900,
+          "height": 700
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 572.84375,
+          "top": 660,
+          "right": 721.3125,
+          "bottom": 688,
+          "width": 148.46875,
+          "height": 28
+        },
+        "card": {
+          "left": 477.078125,
+          "top": 438.78125,
+          "right": 817.078125,
+          "bottom": 646,
+          "width": 340,
+          "height": 207.21875
+        },
+        "spotlight": {
+          "left": 566.84375,
+          "top": 654,
+          "right": 727.3125,
+          "bottom": 694,
+          "width": 160.46875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 900,
+          "bottom": 700,
+          "width": 900,
+          "height": 700
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(250, 250, 250)",
+          "background": "rgb(42, 42, 41)",
+          "border": "color(srgb 1 1 1 / 0.09)",
+          "count": "rgb(198, 198, 202)",
+          "primary": "rgb(250, 250, 250)"
+        },
+        "contentOverflow": 0
+      }
+    },
+    {
+      "name": "first-task-light",
+      "step": "model",
+      "theme": "light",
+      "zoom": "1",
+      "size": "default",
+      "provider": "connected",
+      "panel": "none",
+      "scene": "home",
+      "split": false,
+      "width": 900,
+      "height": 700,
+      "path": "/Users/wytze/Gyro/docs/design/tour-polish-2026-10-31/first-task-light.png",
+      "metrics": {
+        "viewport": {
+          "width": 900,
+          "height": 700
+        },
+        "bodyZoom": "1",
+        "anchor": {
+          "left": 572.84375,
+          "top": 660,
+          "right": 721.3125,
+          "bottom": 688,
+          "width": 148.46875,
+          "height": 28
+        },
+        "card": {
+          "left": 477.078125,
+          "top": 438.78125,
+          "right": 817.078125,
+          "bottom": 646,
+          "width": 340,
+          "height": 207.21875
+        },
+        "spotlight": {
+          "left": 566.84375,
+          "top": 654,
+          "right": 727.3125,
+          "bottom": 694,
+          "width": 160.46875,
+          "height": 40
+        },
+        "layer": {
+          "left": 0,
+          "top": 0,
+          "right": 900,
+          "bottom": 700,
+          "width": 900,
+          "height": 700
+        },
+        "hasAnchor": "true",
+        "placement": "top",
+        "pageOverflow": 0,
+        "modal": "true",
+        "focusInside": true,
+        "anchorInFocusedPane": true,
+        "visibleAnchorCount": 1,
+        "destination": "workspace",
+        "section": "general",
+        "title": "Choose a model",
+        "colors": {
+          "expectedPrimary": "rgb(0, 0, 0)",
+          "background": "rgb(255, 255, 255)",
+          "border": "rgba(19, 19, 22, 0.11)",
+          "count": "rgb(61, 61, 68)",
+          "primary": "rgb(0, 0, 0)"
+        },
+        "contentOverflow": 0
+      }
+    }
+  ],
+  "errors": []
+}

@@ -5448,8 +5448,8 @@ expect(
     tauriSource.includes('"COLORTERM", "truecolor"') &&
     tauriSource.includes('"TERM_PROGRAM", "Gyro"') &&
     tauriSource.includes('env_remove("NO_COLOR")') &&
-    tauriSource.includes('"CLICOLOR_FORCE", "1"') &&
-    tauriSource.includes('"FORCE_COLOR", "1"') &&
+    tauriSource.includes('env_remove("CLICOLOR_FORCE")') &&
+    tauriSource.includes('env_remove("FORCE_COLOR")') &&
     tauriSource.includes("terminal_command_path") &&
     !spawnTerminalSource.includes("Stdio::piped"),
   "Desktop terminal backend should use PTYs instead of piped stdio.",
@@ -5718,6 +5718,13 @@ expect(
     surfaceSource.includes('aria-label="Show companion"') &&
     surfaceSource.includes('aria-label="Add companion tab"'),
   "The chat header controls should remain icon-only; the companion itself owns the tool launcher.",
+);
+
+expect(
+  /One companion toggle on the window's right[\s\S]{0,700}\.gyro-titlebar-pane\b(?!\.is-current)[\s\S]{0,280}button\[aria-label="Show companion"\]/.test(
+    styleSource,
+  ) && !styleSource.includes("unfocused split panes"),
+  "Every split pane hides its own companion toggle; the window keeps the one on the right.",
 );
 
 expect(
@@ -6202,7 +6209,12 @@ expect(
       'const railPanel: ChatSidePanelId = activeRailPanel ?? "environment"',
     ) &&
     sourceIncludes(surfaceSource, "const isEnvironmentPopoverOpen =") &&
-    sourceIncludes(surfaceSource, "(!isEmptyStart || Boolean(environmentRemote) || chatMode === \"council\") &&") &&
+    sourceIncludes(
+      surfaceSource,
+      "const isStartEnvironmentRequested = isEmptyStart && isStartEnvironmentOpen",
+    ) &&
+    sourceIncludes(surfaceSource, "(!isEmptyStart ||") &&
+    sourceIncludes(surfaceSource, "isStartEnvironmentRequested) &&") &&
     sourceIncludes(surfaceSource, "const environmentPopover =") &&
     sourceIncludes(surfaceSource, "{sidePanel}") &&
     sourceIncludes(surfaceSource, '"Reopen goal"') &&
@@ -6431,7 +6443,7 @@ expect(
     sourceIncludes(surfaceSource, 'action: "select-workspace"') &&
     sourceIncludes(surfaceSource, 'action: "set-workspace-mode:local"') &&
     sourceIncludes(surfaceSource, 'action: "set-workspace-mode:worktree"') &&
-    sourceIncludes(surfaceSource, 'detail: "Chat without a project folder"') &&
+    sourceIncludes(surfaceSource, 'detail: "Chat without a folder"') &&
     sourceIncludes(
       surfaceSource,
       'hasUserWorkspace ? "Change folder" : "Select folder"',
@@ -6922,23 +6934,22 @@ expect(
     sourceIncludes(surfaceSource, "New worktree branch") &&
     sourceIncludes(surfaceSource, "Select folder") &&
     sourceIncludes(surfaceSource, "Change folder") &&
-    // Workspace-mode picker: card rows with full copy, badge (not trailing
-    // "Recommended" that collides with truncated labels in a narrow menu).
+    // Workspace-mode picker: "Recommended" sits in the trailing slot so it
+    // never wraps the title, and goes once Agent workspace is chosen.
     // Whitespace-tolerant: Prettier wraps the tuple once it outgrows a line.
     /\[\s*"workspace-mode",\s*FolderOpen,\s*modeChipLabel/.test(surfaceSource) &&
     sourceIncludes(surfaceSource, 'kind: "workspace-mode"') &&
-    // Labels + optional Recommended only — no redundant title or detail rows.
     !sourceIncludes(surfaceSource, 'title="Where the agent works"') &&
     sourceIncludes(surfaceSource, "badge:") &&
-    !sourceIncludes(
+    sourceIncludes(
       surfaceSource,
-      'trailingLabel:\n                      hasUserWorkspace && workspaceMode !== "worktree"',
+      'trailingLabel: hasUserWorkspace && workspaceMode !== "worktree" ? "Recommended" : undefined',
     ) &&
     styleSource.includes(".gyro-workspace-mode-picker") &&
     styleSource.includes(".gyro-composer-menu-badge") &&
     !styleSource.includes(".gyro-composer-menu-icon-tile") &&
     workspaceModeSource.includes('"Agent workspace"') &&
-    workspaceModeSource.includes('"Project folder"') &&
+    workspaceModeSource.includes('"This folder"') &&
     !workspaceModeSource.includes('"Shared folder"') &&
     !workspaceModeSource.includes("Work in shared folder") &&
     !workspaceModeSource.includes("Use agent workspace") &&
@@ -6955,7 +6966,7 @@ expect(
     surfaceSource.includes(
       "Agent workspace keeps this private branch for the chat",
     ) &&
-    appSource.includes('action.startsWith("select-branch:")') &&
+    appSource.includes('branchAction.startsWith("select-branch:")') &&
     appSource.includes('invoke<GitBranchCatalog>("git_checkout_branch"') &&
     appSource.includes('invoke<Session>("set_session_branch"') &&
     !/case "select-branch":\s*setComposerWorkspaceMode/.test(appSource) &&
@@ -8155,7 +8166,7 @@ expect(
       appSource,
       "draftWorkspaceModes.current[draftKey] ?? workbench.preferences.defaultWorkspaceMode",
     ) &&
-    sourceIncludes(appSource, "onCreateSession={startNewChat}") &&
+    sourceIncludes(appSource, "onCreateSession={startNewSessionChat}") &&
     sourceIncludes(surfaceSource, "const transcriptState = useMemo") &&
     sourceIncludes(
       surfaceSource,
@@ -8163,7 +8174,13 @@ expect(
     ) &&
     sourceIncludes(surfaceSource, "if (isEmptyStart)") &&
     sourceIncludes(surfaceSource, 'aria-label="New Chat"') &&
-    sourceIncludes(surfaceSource, "(!isEmptyStart || Boolean(environmentRemote) || chatMode === \"council\") &&") &&
+    // The top bar carries the Environment before the first prompt too, and the
+    // start screen has to route its toggle through `toggleEnvironment`.
+    /isEnvironmentOpen=\{isEnvironmentPopoverOpen\}[\s\S]*?onToggleEnvironmentRail=\{toggleEnvironment\}[\s\S]*?planItemCount=\{0\}/.test(
+      surfaceSource,
+    ) &&
+    sourceIncludes(surfaceSource, "const isStartEnvironmentRequested = isEmptyStart && isStartEnvironmentOpen") &&
+    sourceIncludes(surfaceSource, "isStartEnvironmentRequested) &&") &&
     sourceIncludes(
       surfaceSource,
       'isCompanionPanel ? environmentOverlayKey === environmentKey : activeRailPanel === "environment"',
@@ -8767,7 +8784,7 @@ expect(
     surfaceSource.includes("onThemeChange(mode)") &&
     liveTerminalPaneSource.includes("function terminalThemeFor") &&
     liveTerminalPaneSource.includes(
-      "terminal.options.theme = terminalThemeFor(theme)",
+      "terminal.options.theme = terminalThemeFor(theme, hostRef.current)",
     ) &&
     liveTerminalPaneSource.includes('background: "#f5f5f5"') &&
     liveTerminalPaneSource.includes('background: "#0f0f10"') &&

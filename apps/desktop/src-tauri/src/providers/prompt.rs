@@ -16,6 +16,23 @@ use gyro_core::provider_runtime::{
     attachments::snapshot_text, host::OwnedContextSections, prompts::CHAT_LINK_REPLY_INSTRUCTION,
 };
 use serde_json::{json, Value};
+
+/// Sent once per fresh Normal-mode thread to every tool-capable model, so all
+/// runners write less code and shorter replies without a user-facing switch.
+/// Sent once per fresh thread in every mode, so answers to questions stay short too.
+pub(crate) use gyro_core::provider_runtime::prompts::{
+    CANVAS_DESIGN_INSTRUCTION, LEAN_CODE_INSTRUCTION, LEAN_CODE_REMINDER, SAVING_MODE_INSTRUCTION,
+    SHORT_REPLY_INSTRUCTION, SHORT_REPLY_REMINDER,
+};
+
+fn lean_code_enabled() -> bool {
+    // The benchmark harness is debug-only; release builds always send the rule.
+    #[cfg(debug_assertions)]
+    if crate::efficiency::benchmark::lean_code_disabled() {
+        return false;
+    }
+    true
+}
 #[cfg(test)]
 pub(crate) fn provider_context_message(request: &ProviderChatRequest) -> String {
     provider_context_message_with_history(request, None)
@@ -266,6 +283,17 @@ fn provider_context_parts(
         context.push(browser_knowledge::SIDE_PANEL_GUIDE.into());
     }
     context.push(format!("Gyro chat mode: {mode_name}."));
+    let resend_rules = !turn.standing_rules_sent_separately && lean_code_enabled();
+    if resend_rules && !turn.resumed {
+        stable.full_only(SHORT_REPLY_INSTRUCTION.into());
+        stable.full_only(CANVAS_DESIGN_INSTRUCTION.into());
+    } else if resend_rules {
+        context.push(SHORT_REPLY_REMINDER.into());
+    }
+    // Per turn, so toggling it mid-thread takes effect on the next message.
+    if crate::app::config::load_config_blocking().is_ok_and(|config| config.saving_mode) {
+        context.push(SAVING_MODE_INSTRUCTION.into());
+    }
     if let Some(history) = conversation_history
         .map(str::trim)
         .filter(|text| !text.is_empty())
@@ -319,6 +347,12 @@ fn provider_context_parts(
             if !turn.resumed {
                 let evidence_guidance = "Never claim success without confirming tool evidence. Correct failed requests using their errors; report an unavailable bridge rather than inventing results.";
                 stable.alternate(format!("Finish requested implementation with authorized edits and relevant verification. Read files before gyro_workspace_edit or gyro_workspace_propose_edit; inspect its status, report pending review when applicable, and verify applied changes by passing knownContentHash from the prior read. Read the body again only when the hash differs or that range was never loaded, and confirm with a fresh read or diff. {evidence_guidance}"), evidence_guidance);
+                // Focused read-only turns make no changes, so the rule would be dead weight.
+                if resend_rules {
+                    stable.full_only(LEAN_CODE_INSTRUCTION.into());
+                }
+            } else if resend_rules {
+                context.push(LEAN_CODE_REMINDER.into());
             }
         }
         if let Some(check) = request.workspace_check.as_ref() {

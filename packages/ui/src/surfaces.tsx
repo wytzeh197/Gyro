@@ -1,3 +1,4 @@
+import { projectColorVar, type GyroProjectColor } from "./projects/model";
 import { BrowserTracePanel, traceQuestion, useBrowserTrace, type BrowserTraceRuntime } from "./browser-trace";
 import { humanModelName } from "./model-name";
 import { turnReviewPayload, useTurnReviews, type TurnReview } from "./code-reviews/turn-progress";
@@ -95,6 +96,7 @@ import {
   ScrollText,
   Search,
   Shapes,
+  Layers,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -133,6 +135,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type FormEvent,
+  type HTMLAttributes,
   type MutableRefObject,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -269,6 +272,7 @@ import {
   PlanCard,
   PlanPanelHeader,
   PlanStepStatus,
+  TaskStepCard,
 } from "./plan-mode";
 import {
   ProjectImportSettings,
@@ -508,13 +512,17 @@ import {
   type DictationController,
 } from "./dictation";
 import { DictationControl } from "./dictation-control";
-import type { EnvironmentActionIntent } from "./environment-actions";
+import type {
+  EnvironmentActionIntent,
+} from "./environment-actions";
 import {
   environmentActions,
   environmentFocus,
   environmentNotice,
   environmentSync,
   middleTruncate,
+  branchChipFromHeads,
+  projectFolderBranches,
 } from "./environment-actions";
 import {
   isAppliedFileMutationEvent,
@@ -551,6 +559,7 @@ import {
   providerNeedsSignInRepair,
   providerSupportsApiKey,
   providerSupportsUsage,
+  providerUsesPlanAllowance,
   providersForConfig,
   reasoningEffortLabel,
   selectedModelLabel,
@@ -617,6 +626,7 @@ import type {
   EditorTab,
   FileReviewSummary,
   GitBranchCatalog,
+  GitProjectBranchHeads,
   GitReviewActionId,
   GlobalSearchProject,
   GlobalSearchSelection,
@@ -969,6 +979,14 @@ type AppChromeProps = {
   openChatSessionIds?: string[];
   /** Open unsent chats. These are not sessions yet, so the session list cannot see them. */
   draftChats?: SidebarDraftChat[];
+  projects?: Array<ComposerProject & { sessionIds: string[] }>;
+  branchCatalogs?: ReadonlyMap<string, GitBranchCatalog>;
+  /** Backend heads for the active project's folders, so the branch chip's +N shows without opening the menu. */
+  projectBranchHeads?: GitProjectBranchHeads;
+  /** Carries the composer draft over when a project is picked there. */
+  onNewProjectChat?: (projectId: string, draft?: string) => void;
+  /** The project the open chat or draft belongs to, if any. */
+  activeProjectId?: string;
   activeDraftId?: string;
   onSelectDraftChat?: (draftId: string) => void;
   isChatsCollapsed?: boolean;
@@ -1310,7 +1328,7 @@ const settingsSearchEntries: SettingsSearchEntry[] = [
   {
     section: "efficiency",
     label: "New chats start in",
-    detail: "Choose Project folder or Agent workspace",
+    detail: "Work in the folder itself or in an Agent workspace",
     keywords: "default worktree branch local isolation",
   },
   {
@@ -2014,19 +2032,113 @@ function ProviderReadinessBanner({
 
 /** Where the window's top bar shows the open chat. Null outside AppChrome, in
     Workspace, over remote chats, and in compact windows: the chat then keeps
-    its title in its own header. */
+    its title and actions in its own header. */
 const TitlebarTitleSlot = createContext<HTMLElement | null>(null);
 
-function TitlebarTitle({
+/** Projects for the composer's folder picker, so it can start a project chat. */
+type ComposerProject = {
+  id: string;
+  name: string;
+  color: GyroProjectColor;
+  folders: string[];
+};
+const ComposerProjects = createContext<{
+  projects: ComposerProject[];
+  activeProjectId?: string;
+  onSelect?: (projectId: string, draft: string) => void;
+  /** Branch catalogs by normalized folder path, for projects with 2+ folders. */
+  branchCatalogs?: ReadonlyMap<string, GitBranchCatalog>;
+  /** Backend heads for the active project. The chip shows this +N on its own. */
+  projectBranchHeads?: GitProjectBranchHeads;
+}>({ projects: [] });
+
+function TitlebarTitle({ children }: { children: ReactNode }) {
+  const slot = useContext(TitlebarTitleSlot);
+  return slot ? createPortal(children, slot) : <>{children}</>;
+}
+
+/** One grid slot and its title bar. A "lane" is the pane's exact share of the
+    window's top bar; a pane lower down carries the same bar on its own top
+    edge, so each row of chats reads as having one. */
+function ChatGridPane({
   children,
-  isTiled,
-}: {
-  children: ReactNode;
-  /** Split chats each name themselves; one bar cannot title them all. */
-  isTiled: boolean;
+  className,
+  isCurrent,
+  layoutKey,
+  titlebar,
+  ...section
+}: HTMLAttributes<HTMLElement> & {
+  isCurrent: boolean;
+  /** Changes whenever the pane can move without changing size. */
+  layoutKey: string;
+  /** "full" is the only visible chat; "row" is a pane below the top row. */
+  titlebar: "full" | "lane" | "row" | "none";
 }) {
   const slot = useContext(TitlebarTitleSlot);
-  return slot && !isTiled ? createPortal(children, slot) : <>{children}</>;
+  const sectionRef = useRef<HTMLElement>(null);
+  const [lane, setLane] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const pane = sectionRef.current;
+    if (!slot || !lane || !pane || titlebar !== "lane") return;
+    const align = () => {
+      const bar = slot.getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      // The first pane starts under the window controls; its title follows them.
+      const left = Math.max(0, bounds.left - bar.left);
+      const right = Math.min(bar.width, bounds.right - bar.left);
+      lane.style.left = `${left}px`;
+      lane.style.width = `${Math.max(0, right - left)}px`;
+    };
+    align();
+    const observer = new ResizeObserver(align);
+    observer.observe(pane);
+    observer.observe(slot);
+    return () => observer.disconnect();
+  }, [lane, layoutKey, slot, titlebar]);
+
+  const hasRowBar = Boolean(slot) && titlebar === "row";
+  return (
+    <>
+      {slot && titlebar === "lane"
+        ? createPortal(
+            <div
+              className={
+                isCurrent
+                  ? "gyro-titlebar-pane is-current"
+                  : "gyro-titlebar-pane"
+              }
+              data-tauri-drag-region
+              ref={setLane}
+            />,
+            slot,
+          )
+        : null}
+      <TitlebarTitleSlot.Provider
+        value={
+          titlebar === "full"
+            ? slot
+            : titlebar === "lane" || hasRowBar
+              ? lane
+              : null
+        }
+      >
+        <section
+          {...section}
+          className={hasRowBar ? `${className} has-row-titlebar` : className}
+          ref={sectionRef}
+        >
+          {hasRowBar ? (
+            <div
+              className={`gyro-titlebar-title gyro-titlebar-pane is-row${isCurrent ? " is-current" : ""}`}
+              ref={setLane}
+            />
+          ) : null}
+          {children}
+        </section>
+      </TitlebarTitleSlot.Provider>
+    </>
+  );
 }
 
 /** Keep local UI state without letting its inactive DOM affect shell :has() styles. */
@@ -2079,6 +2191,11 @@ export function AppChrome({
   pinnedSessionIds = [],
   openChatSessionIds = [],
   draftChats = [],
+  projects,
+  branchCatalogs,
+  projectBranchHeads,
+  onNewProjectChat,
+  activeProjectId,
   activeDraftId,
   onSelectDraftChat,
   isChatsCollapsed = false,
@@ -2196,6 +2313,17 @@ export function AppChrome({
 }: AppChromeProps) {
   const remote = useRemoteWorkspaceSlots();
   const remoteActive = Boolean(remote.content);
+  // A remote host's chats are not this Mac's project chats.
+  const composerProjects = useMemo(
+    () => ({
+      projects: remoteActive ? [] : (projects ?? []),
+      activeProjectId: remoteActive ? undefined : activeProjectId,
+      onSelect: onNewProjectChat,
+      branchCatalogs,
+      projectBranchHeads: remoteActive ? undefined : projectBranchHeads,
+    }),
+    [activeProjectId, branchCatalogs, onNewProjectChat, projectBranchHeads, projects, remoteActive],
+  );
   const activeDestination = remoteActive ? "workspace" : localActiveDestination;
   const activeWorkspaceLayout = remoteActive ? "thread" : localWorkspaceLayout;
   const activeSessionId = remoteActive ? undefined : localActiveSessionId;
@@ -2731,9 +2859,10 @@ export function AppChrome({
   );
 
   return (
+    <ComposerProjects.Provider value={composerProjects}>
     <div
       className={`gyro-app-shell is-chat-shell is-workspace-shell ${activeDestination === "settings" ? "is-settings-layout" : ""} ${
-        activeDestination === "artifacts"
+        activeDestination === "artifacts" || activeDestination === "projects"
           ? "is-artifacts-layout"
           : activeDestination !== "workspace" && activeDestination !== "settings"
             ? "is-artifacts-layout is-page-layout"
@@ -2848,47 +2977,52 @@ export function AppChrome({
           )}
         </button>
       ) : null}
-      {/* The top bar is part of the window, not of the sidebar: every control
-          in it keeps its pixel whether the sidebar is open or closed. */}
+      {/* The top bar is part of the window. While the sidebar is open, its
+          left zone follows the sidebar's edge. */}
       {!isCompactNavigationOpen ? (
         <div className="gyro-sidebar-restore-cluster" data-tauri-drag-region>
-          <div className="gyro-sidebar-window-actions">
-            {isSidebarHidden ? (
-              <button
-                aria-label="Show sidebar"
-                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
-                key="sidebar-toggle"
-                onClick={() => setIsSidebarHidden(false)}
-                title="Show sidebar"
-                type="button"
-              >
-                <PanelLeftClosed size={16} strokeWidth={1.5} />
-              </button>
-            ) : (
-              <button
-                aria-label="Hide sidebar"
-                className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
-                key="sidebar-toggle"
-                onClick={() => setIsSidebarHidden(true)}
-                title="Hide sidebar"
-                type="button"
-              >
-                <PanelLeft size={16} strokeWidth={1.5} />
-              </button>
-            )}
+          <div className="gyro-titlebar-sidebar-zone" data-tauri-drag-region>
+            <div className="gyro-sidebar-window-actions">
+              {isSidebarHidden ? (
+                <button
+                  aria-label="Show sidebar"
+                  className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                  key="sidebar-toggle"
+                  onClick={() => setIsSidebarHidden(false)}
+                  title="Show sidebar"
+                  type="button"
+                >
+                  <PanelLeftClosed size={16} strokeWidth={1.5} />
+                </button>
+              ) : (
+                <button
+                  aria-label="Hide sidebar"
+                  className="gyro-sidebar-restore-button gyro-sidebar-toggle-button"
+                  key="sidebar-toggle"
+                  onClick={() => setIsSidebarHidden(true)}
+                  title="Hide sidebar"
+                  type="button"
+                >
+                  <PanelLeft size={16} strokeWidth={1.5} />
+                </button>
+              )}
+            </div>
+            {activeDestination !== "settings" ? (
+              <PrimarySurfaceSwitch
+                isCliSidebar={
+                  activeDestination === "workspace" &&
+                  activeWorkspaceLayout === "terminal-grid"
+                }
+                isIdeSidebar={isIdeSurface}
+                onSelectSessions={onSelectSessions}
+                onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
+              />
+            ) : null}
           </div>
-          {activeDestination !== "settings" ? (
-            <PrimarySurfaceSwitch
-              isCliSidebar={
-                activeDestination === "workspace" &&
-                activeWorkspaceLayout === "terminal-grid"
-              }
-              isIdeSidebar={isIdeSurface}
-              onSelectSessions={onSelectSessions}
-              onSelectWorkspace={() => onSelectWorkspaceLayout("code")}
-            />
-          ) : null}
-          {!isIdeSurface && activeDestination !== "settings" ? (
+          {/* The sidebar has its own New session; the bar offers it once it hides. */}
+          {isSidebarHidden &&
+          !isIdeSurface &&
+          activeDestination !== "settings" ? (
             <button
               aria-label="New session"
               className="gyro-sidebar-restore-button gyro-sidebar-new-session-shortcut"
@@ -3183,6 +3317,9 @@ export function AppChrome({
               pinnedSessionIds={pinnedSessionIds}
               openChatSessionIds={openChatSessionIds}
               draftChats={draftChats}
+              // A remote host's chats are not this Mac's project chats.
+              projects={remoteActive ? undefined : projects}
+              onNewProjectChat={onNewProjectChat}
               activeDraftId={remoteActive ? undefined : activeDraftId}
               onSelectDraftChat={
                 onSelectDraftChat
@@ -3386,6 +3523,7 @@ export function AppChrome({
         </RemoteAccessSlots.Provider>
       </main>
     </div>
+    </ComposerProjects.Provider>
   );
 }
 
@@ -4553,6 +4691,21 @@ export function ChatGridSurface({
             hasMultiplePanes && arrangement === "grid"
               ? chatGridSlotArea(slots, slotIndex)
               : undefined;
+          // Only panes that touch the top bar can title themselves in it; the
+          // rows below carry a bar of their own.
+          const inTopRow =
+            arrangement === "columns" ||
+            (arrangement === "rows"
+              ? slotIndex === slots.findIndex(Boolean)
+              : slotArea?.gridRow !== 2);
+          const titlebar =
+            !pane || hiddenByMaximize
+              ? "none"
+              : !hasMultiplePanes || paneMaximized
+                ? "full"
+                : inTopRow
+                  ? "lane"
+                  : "row";
           return (
             <ChatCompanionPaneScope
               key={pane?.paneId ?? `empty-${slotIndex}`}
@@ -4565,7 +4718,10 @@ export function ChatGridSurface({
               }
               isTiled={hasMultiplePanes && !paneMaximized}
             >
-              <section
+              <ChatGridPane
+                isCurrent={paneFocused}
+                layoutKey={`${arrangement}:${slots.map((item) => item?.paneId ?? "").join("|")}`}
+                titlebar={titlebar}
                 aria-label={
                   pane ? `Chat pane ${slotIndex + 1}` : "Empty chat pane"
                 }
@@ -4597,7 +4753,7 @@ export function ChatGridSurface({
                   ? renderCachedPane(pane, occupiedCount > 1 && !paneMaximized)
                   : null}
                 {pane ? <ChatCompanionPaneRail /> : null}
-              </section>
+              </ChatGridPane>
             </ChatCompanionPaneScope>
           );
         })}
@@ -4941,6 +5097,8 @@ type ChatSurfaceProps = {
    * split keeps the image that landed on it.
    */
   paneKey?: string;
+  /** Only the start composer, for embedding a new chat in another page. */
+  composerOnly?: boolean;
   sourceDiffTarget?: { turnId: string; draft: boolean };
   onReturnToSourceDiff?: () => void;
   sessionTitle?: string;
@@ -5265,6 +5423,7 @@ export function ChatSurface({
   draft = "",
   draftResetToken = 0,
   paneKey = NEW_CHAT_DRAFT_KEY,
+  composerOnly = false,
   sourceDiffTarget,
   onReturnToSourceDiff,
   sessionTitle,
@@ -5404,6 +5563,19 @@ export function ChatSurface({
   taskOrigin,
 }: ChatSurfaceProps) {
   const sharedCompanion = useChatCompanionHost();
+  const composerProjectsContext = useContext(ComposerProjects);
+  // The project holding this chat's folder, so a split pane reads its own.
+  const environmentProject =
+    composerProjectsContext.projects.find((project) =>
+      project.folders.some(
+        (folder) =>
+          folderKey(workspacePath) === folderKey(folder) ||
+          folderKey(workspacePath).startsWith(`${folderKey(folder)}/`),
+      ),
+    ) ??
+    composerProjectsContext.projects.find(
+      (project) => project.id === composerProjectsContext.activeProjectId,
+    );
   // Turn token and reviewer labels use the same provider catalog across all rows.
   const turnProviders = useMemo(() => providersForConfig(config), [config]);
   const taskController = useMemo<
@@ -6074,6 +6246,15 @@ export function ChatSurface({
   const activeTurnId = isComposerSending
     ? (activeTranscriptTurnId(turns) ?? turns.at(-1)?.id)
     : undefined;
+  // The step card is only on screen while this run is working the plan. When
+  // the run ends it unmounts and the answer is a normal message.
+  const taskSteps =
+    isComposerSending &&
+    sessionPlan &&
+    !sessionPlan.environmentDismissed &&
+    sessionPlan.items.length > 0
+      ? sessionPlan
+      : undefined;
   const activeStatusEvent = activeTurnId
     ? turns.findLast((turn) => turn.id === activeTurnId)?.statusEvent
     : undefined;
@@ -6438,15 +6619,29 @@ export function ChatSurface({
   // A remote chat keeps its card even before the first prompt: the card is
   // where its connection and controls live.
   const [environmentOverlayKey, setEnvironmentOverlayKey] = useState<string>();
+  // The start screen has no transcript for the card to describe, so the card is
+  // not its resting state; the top-bar toggle can still ask for it there.
+  const [isStartEnvironmentOpen, setStartEnvironmentOpen] = useState(false);
   const environmentKey = `${paneKey ?? ""}:${transcriptSessionId ?? "draft"}`;
   useEffect(() => {
     if (!isCompanionPanel) setEnvironmentOverlayKey(undefined);
   }, [isCompanionPanel]);
+  useEffect(() => {
+    if (!isEmptyStart) setStartEnvironmentOpen(false);
+  }, [isEmptyStart]);
+  const isStartEnvironmentRequested =
+    isEmptyStart &&
+    isStartEnvironmentOpen &&
+    !isCompanionPanel &&
+    (!activeRailPanel || activeRailPanel === "environment");
   const isEnvironmentPopoverOpen =
-    (!isEmptyStart || Boolean(environmentRemote) || chatMode === "council") &&
+    (!isEmptyStart ||
+      Boolean(environmentRemote) ||
+      chatMode === "council" ||
+      isStartEnvironmentRequested) &&
     (isCompanionPanel
       ? environmentOverlayKey === environmentKey
-      : activeRailPanel === "environment");
+      : activeRailPanel === "environment" || isStartEnvironmentRequested);
   // Environment belongs to the chat. Opening it while a companion is visible
   // must not call the rail action, which hands that companion's space back.
   const toggleEnvironment = () => {
@@ -6454,7 +6649,25 @@ export function ChatSurface({
       setEnvironmentOverlayKey((current) =>
         current === environmentKey ? undefined : environmentKey,
       );
-    } else onToggleEnvironmentRail?.();
+      return;
+    }
+    // A fresh chat's rail already rests on the Environment, so on the start
+    // screen the button only has to reveal the card: handing the rail a toggle
+    // here would close the very card it was asked to show. Hiding a start
+    // screen that does rest on it still withdraws it, as it does in a thread.
+    if (isEmptyStart && !environmentRemote && chatMode !== "council") {
+      const isRevealing = !isStartEnvironmentOpen;
+      setStartEnvironmentOpen(isRevealing);
+      if (
+        isRevealing
+          ? activeRailPanel !== "environment"
+          : activeRailPanel === "environment"
+      ) {
+        onToggleEnvironmentRail?.();
+      }
+      return;
+    }
+    onToggleEnvironmentRail?.();
   };
   // Council lives in the Environment card: the composer chip opens the card
   // with the Council section unfolded.
@@ -6785,6 +6998,11 @@ export function ChatSurface({
   // The Environment panel on the right of the chat is the environment card:
   // the plan as a step rail, with the branch, processes and subagents below.
   const environmentTurn = turns.at(-1);
+  const folderBranches = projectFolderBranches(
+    environmentProject?.folders ?? [],
+    (folder) => composerProjectsContext.branchCatalogs?.get(folderKey(folder)),
+    workspacePath,
+  );
   const environmentPopover = isEnvironmentPopoverOpen ? (
     <aside aria-label="Environment" className="gyro-chat-environment-popover is-env-card">
       <ChatEnvironmentCard
@@ -6810,6 +7028,7 @@ export function ChatSurface({
         placement="panel"
         plan={sessionPlan}
         remote={environmentRemote}
+        folderBranches={folderBranches}
         sourceControl={sourceControl}
         subagents={subagents}
         terminalPanes={terminalPanes}
@@ -6824,6 +7043,7 @@ export function ChatSurface({
         className={[
           "gyro-chat-surface",
           "is-empty",
+          composerOnly ? "is-composer-only" : "",
           !sharedCompanion &&
           (hasCompanion ||
             (activeRailPanel && activeRailPanel !== "environment"))
@@ -6842,7 +7062,7 @@ export function ChatSurface({
         onDragOverCapture={handleMediaDragOver}
         onDropCapture={handleMediaDrop}
       >
-        <div
+        {composerOnly ? null : <div
           className={
             isTiled
               ? "gyro-chat-thread-topbar"
@@ -6850,37 +7070,43 @@ export function ChatSurface({
           }
           data-tauri-drag-region={isTiled ? undefined : ""}
         >
-          {isTiled ? (
-            <div className="gyro-chat-thread-identity">
-              {chatSwitcher ? (
-                <ChatSwitcher chatSwitcher={chatSwitcher} />
-              ) : null}
-              <Folder
-                aria-hidden="true"
-                className="gyro-thread-project-icon"
-                size={16}
-              />
-              <strong data-chat-pane-drag={paneKey} title="New chat">
-                New chat
-              </strong>
-            </div>
-          ) : null}
-          {isTiled || (!isCompanionPanel && onReopenCompanionDock) ? (
-            <div className="gyro-thread-topbar-actions">
-              <ChatSurfaceControls
-                isDockOpen={isCompanionPanel}
-                isPlanOpen={false}
-                isToolPanelOpen={false}
-                onCloseChat={onCloseChat}
-                onToggleDock={onReopenCompanionDock}
-                planItemCount={0}
-                showClose={isTiled}
-                showOverflow={false}
-              />
-            </div>
-          ) : null}
-        </div>
-        {chatSwitcher && !isTiled ? (
+          <TitlebarTitle>
+            {isTiled ? (
+              <div className="gyro-chat-thread-identity">
+                {chatSwitcher ? (
+                  <ChatSwitcher chatSwitcher={chatSwitcher} />
+                ) : null}
+                <Folder
+                  aria-hidden="true"
+                  className="gyro-thread-project-icon"
+                  size={16}
+                />
+                <strong data-chat-pane-drag={paneKey} title="New chat">
+                  New chat
+                </strong>
+              </div>
+            ) : null}
+            {isTiled || (!isCompanionPanel && onReopenCompanionDock) ? (
+              <div className="gyro-thread-topbar-actions">
+                <ChatSurfaceControls
+                  isDockOpen={isCompanionPanel}
+                  isEnvironmentOpen={isEnvironmentPopoverOpen}
+                  isPlanOpen={false}
+                  isToolPanelOpen={false}
+                  onCloseChat={onCloseChat}
+                  onToggleDock={onReopenCompanionDock}
+                  onToggleEnvironmentRail={toggleEnvironment}
+                  planItemCount={0}
+                  showClose={isTiled}
+                  showEnvironment
+                  showEnvironmentInOverflow={false}
+                  showOverflow={false}
+                />
+              </div>
+            ) : null}
+          </TitlebarTitle>
+        </div>}
+        {chatSwitcher && !isTiled && !composerOnly ? (
           <div className="gyro-chat-start-switcher">
             <ChatSwitcher chatSwitcher={chatSwitcher} />
           </div>
@@ -6890,8 +7116,8 @@ export function ChatSurface({
           aria-label="New Chat"
           style={{ width: "min(860px, 100%)" }}
         >
-          {!isTiled ? welcomeCallout : null}
-          <div className="gyro-chat-start-intro">
+          {!isTiled && !composerOnly ? welcomeCallout : null}
+          {composerOnly ? null : <div className="gyro-chat-start-intro">
             <span className="gyro-brand-logo gyro-brand-mark" role="img" aria-label="Gyro" />
             <h1>
               {startProjectLabel ? (
@@ -6909,7 +7135,7 @@ export function ChatSurface({
                 <span>What should we work on?</span>
               )}
             </h1>
-          </div>
+          </div>}
           {/* The outcome is drawn on the composer itself rather than above it,
               so the start screen and a running chat show the goal the same
               way. Only a save failure still needs a line of its own. */}
@@ -6986,7 +7212,7 @@ export function ChatSurface({
           />
         </section>
         {environmentPopover}
-        <SharedChatCompanion>{sidePanel}</SharedChatCompanion>
+        {composerOnly ? null : <SharedChatCompanion>{sidePanel}</SharedChatCompanion>}
       </div>
     );
   }
@@ -7019,7 +7245,7 @@ export function ChatSurface({
       onDropCapture={handleMediaDrop}
     >
       <div className="gyro-chat-thread-topbar">
-        <TitlebarTitle isTiled={isTiled}>
+        <TitlebarTitle>
           <div className="gyro-chat-thread-identity">
             {onReturnToSourceDiff ? (
               <button
@@ -7055,80 +7281,88 @@ export function ChatSurface({
               </span>
             ) : null}
           </div>
-        </TitlebarTitle>
-        <div className="gyro-thread-topbar-actions">
-          {backupReview?.available || backupUploading ? (
-            <button
-              type="button"
-              className="gyro-chat-surface-button"
-              title={backupUploading ? "Uploading chat backup" : "Back up chat"}
-              aria-label={
-                backupUploading ? "Uploading chat backup" : "Back up chat"
-              }
-              aria-busy={backupUploading}
-              aria-haspopup="dialog"
-              aria-expanded={backupDialogOpen}
-              onClick={() => setOpenBackupKey(backupKey)}
-            >
-              <span className="gyro-chat-backup-icon" aria-hidden="true">
-                <Cloud size={16} />
-                {backupUploading ? (
-                  <CircleDashed
-                    className="gyro-chat-backup-spinner is-spinning"
-                    size={10}
-                  />
-                ) : null}
+          <div className="gyro-thread-topbar-actions">
+            {backupReview?.available || backupUploading ? (
+              <button
+                type="button"
+                className="gyro-chat-surface-button"
+                title={
+                  backupUploading ? "Uploading chat backup" : "Back up chat"
+                }
+                aria-label={
+                  backupUploading ? "Uploading chat backup" : "Back up chat"
+                }
+                aria-busy={backupUploading}
+                aria-haspopup="dialog"
+                aria-expanded={backupDialogOpen}
+                onClick={() => setOpenBackupKey(backupKey)}
+              >
+                <span className="gyro-chat-backup-icon" aria-hidden="true">
+                  <Cloud size={16} />
+                  {backupUploading ? (
+                    <CircleDashed
+                      className="gyro-chat-backup-spinner is-spinning"
+                      size={10}
+                    />
+                  ) : null}
+                </span>
+              </button>
+            ) : null}
+            {backupReview && backupKey && backupDialogOpen ? (
+              <CloudChatBackup
+                key={backupKey}
+                {...backupReview}
+                uploading={backupUploading}
+                onDismiss={() => setOpenBackupKey(undefined)}
+                onUploadStateChange={(uploading) =>
+                  setManualBackupUploads((current) => {
+                    const next = new Set(current);
+                    if (uploading) next.add(backupKey);
+                    else next.delete(backupKey);
+                    return next;
+                  })
+                }
+              />
+            ) : null}
+            {backupReview ? (
+              <span className="gyro-sr-only" role="status">
+                {backupUploading ? "Uploading chat backup" : ""}
               </span>
-            </button>
-          ) : null}
-          {backupReview && backupKey && backupDialogOpen ? (
-            <CloudChatBackup
-              key={backupKey}
-              {...backupReview}
-              uploading={backupUploading}
-              onDismiss={() => setOpenBackupKey(undefined)}
-              onUploadStateChange={(uploading) =>
-                setManualBackupUploads((current) => {
-                  const next = new Set(current);
-                  if (uploading) next.add(backupKey);
-                  else next.delete(backupKey);
-                  return next;
-                })
+            ) : null}
+            <ChatSurfaceControls
+              onSaveWorkflow={saveWorkflowFromChat}
+              compactOverflowActions={isTiled}
+              isDockOpen={isCompanionPanel}
+              isEnvironmentOpen={isEnvironmentPopoverOpen}
+              isPlanOpen={activeRailPanel === "plan"}
+              isToolPanelOpen={isToolPanelAvailable && isToolPanelOpen === true}
+              modelFocus={isToolPanelAvailable ? visibleModelFocus : undefined}
+              onCloseChat={onCloseChat}
+              onToggleDock={
+                isCompanionPanel ? closeCompanion : onReopenCompanionDock
               }
+              onToggleEnvironmentRail={toggleEnvironment}
+              onTogglePlanPanel={onTogglePlanPanel}
+              onToggleToolPanel={
+                isToolPanelAvailable ? onToggleToolPanel : undefined
+              }
+              planCompletedCount={
+                sessionPlan?.items.filter((item) => item.status === "complete")
+                  .length ?? 0
+              }
+              planItemCount={sessionPlan?.items.length ?? 0}
+              showClose={isTiled}
+              showEnvironment
+              showEnvironmentInOverflow={false}
+              showToolPanelInOverflow={false}
+              showToolPanel={isToolPanelAvailable}
             />
-          ) : null}
-          {backupReview ? (
-            <span className="gyro-sr-only" role="status">
-              {backupUploading ? "Uploading chat backup" : ""}
-            </span>
-          ) : null}
-          <ChatSurfaceControls
-            onSaveWorkflow={saveWorkflowFromChat}
-            compactOverflowActions={isTiled}
-            isDockOpen={isCompanionPanel}
-            isEnvironmentOpen={isEnvironmentPopoverOpen}
-            isPlanOpen={activeRailPanel === "plan"}
-            isToolPanelOpen={isToolPanelAvailable && isToolPanelOpen === true}
-            modelFocus={isToolPanelAvailable ? visibleModelFocus : undefined}
-            onCloseChat={onCloseChat}
-            onToggleDock={
-              isCompanionPanel ? closeCompanion : onReopenCompanionDock
-            }
-            onToggleEnvironmentRail={toggleEnvironment}
-            onTogglePlanPanel={onTogglePlanPanel}
-            onToggleToolPanel={isToolPanelAvailable ? onToggleToolPanel : undefined}
-            planCompletedCount={sessionPlan?.items.filter((item) => item.status === "complete").length ?? 0}
-            planItemCount={sessionPlan?.items.length ?? 0}
-            showClose={isTiled}
-            showEnvironment
-            showEnvironmentInOverflow={false}
-            showToolPanelInOverflow={false}
-            showToolPanel={isToolPanelAvailable}
-          />
-        </div>
+          </div>
+        </TitlebarTitle>
       </div>
 
       <section className="gyro-chat-thread-canvas" aria-label="Chat">
+        {taskSteps ? <TaskStepCard plan={taskSteps} /> : null}
         <div
           aria-busy={isComposerSending || isLoadingEarlier}
           aria-live="polite"
@@ -7297,7 +7531,7 @@ export function ChatSurface({
                   ? "Or tell Gyro what to change in the plan"
                   : undefined
             }
-            popoverPlacement="up"
+            popoverPlacement={composerOnly ? "down" : "up"}
             showContextRow={false}
             variant="hero"
           />
@@ -7564,14 +7798,17 @@ function ChatSurfaceControls({
     modelFocus?.paneTab && !isToolPanelOpen,
   );
   const showPlanInOverflow = planItemCount > 0 && Boolean(onTogglePlanPanel);
-  const hasOverflowActions = Boolean(
+  const hasWideOverflowActions = Boolean(
     onSaveWorkflow ||
     showPlanInOverflow ||
-    (compactOverflowActions &&
-      (onToggleEnvironmentRail ||
-        (!isDockOpen && (onToggleToolPanel || onToggleDock)))) ||
     (showToolPanelInOverflow && onToggleToolPanel) ||
     (showEnvironmentInOverflow && !isDockOpen && onToggleEnvironmentRail),
+  );
+  const hasOverflowActions = Boolean(
+    hasWideOverflowActions ||
+    (compactOverflowActions &&
+      (onToggleEnvironmentRail ||
+        (!isDockOpen && (onToggleToolPanel || onToggleDock)))),
   );
 
   const BottomDrawerIcon = isToolPanelOpen ? PanelBottom : PanelBottomClosed;
@@ -7629,7 +7866,12 @@ function ChatSurfaceControls({
         </button>
       ) : null}
       {showOverflow && hasOverflowActions ? (
-        <div className="gyro-chat-surface-menu-anchor" ref={overflowAnchor}>
+        // Without wide actions the menu only stands in for buttons a narrow pane
+        // hides, so a wide pane would open it empty.
+        <div
+          className={`gyro-chat-surface-menu-anchor${hasWideOverflowActions ? "" : " is-compact-only"}`}
+          ref={overflowAnchor}
+        >
           <Menu.Root>
             <Menu.Trigger
               render={<IconButton
@@ -9295,19 +9537,123 @@ function ChatContextSection({
   const hasUserWorkspace = Boolean(isUserSelectedWorkspacePath(workspacePath));
   // Branches are local Git, not GitHub: offer the chip only once the folder
   // reads as a repository, so a plain folder never shows an invented "main".
-  const hasGitBranches = hasUserWorkspace && Boolean(branchCatalog?.available);
+  const { composerWorkspace } = remote;
+  const composerProjects = useContext(ComposerProjects);
+  // Project chats run on this Mac only, so a remote host's picker skips them.
+  const projects = composerWorkspace ? [] : composerProjects.projects;
+  const activeProject = projects.find(
+    (project) => project.id === composerProjects.activeProjectId,
+  );
+  // A project of several folders lists each folder's branches on its own;
+  // one folder keeps the single-catalog menu exactly as it was.
+  const projectFolders =
+    activeProject && activeProject.folders.length > 1
+      ? activeProject.folders
+      : undefined;
+  const folderCatalog = (folder: string) =>
+    composerProjects.branchCatalogs?.get(folderKey(folder));
+  const workspaceKey = folderKey(workspacePath);
+  const sessionFolder =
+    projectFolders?.find(
+      (folder) =>
+        workspaceKey === folderKey(folder) ||
+        workspaceKey.startsWith(`${folderKey(folder)}/`) ||
+        Boolean(
+          folderCatalog(folder)?.worktrees?.some(
+            (worktree) => folderKey(worktree.path) === workspaceKey,
+          ),
+        ),
+    ) ?? projectFolders?.[0];
+  // undefined: the session's folder; "": every folder folded.
+  const [openFolder, setOpenFolder] = useState<string>();
+  const expandedFolder = openFolder ?? sessionFolder;
+  const folderBranchNames = [
+    ...new Set(
+      (projectFolders ?? []).flatMap((folder) => {
+        const catalog = folderCatalog(folder);
+        return catalog?.available && catalog.current ? [catalog.current] : [];
+      }),
+    ),
+  ];
+  const hasGitBranches =
+    hasUserWorkspace &&
+    (Boolean(branchCatalog?.available) || folderBranchNames.length > 0);
   useEffect(() => {
     if (!hasGitBranches) {
       setActivePopover((current) => (current === "branch" ? null : current));
     }
   }, [hasGitBranches]);
-  const { composerWorkspace } = remote;
+  // The +N comes from the backend heads. Opening the menu still loads the
+  // full branch list for a folder that only has its checked-out branch so far.
+  const menuAsksForFolders =
+    activePopover === "branch" || activePopover === "workspace-mode";
+  const folderListKey = (projectFolders ?? []).join("\0");
+  useEffect(() => {
+    if (!folderListKey || !menuAsksForFolders) return;
+    for (const folder of projectFolders ?? []) {
+      if (!folderCatalog(folder)?.tips) {
+        onAction?.(`load-folder-branches:${encodeURIComponent(folder)}`);
+      }
+    }
+  }, [folderListKey, menuAsksForFolders]);
   const projectLabel =
-    composerWorkspace?.projectName ?? composerProjectLabel(workspacePath);
+    activeProject?.name ??
+    composerWorkspace?.projectName ??
+    composerProjectLabel(workspacePath);
+  const projectItems: ComposerPopoverItem[] = projects.map(
+    (project, index) => ({
+      action: `select-project:${encodeURIComponent(project.id)}`,
+      active: project.id === activeProject?.id,
+      detail:
+        project.folders.length === 1
+          ? "1 folder"
+          : `${project.folders.length} folders`,
+      icon: Layers,
+      iconColor: projectColorVar(project.color),
+      kind: "project" as const,
+      label: project.name,
+      sectionLabel: index === 0 ? "Projects" : undefined,
+    }),
+  );
   const modeChipLabel = workspaceModeLabel(workspaceMode);
   const branchLabel =
     branchName ??
     (workspaceMode === "worktree" ? "New worktree branch" : "main");
+  const heads = composerProjects.projectBranchHeads;
+  const headsForProject =
+    projectFolders &&
+    heads &&
+    heads.folders.length === projectFolders.length &&
+    projectFolders.every(
+      (folder, index) => folderKey(heads.folders[index]?.path) === folderKey(folder),
+    )
+      ? heads
+      : undefined;
+  const chip = branchChipFromHeads({
+    branchLabel,
+    folderCurrents: folderBranchNames,
+    heads: headsForProject
+      ? {
+          chipBranch: headsForProject.chipBranch,
+          currents: headsForProject.folders.flatMap((folder) =>
+            folder.available && folder.current ? [folder.current] : [],
+          ),
+          otherBranchCount: headsForProject.otherBranchCount,
+        }
+      : undefined,
+    openCatalogAvailable: Boolean(branchCatalog?.available),
+  });
+  const chipBranch = chip.branch;
+  const otherBranchCount = chip.otherCount;
+  const branchChipLabel = otherBranchCount
+    ? `${chipBranch} +${otherBranchCount}`
+    : chipBranch;
+  const modeFolderNames = (projectFolders ?? (workspacePath ? [workspacePath] : []))
+    .map(composerProjectLabel);
+  const unisolatedFolders = (projectFolders ?? []).filter((folder) => {
+    const catalog = folderCatalog(folder);
+    return catalog && !catalog.available;
+  });
   const savedProjectItems: ComposerPopoverItem[] = (
     composerWorkspace ? (remote.localProjects ?? []) : savedProjects
   )
@@ -9315,11 +9661,9 @@ function ChatContextSection({
     .slice(0, 6)
     .map((project) => ({
       action: `select-saved-project:${encodeURIComponent(project.path)}`,
-      active: !composerWorkspace && project.path === workspacePath,
-      detail:
-        "detail" in project && typeof project.detail === "string"
-          ? project.detail
-          : "This Mac",
+      active:
+        !composerWorkspace && !activeProject && project.path === workspacePath,
+      detail: composerWorkspace ? "This Mac" : shortHomePath(project.path),
       icon: Folder,
       kind: "project" as const,
       label: project.label,
@@ -9328,8 +9672,20 @@ function ChatContextSection({
         : `remove-saved-project:${encodeURIComponent(project.path)}`,
     }));
   const runAction = (action?: string) => {
+    if (action?.startsWith("toggle-branch-folder:")) {
+      const folder = decodeURIComponent(
+        action.slice("toggle-branch-folder:".length),
+      );
+      setOpenFolder(folder === expandedFolder ? "" : folder);
+      return;
+    }
     setActivePopover(null);
-    if (action?.startsWith("select-remote-project:")) {
+    if (action?.startsWith("select-project:")) {
+      composerProjects.onSelect?.(
+        decodeURIComponent(action.slice("select-project:".length)),
+        draft,
+      );
+    } else if (action?.startsWith("select-remote-project:")) {
       remote.selectProject?.(
         decodeURIComponent(action.slice("select-remote-project:".length)),
         draft,
@@ -9351,30 +9707,37 @@ function ChatContextSection({
   const items: ComposerPopoverItem[] =
     activePopover === "project"
       ? [
-          ...(!composerWorkspace && hasUserWorkspace && workspacePath
-            ? [
-                {
-                  action: `select-saved-project:${encodeURIComponent(workspacePath)}`,
-                  active: true,
-                  detail: workspacePath,
-                  icon: Folder,
-                  label: projectLabel,
-                  removeAction: `remove-saved-project:${encodeURIComponent(workspacePath)}`,
-                },
-              ]
-            : []),
-          {
-            action: "select-no-folder",
-            active: !composerWorkspace && !hasUserWorkspace,
-            detail: "Chat without a project folder",
-            icon: HardDrive,
-            label: "No folder",
-          },
-          ...savedProjectItems.filter(
-            (project) =>
-              composerWorkspace ||
-              project.action !==
-                `select-saved-project:${encodeURIComponent(workspacePath ?? "")}`,
+          ...projectItems,
+          ...[
+            ...(!composerWorkspace && hasUserWorkspace && workspacePath
+              ? [
+                  {
+                    action: `select-saved-project:${encodeURIComponent(workspacePath)}`,
+                    active: !activeProject,
+                    detail: shortHomePath(workspacePath),
+                    icon: Folder,
+                    label: composerProjectLabel(workspacePath),
+                    removeAction: `remove-saved-project:${encodeURIComponent(workspacePath)}`,
+                  },
+                ]
+              : []),
+            ...savedProjectItems.filter(
+              (project) =>
+                composerWorkspace ||
+                project.action !==
+                  `select-saved-project:${encodeURIComponent(workspacePath ?? "")}`,
+            ),
+            {
+              action: "select-no-folder",
+              active: !composerWorkspace && !activeProject && !hasUserWorkspace,
+              detail: "Chat without a folder",
+              icon: HardDrive,
+              label: "No folder",
+            },
+          ].map((item, index) =>
+            index === 0 && projectItems.length
+              ? { ...item, sectionLabel: "Folders" }
+              : item,
           ),
           ...(remote.projectChoices ?? []).map((project) => ({
             action: `select-remote-project:${encodeURIComponent(project.key)}`,
@@ -9410,6 +9773,9 @@ function ChatContextSection({
             {
               action: "set-workspace-mode:local",
               active: workspaceMode === "local",
+              detail: hasUserWorkspace
+                ? workspaceModeDetail("local", { folderNames: modeFolderNames })
+                : undefined,
               icon: FolderOpen,
               kind: "workspace-mode",
               label: workspaceModePopoverLabel("local"),
@@ -9418,27 +9784,98 @@ function ChatContextSection({
             {
               action: "set-workspace-mode:worktree",
               active: workspaceMode === "worktree",
-              badge:
-                hasUserWorkspace && workspaceMode !== "worktree"
-                  ? "Recommended"
-                  : undefined,
-              detail: hasUserWorkspace
-                ? undefined
-                : workspaceModeDetail("worktree", { hasWorkspace: false }),
+              detail: workspaceModeDetail("worktree", {
+                folderNames: modeFolderNames,
+                hasWorkspace: hasUserWorkspace,
+              }),
               icon: GitBranch,
               kind: "workspace-mode",
               label: workspaceModePopoverLabel("worktree"),
               tooltip: workspaceModeTechnicalHint("worktree"),
+              trailingLabel:
+                hasUserWorkspace && workspaceMode !== "worktree"
+                  ? "Recommended"
+                  : undefined,
             },
+            ...(workspaceMode === "worktree" && unisolatedFolders.length
+              ? [
+                  {
+                    disabled: true,
+                    icon: TriangleAlert,
+                    kind: "warning" as const,
+                    label: `Not isolatable: ${unisolatedFolders
+                      .map(composerProjectLabel)
+                      .join(", ")}`,
+                  },
+                ]
+              : []),
           ]
-        : branchPopoverItems({
-            branchCatalog,
-            branchName: branchLabel,
-            isDisabled: isSending,
-            isLoading: isBranchLoading,
-            workspaceMode,
-            workspacePath,
-          });
+        : projectFolders
+          ? projectFolders.flatMap((folder): ComposerPopoverItem[] => {
+              const catalog = folderCatalog(folder);
+              const label = shortHomePath(folder);
+              if (!catalog) {
+                return [
+                  {
+                    detail: "Reading local branches",
+                    disabled: true,
+                    icon: CircleDashed,
+                    label,
+                  },
+                ];
+              }
+              if (!catalog.available) {
+                return [
+                  {
+                    detail: "Not a Git repository",
+                    disabled: true,
+                    icon: Folder,
+                    label,
+                  },
+                ];
+              }
+              const expanded = folder === expandedFolder;
+              return [
+                {
+                  action: `toggle-branch-folder:${encodeURIComponent(folder)}`,
+                  caret: expanded ? "up" : "down",
+                  icon: Folder,
+                  kind: "disclosure",
+                  label,
+                  trailingLabel: catalog.current,
+                },
+                // The folder rides on each action after `@` (encoded names
+                // never contain one), so App acts on this folder only.
+                ...(expanded
+                  ? branchPopoverItems({
+                      branchCatalog: catalog,
+                      branchName:
+                        folder === sessionFolder
+                          ? branchLabel
+                          : (catalog.current ?? branchLabel),
+                      isDisabled: isSending,
+                      workspaceMode,
+                      workspacePath: folder,
+                    }).map((item) => ({
+                      ...item,
+                      action:
+                        item.action &&
+                        `${item.action}@${encodeURIComponent(folder)}`,
+                      removeAction:
+                        item.removeAction &&
+                        `${item.removeAction}@${encodeURIComponent(folder)}`,
+                    }))
+                  : []),
+              ];
+            })
+          : branchPopoverItems({
+              branchCatalog,
+              branchName: branchLabel,
+              isDisabled: isSending,
+              isLoading: isBranchLoading,
+              workspaceMode,
+              workspacePath,
+            });
   return (
     <section className="gyro-composer-context-row gyro-composer-reveal">
       <div className="gyro-composer-control" ref={popoverScopeRef}>
@@ -9446,14 +9883,16 @@ function ChatContextSection({
           [
             [
               "project",
-              Folder,
+              activeProject ? Layers : Folder,
               composerWorkspace
                 ? `${projectLabel} on ${composerWorkspace.hostName}`
                 : projectLabel,
-              "Project",
+              activeProject ? "Project" : "Folder",
               composerWorkspace
                 ? `${composerWorkspace.hostName} · ${workspacePath ?? projectLabel}`
-                : (workspacePath ?? projectLabel),
+                : activeProject
+                  ? activeProject.folders.map(shortHomePath).join("\n")
+                  : (workspacePath ?? projectLabel),
             ],
             [
               "workspace-mode",
@@ -9464,7 +9903,20 @@ function ChatContextSection({
             ],
             ...(hasGitBranches
               ? ([
-                  ["branch", GitBranch, branchLabel, "Branch", branchLabel],
+                  [
+                    "branch",
+                    GitBranch,
+                    branchChipLabel,
+                    "Branch",
+                    projectFolders
+                      ? projectFolders
+                          .map(
+                            (folder) =>
+                              `${shortHomePath(folder)}: ${folderCatalog(folder)?.current ?? "—"}`,
+                          )
+                          .join("\n")
+                      : branchLabel,
+                  ],
                 ] as const)
               : []),
           ] as const
@@ -9484,13 +9936,22 @@ function ChatContextSection({
                 current === popover ? null : popover,
               );
               if (popover === "branch" && activePopover !== "branch") {
+                setOpenFolder(undefined);
                 onAction?.("select-branch");
               }
             }}
             title={activePopover === popover ? undefined : title}
             type="button"
           >
-            <Icon size={14} aria-hidden="true" />
+            <Icon
+              size={14}
+              aria-hidden="true"
+              style={
+                popover === "project" && activeProject
+                  ? { color: projectColorVar(activeProject.color) }
+                  : undefined
+              }
+            />
             <span>{label}</span>
             {popover === "branch" ? (
               <ChevronDown size={13} aria-hidden="true" />
@@ -9515,7 +9976,9 @@ function ChatContextSection({
               activePopover === "workspace-mode"
                 ? "Workspace mode"
                 : activePopover === "project"
-                  ? "Project"
+                  ? projectItems.length
+                    ? undefined
+                    : "Folder"
                   : "Branch"
             }
           />
@@ -9523,6 +9986,16 @@ function ChatContextSection({
       </div>
     </section>
   );
+}
+
+/** Same key as App's `normalizeProjectPath`, so folder catalogs match. */
+function folderKey(path?: string) {
+  return path?.trim().replace(/\/+$/, "") ?? "";
+}
+
+/** `/Users/me/Gyro` reads as `~/Gyro`; other paths stay as they are. */
+function shortHomePath(path: string) {
+  return path.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
 }
 
 /** Exact below 10,000; larger totals read at a glance as +170K, not +169,614. */
@@ -18967,6 +19440,7 @@ export type SettingsSurfaceProps = {
   onUsagePauseChange?: (paused: boolean) => void;
   /** Share of the window a tool loop compacts itself at; 0 is off. */
   onAutoCompactPercentChange?: (percent: number) => void;
+  onSavingModeChange?: (enabled: boolean) => void;
   onUsageProviderChange?: (providerId: ProviderId) => void;
   onUsageVisualizationChange?: (visualization: "bars" | "wheels") => void;
   onDailyPaceWarningChange?: (enabled: boolean) => void;
@@ -19308,6 +19782,7 @@ export function SettingsSurface({
   onProviderBudgetChange,
   onUsagePauseChange,
   onAutoCompactPercentChange,
+  onSavingModeChange,
   onUsageProviderChange,
   onUsageVisualizationChange,
   onDailyPaceWarningChange,
@@ -19926,6 +20401,17 @@ export function SettingsSurface({
                           </option>
                         ))}
                       </SettingsSelect>
+                    </SettingsRow>
+                    <SettingsRow
+                      label="Saving mode"
+                      detail="Spend fewer tokens: agents read less, write the leanest code that works, and reply in a few short lines. Applies from the next message."
+                    >
+                      <SettingsSwitch
+                        label="Saving mode"
+                        checked={config.savingMode === true}
+                        disabled={!onSavingModeChange}
+                        onChange={(value) => onSavingModeChange?.(value)}
+                      />
                     </SettingsRow>
                   </>
                 }

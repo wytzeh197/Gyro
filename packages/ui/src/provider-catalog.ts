@@ -924,6 +924,16 @@ export function providerSupportsUsage(providerId: ProviderId) {
   return providerCapabilities(providerId)?.supportsUsage === true;
 }
 
+/**
+ * Whether turns draw on a plan allowance. API keys are billed per token and
+ * local models are free, so neither has a weekly allowance to pace against.
+ */
+export function providerUsesPlanAllowance(
+  provider: Pick<ModelProviderConfig, "authMode"> | undefined,
+) {
+  return provider?.authMode === "cli";
+}
+
 export function getProviderModel(
   provider: ModelProviderConfig,
   modelId?: string,

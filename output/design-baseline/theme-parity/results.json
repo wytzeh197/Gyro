@@ -1,0 +1,1571 @@
+{
+  "results": [
+    {
+      "name": "welcome-light-860-compact-small",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 26.5625,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.027451 0.4 0.768627 / 0.12)",
+          "contrast": 9.073748876675774,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223.625,
+          "height": 30.75,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-860-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 44.375,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.027451 0.4 0.768627 / 0.12)",
+          "contrast": 9.073748876675774,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-860-compact-large",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 49.25,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.615686 0.254902 0.454902 / 0.12)",
+          "contrast": 9.088877961710715,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 219.625,
+          "height": 39.296875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-860-comfortable-small",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 26.5625,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.027451 0.4 0.768627 / 0.12)",
+          "contrast": 9.073748876675774,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223.625,
+          "height": 30.75,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-860-comfortable-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 44.375,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.027451 0.4 0.768627 / 0.12)",
+          "contrast": 9.073748876675774,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-860-comfortable-large",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 49.25,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.615686 0.254902 0.454902 / 0.12)",
+          "contrast": 9.088877961710715,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 219.625,
+          "height": 39.296875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(85, 85, 93)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.288107267345825,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223,
+          "height": 28.1875,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(231, 231, 231)",
+          "contrast": 15.438374732477383,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(61, 61, 68)",
+          "background": "color(srgb 0.027451 0.4 0.768627 / 0.12)",
+          "contrast": 9.073748876675774,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "active-chat-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "response text",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 18.108248079947483,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 760,
+          "height": 24,
+          "text": "Done. drain() stops after 5 attempts and backs off between them, and both cases "
+        }
+      ]
+    },
+    {
+      "name": "general-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "General",
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "checks": [
+        {
+          "label": "off switch track",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(228, 228, 231)",
+          "contrast": 4.479841001127628,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 42,
+          "height": 24,
+          "text": ""
+        },
+        {
+          "label": "off switch thumb",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgb(115, 115, 123)",
+          "contrast": 3.7590795243855304,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 18,
+          "height": 18,
+          "text": ""
+        },
+        {
+          "label": "on switch thumb",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgb(255, 255, 255)",
+          "contrast": 5.594022151309947,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 18,
+          "height": 18,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "name": "appearance-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "Appearance",
+        "Theme",
+        "Text & spacing",
+        "Motion"
+      ],
+      "checks": [
+        {
+          "label": "settings heading",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 18.108248079947483,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 236.59375,
+          "height": 38.28125,
+          "text": "Appearance"
+        },
+        {
+          "label": "theme guidance",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 10.228953587834603,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 302.359375,
+          "height": 19.5,
+          "text": "Follow your Mac’s appearance or choose your own."
+        }
+      ]
+    },
+    {
+      "name": "providers-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "Models & accounts",
+        "Connected providers",
+        "CLI accounts",
+        "Model Council"
+      ],
+      "checks": [
+        {
+          "label": "settings heading",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 18.108248079947483,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 319.4375,
+          "height": 38.28125,
+          "text": "Models & accounts"
+        }
+      ]
+    },
+    {
+      "name": "workspace-diff-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "selected SCM status",
+          "color": "rgb(119, 70, 0)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 5.123500218634998,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 10.828125,
+          "height": 16,
+          "text": "M"
+        },
+        {
+          "label": "selected SCM directory",
+          "color": "rgb(61, 61, 68)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 7.089650847798105,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 237.53125,
+          "height": 21,
+          "text": "src"
+        }
+      ]
+    },
+    {
+      "name": "cli-light-1440-compact-default",
+      "theme": "light",
+      "scheme": "light",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "terminal text",
+          "color": "rgb(14, 14, 17)",
+          "background": "rgb(238, 237, 235)",
+          "contrast": 16.47879615817415,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 1156,
+          "height": 279,
+          "text": "ShellClaude CodeAdd drawer tabShell44444444444444444444444444444444.xterm-dom-re"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-compact-small",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 26.5625,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.356863 0.666667 0.976471 / 0.12)",
+          "contrast": 10.758157039553353,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223.625,
+          "height": 30.75,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 44.375,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.356863 0.666667 0.976471 / 0.12)",
+          "contrast": 10.758157039553353,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-compact-large",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 49.25,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.823529 0.572549 0.709804 / 0.12)",
+          "contrast": 10.705764792836773,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 219.625,
+          "height": 39.296875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-comfortable-small",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 26.5625,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 108.265625,
+          "height": 25.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.356863 0.666667 0.976471 / 0.12)",
+          "contrast": 10.758157039553353,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223.625,
+          "height": 30.75,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-comfortable-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 44.375,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.356863 0.666667 0.976471 / 0.12)",
+          "contrast": 10.758157039553353,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-860-comfortable-large",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 173,
+          "height": 49.25,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 133.90625,
+          "height": 32.1875,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.823529 0.572549 0.709804 / 0.12)",
+          "contrast": 10.705764792836773,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 219.625,
+          "height": 39.296875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "welcome-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "What should we do in aurora?",
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "sidebar empty state",
+          "color": "rgb(170, 170, 175)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.5236136781861385,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 223,
+          "height": 28.1875,
+          "text": "No standalone chats yet"
+        },
+        {
+          "label": "workspace mode resting",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode hover",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode keyboard focus",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "solid",
+          "outlineWidth": "2px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace mode expanded",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(42, 42, 45)",
+          "contrast": 13.249476005226521,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 118.5625,
+          "height": 28,
+          "text": "Project folder"
+        },
+        {
+          "label": "workspace menu",
+          "color": "rgb(246, 246, 247)",
+          "background": "color(srgb 0.356863 0.666667 0.976471 / 0.12)",
+          "contrast": 10.758157039553353,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 222,
+          "height": 34.1875,
+          "text": "Project folder"
+        }
+      ]
+    },
+    {
+      "name": "active-chat-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "response text",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 15.422667699404332,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 760,
+          "height": 24,
+          "text": "Done. drain() stops after 5 attempts and backs off between them, and both cases "
+        }
+      ]
+    },
+    {
+      "name": "general-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "General",
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "checks": [
+        {
+          "label": "off switch track",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(44, 44, 43)",
+          "contrast": 5.190437694073005,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 42,
+          "height": 24,
+          "text": ""
+        },
+        {
+          "label": "off switch thumb",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgb(198, 198, 202)",
+          "contrast": 8.20174576408667,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 18,
+          "height": 18,
+          "text": ""
+        },
+        {
+          "label": "on switch thumb",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgb(16, 23, 36)",
+          "contrast": 6.605574583769251,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 18,
+          "height": 18,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "name": "appearance-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "Appearance",
+        "Theme",
+        "Text & spacing",
+        "Motion"
+      ],
+      "checks": [
+        {
+          "label": "settings heading",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 15.422667699404332,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 236.59375,
+          "height": 38.28125,
+          "text": "Appearance"
+        },
+        {
+          "label": "theme guidance",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 9.861585845158539,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 302.359375,
+          "height": 19.5,
+          "text": "Follow your Mac’s appearance or choose your own."
+        }
+      ]
+    },
+    {
+      "name": "providers-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "Models & accounts",
+        "Connected providers",
+        "CLI accounts",
+        "Model Council"
+      ],
+      "checks": [
+        {
+          "label": "settings heading",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 15.422667699404332,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 319.4375,
+          "height": 38.28125,
+          "text": "Models & accounts"
+        }
+      ]
+    },
+    {
+      "name": "workspace-diff-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "selected SCM status",
+          "color": "rgb(226, 192, 141)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.043055062898231,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 10.828125,
+          "height": 16,
+          "text": "M"
+        },
+        {
+          "label": "selected SCM directory",
+          "color": "rgb(198, 198, 202)",
+          "background": "rgba(0, 0, 0, 0)",
+          "contrast": 6.138070128109105,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 237.53125,
+          "height": 21,
+          "text": "src"
+        }
+      ]
+    },
+    {
+      "name": "cli-dark-1440-compact-default",
+      "theme": "dark",
+      "scheme": "dark",
+      "overflow": false,
+      "headings": [
+        "Remote access"
+      ],
+      "checks": [
+        {
+          "label": "terminal text",
+          "color": "rgb(246, 246, 247)",
+          "background": "rgb(30, 30, 29)",
+          "contrast": 15.422667699404332,
+          "outline": "none",
+          "outlineWidth": "3px",
+          "visible": true,
+          "width": 1156,
+          "height": 279,
+          "text": "ShellClaude CodeAdd drawer tabShell44444444444444444444444444444444.xterm-dom-re"
+        }
+      ]
+    }
+  ],
+  "failures": []
+}

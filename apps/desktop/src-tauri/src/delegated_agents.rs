@@ -2340,6 +2340,7 @@ mod tests {
                 PromptTurn {
                     resumed,
                     approvals_sent_separately: false,
+                    standing_rules_sent_separately: false,
                 },
             );
             // Resume has no stored posture, so the one-agent line is opening-only.
@@ -2353,6 +2354,7 @@ mod tests {
                 PromptTurn {
                     resumed,
                     approvals_sent_separately: false,
+                    standing_rules_sent_separately: false,
                 },
             );
             assert!(!prompt.contains("gyro_agent_spawn/wait/send/stop"));
@@ -2364,6 +2366,7 @@ mod tests {
                 PromptTurn {
                     resumed,
                     approvals_sent_separately: false,
+                    standing_rules_sent_separately: false,
                 },
             );
             assert_eq!(!resumed, prompt.contains("gyro_agent_spawn/wait/send/stop"));

@@ -4,6 +4,7 @@ import type {
   ProviderLedgerSummary,
   ProviderUsageWindow,
   SessionUsageTotals,
+  SpendTotals,
   UsageOriginTotals,
   UsageSafetySnapshot,
 } from "./types";
@@ -35,6 +36,49 @@ export type SessionCostSummary = {
 
 function pluralize(count: number, singular: string, plural = `${singular}s`) {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
+ * `$0.42` for a micro-unit amount.
+ *
+ * A metered call is cheap far more often than it is expensive, so below a cent
+ * the line says `<$0.01` instead of rounding a real cost down to free.
+ */
+export function formatSpend(micros: number, currency?: string) {
+  const symbol = !currency || currency === "USD" ? "$" : `${currency} `;
+  const amount = Math.max(0, micros) / 1_000_000;
+  if (amount < 0.01) return `<${symbol}0.01`;
+  if (amount < 1000) return `${symbol}${amount.toFixed(2)}`;
+  return `${symbol}${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+/**
+ * One spend line, ready to render, or undefined when there is nothing to say.
+ *
+ * A plan-billed provider records no price at all, so it produces no line. When
+ * a metered call has no snapshot the line names that instead of showing
+ * `$0.00`, which would claim a bill nobody measured.
+ */
+export function spendLine(
+  spend: SpendTotals | undefined,
+): { amount: string; detail?: string } | undefined {
+  if (!spend) return undefined;
+  const priced = Math.max(0, spend.pricedCalls ?? 0);
+  const unpriced = Math.max(0, spend.unpricedCalls ?? 0);
+  if (priced === 0 && unpriced === 0) return undefined;
+  if (priced === 0) {
+    return {
+      amount: "Not priced",
+      detail: `${pluralize(unpriced, "call")} without a price snapshot`,
+    };
+  }
+  return {
+    amount: `~${formatSpend(spend.micros, spend.currency)}`,
+    detail:
+      unpriced > 0
+        ? `estimated list price · ${pluralize(unpriced, "call")} unpriced`
+        : "estimated list price",
+  };
 }
 
 /**
@@ -350,8 +394,11 @@ export function ledgerWindows(
       100,
       Math.round((totals.totalTokens / limit) * 100),
     );
+    // The same window, in the unit the provider bills in. A plan provider has
+    // no priced calls, so this adds nothing to its card.
+    const spend = spendLine(totals.spend);
     return {
-      detail: `${formatTokenCount(Math.max(0, limit - totals.totalTokens))} of ${formatTokenCount(limit)} tokens left`,
+      detail: `${formatTokenCount(Math.max(0, limit - totals.totalTokens))} of ${formatTokenCount(limit)} tokens left${spend ? ` · ${spend.amount}` : ""}`,
       hasBudget,
       id: spec.id,
       isEstimated:
@@ -451,9 +498,9 @@ export function planUsageNotices(
  * Informational warning when usage runs a day's share (~14%) ahead of pace.
  * Not a hard stop. A pause outranks this notice.
  *
- * A provider-measured weekly window is the real plan limit, so it outranks the
- * local ledger unless the user configured a budget: the ledger's default
- * reference is a display scale and can read 100% while the plan is barely used.
+ * Only a real limit can be paced: the user's configured budget, or else a
+ * provider-measured weekly window. The ledger's default reference is a display
+ * scale, not an allowance, so without either there is no warning.
  * A weekly window warns only when used% exceeds the even pace for the time
  * already elapsed by at least one day's share.
  */
@@ -500,7 +547,7 @@ export function dailyPaceNotice(
     };
   }
 
-  if (!ledger?.day) return undefined;
+  if (!hasBudget || !ledger?.day) return undefined;
   const weeklyLimit = weeklyLimitTokens(ledger);
   const percent = Math.min(
     100,

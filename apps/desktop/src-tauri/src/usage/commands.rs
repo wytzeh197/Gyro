@@ -16,6 +16,11 @@ pub(crate) struct ProviderLedgerSummary {
     pub(crate) day: UsageTotals,
     /// Rolling 7 days — same window as weekly plan limits.
     pub(crate) week: UsageTotals,
+    /// Rolling 30 days — the window a monthly API bill is read in.
+    pub(crate) month: UsageTotals,
+    /// Whether this provider bills per token rather than through a plan.
+    /// Subscription providers never carry prices, so they show no dollars.
+    pub(crate) metered: bool,
     /// Present only when a budget is configured for this provider.
     pub(crate) budget: Option<gyro_core::BudgetState>,
     /// Daily denominator for the percentages when no budget is set.
@@ -29,6 +34,10 @@ pub(crate) async fn get_provider_usage_ledger(
     tauri::async_runtime::spawn_blocking(move || {
         let store = open_store()?;
         let now = chrono::Utc::now();
+        // Calls recorded before any snapshot matched carry no price. Pricing
+        // them once, at the rate in force on the day of the call, is what makes
+        // an existing ledger readable instead of a wall of unpriced calls.
+        backfill_prices_once(&store);
         let five_hour = store
             .provider_usage_totals_since(&provider_id, now - chrono::Duration::hours(5))
             .map_err(to_string)?;
@@ -38,6 +47,11 @@ pub(crate) async fn get_provider_usage_ledger(
         let week = store
             .provider_usage_totals_since(&provider_id, now - chrono::Duration::days(7))
             .map_err(to_string)?;
+        let month = store
+            .provider_usage_totals_since(&provider_id, now - chrono::Duration::days(30))
+            .map_err(to_string)?;
+        let metered =
+            gyro_core::efficiency::controls(&provider_id).owns_requests && provider_id != "ollama";
         let guard = GyroPaths::for_current_user()
             .ok()
             .and_then(|paths| GyroConfig::load(&paths).ok())
@@ -53,12 +67,31 @@ pub(crate) async fn get_provider_usage_ledger(
             daily_reference_tokens: guard.daily_reference_tokens,
             day,
             five_hour,
+            metered,
+            month,
             provider_id,
             week,
         })
     })
     .await
     .map_err(|error| format!("provider usage ledger worker failed: {error}"))?
+}
+
+/// Run the price backfill at most once per process.
+///
+/// It is idempotent and bounded — after the first pass there is nothing left
+/// with a null price — so the only thing a repeat buys is a scan.
+fn backfill_prices_once(store: &gyro_core::SessionStore) {
+    static BACKFILL: std::sync::Once = std::sync::Once::new();
+    BACKFILL.call_once(|| {
+        let Some(paths) = GyroPaths::for_current_user().ok() else {
+            return;
+        };
+        let Ok(config) = GyroConfig::load(&paths) else {
+            return;
+        };
+        let _ = store.backfill_call_prices(&config.efficiency.prices);
+    });
 }
 
 /// The current hold and every budget, for the UI to show and act on.

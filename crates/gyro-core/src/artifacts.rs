@@ -23,7 +23,7 @@ pub const ALLOWED_ARTIFACT_KINDS: &[&str] = &[
     "memory",
 ];
 
-pub const ALLOWED_CANVAS_FORMATS: &[&str] = &["text", "markdown", "code", "html"];
+pub const ALLOWED_CANVAS_FORMATS: &[&str] = &["text", "markdown", "code", "html", "design"];
 
 pub const ALLOWED_ARTIFACT_STATUSES: &[&str] =
     &["streaming", "ready", "stale", "failed", "completed"];
@@ -171,6 +171,9 @@ pub struct ArtifactUpdateInput {
     pub new_string: Option<String>,
     pub replace_all: bool,
     pub expected_revision: Option<i64>,
+    /// Design sessions send several ops per turn. Coalescing keeps one
+    /// revision per turn so the 50-revision history survives a long design.
+    pub coalesce_turn: bool,
     pub source: String,
     pub turn_id: Option<String>,
     pub change_note: Option<String>,
@@ -308,6 +311,14 @@ pub fn validate_artifact_content(kind: &str, content: &str) -> Result<()> {
             parsed.is_object(),
             "structured {kind} artifact content must be a JSON object"
         );
+    }
+    Ok(())
+}
+
+/// A design artifact stores a scene, so its content must parse as one.
+pub fn validate_canvas_format_content(format: Option<&str>, content: &str) -> Result<()> {
+    if format == Some("design") {
+        crate::design::DesignDoc::parse(content)?;
     }
     Ok(())
 }

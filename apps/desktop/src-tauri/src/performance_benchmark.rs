@@ -1026,7 +1026,8 @@ mod tests {
                 |cursor, attempt| {
                     received_cursors.push(cursor.map(|value| value.session_id.clone()));
                     attempts += 1;
-                    if after_edit || attempts > 1 {
+                    // A resumed agent is told its finished steps; it does not redo them.
+                    if (after_edit || attempts > 1) && !attempt.continuing_work {
                         let mut file = fs::OpenOptions::new().append(true).open(&effect_path)?;
                         use std::io::Write;
                         writeln!(file, "edit")?;
@@ -1059,17 +1060,15 @@ mod tests {
                 || None,
             );
             let effects = fs::read_to_string(&effect_path).unwrap().lines().count();
-            // A disconnect before any output retries once; after an edit the
-            // failure is reported instead, so the edit is never repeated.
+            // A disconnect retries; after an edit it resumes the saved session
+            // with the continuation prompt, so the run finishes and the edit is not repeated.
             let retries = output.as_ref().map_or(0, |output| output.retry_count);
-            assert_eq!(output.is_ok(), !after_edit);
-            assert_eq!(attempts, if after_edit { 1 } else { failures + 1 });
+            assert!(output.is_ok());
+            assert_eq!(attempts, failures + 1);
             assert_eq!(effects, 1);
             let mut expected_cursors = vec![None];
-            if !after_edit {
-                expected_cursors
-                    .extend((0..failures).map(|_| Some("observed-first-attempt".to_string())));
-            }
+            expected_cursors
+                .extend((0..failures).map(|_| Some("observed-first-attempt".to_string())));
             assert_eq!(received_cursors, expected_cursors);
             results.push(json!({"scenario":if !after_edit {"disconnect-before-edit"} else if failures == 1 {"disconnect-after-edit"} else {"repeated-disconnect-after-edit"},"attempts":attempts,"mutationCount":effects,"duplicateMutation":effects>1,"retries":retries,"observedCursorReused":true}));
         }

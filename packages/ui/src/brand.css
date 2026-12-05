@@ -23,6 +23,16 @@
   src: url("./assets/fonts/geist-mono-latin.woff2") format("woff2");
 }
 
+/* Cell-filling borders and blocks; see scripts/build-terminal-glyph-font.py. */
+@font-face {
+  font-family: "Gyro Terminal Glyphs";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url("./assets/fonts/gyro-terminal-glyphs.woff?no-inline") format("woff");
+  unicode-range: U+2500-259F;
+}
+
 :root {
   --gyro-letter-spacing-heading: -0.022em;
   --gyro-letter-spacing-start: -0.04em;

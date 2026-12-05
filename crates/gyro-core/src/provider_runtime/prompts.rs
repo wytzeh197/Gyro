@@ -211,7 +211,41 @@ pub fn surface_guidance(message: &str) -> SurfaceGuidance {
                 .split(|ch: char| !ch.is_alphanumeric())
                 .any(|word| word == *verb)
         });
-    let canvas = lower.contains("canvas") || lower.contains("artifact") || requested_output;
+    // Design requests load the Canvas guide and tools the design rule points to.
+    // "design the database schema" stays out: design needs a visual noun.
+    let words: Vec<&str> = lower.split(|ch: char| !ch.is_alphanumeric()).collect();
+    let has = |set: &[&str]| words.iter().any(|word| set.contains(word));
+    let design = has(&["wireframe", "wireframes", "mockup", "mockups"])
+        || (has(&["design", "redesign", "designs"])
+            && has(&[
+                "screen",
+                "screens",
+                "page",
+                "pages",
+                "layout",
+                "layouts",
+                "ui",
+                "interface",
+                "component",
+                "components",
+                "landing",
+                "logo",
+                "dashboard",
+                "website",
+                "form",
+                "button",
+                "card",
+                "icon",
+                "poster",
+                "banner",
+                "visual",
+                "hero",
+                "navbar",
+                "modal",
+                "onboarding",
+            ]));
+    let canvas =
+        lower.contains("canvas") || lower.contains("artifact") || requested_output || design;
     let web_research = web_research_cue(&lower);
     let browser = [
         "ui preview",
@@ -273,6 +307,31 @@ fn web_research_cue(lower: &str) -> bool {
         || lower.contains("model release")
 }
 pub const CODEX_IMAGE_REPLY_INSTRUCTION: &str = "When the user asks to generate or edit an image, use the native image-generation tool if it is available. Gyro saves its output and displays it in chat. Do not substitute a text description for the requested image or claim generation succeeded when the tool failed. If the tool is unavailable, say so.";
+
+pub const SHORT_REPLY_INSTRUCTION: &str = "Answer first. Skip restating the question, preambles, recaps of what you just did, and closing offers of further help. Use as many words as the answer needs and no more; give full detail when the user asks for it or the problem needs it. Don't mention this guideline.";
+
+pub const LEAN_CODE_INSTRUCTION: &str = "Make the smallest change that fully does what was asked. Before writing new code, look for something the project already has (a helper, component or pattern) and use it the way nearby code does; failing that, the language's or platform's built-ins, then dependencies already installed. Don't add features, settings, layers or future-proofing nobody requested; if you leave something out on purpose, say so in one line. Finish the whole change, including the callers, tests and config it affects. Never trim input validation, error handling that protects data, security or accessibility. Logic that branches, loops, parses, or touches money or permissions gets one small test. If the user asks for more, give them more. Keep replies brief: what changed, then anything unverified or risky. Don't mention these guidelines.";
+
+pub const CANVAS_DESIGN_INSTRUCTION: &str = "When the user asks you to design something visual (a screen, page, layout, component, wireframe or mockup), design it in the Canvas in the chat's right side panel with gyro_canvas_apply, check it with gyro_canvas_read, and keep the chat reply to what you designed. The Canvas works in the background: pass reveal: true only when the user asks to see the design. Don't describe a design in chat or write it to a workspace file instead, unless the user asks for that.";
+
+/// Short forms re-sent on every resumed turn of a runner that has no system
+/// channel (ACP agents, `codex exec`), so the agent's own compaction cannot drop them.
+pub const SHORT_REPLY_REMINDER: &str =
+    "Still applies: answer first; no preamble, recap or closing offers.";
+/// Sent every turn while the user has Saving mode on in the composer.
+pub const SAVING_MODE_INSTRUCTION: &str = "Saving mode is on: spend as few tokens as possible. Read only what the task needs, and don't re-read files you already have. Write the least code that fully works: delete before adding, reuse before writing, one line over a helper, no new files, abstractions, options or dependencies unless unavoidable. Skip optional extras, refactors and polish, and name them in one line. Replies are a few short lines: the result, then any risk. No explanations unless asked. Never cut correctness, validation, security, data safety or accessibility.";
+pub const LEAN_CODE_REMINDER: &str = "Still applies: smallest complete change, reuse what the project has, nothing unrequested, a small test for new logic.";
+
+/// The standing reply rules as system text for CLI runners. Normal mode can
+/// change code, so it also gets the lean-code rule.
+pub fn standing_rules(mode: &ChatMode) -> String {
+    match mode {
+        ChatMode::Normal => format!(
+            "{SHORT_REPLY_INSTRUCTION}\n{LEAN_CODE_INSTRUCTION}\n{CANVAS_DESIGN_INSTRUCTION}"
+        ),
+        _ => format!("{SHORT_REPLY_INSTRUCTION}\n{CANVAS_DESIGN_INSTRUCTION}"),
+    }
+}
 
 pub fn provider_approval_instructions(request: &ProviderChatRequest) -> Vec<&'static str> {
     if request.mode == ChatMode::Plan {

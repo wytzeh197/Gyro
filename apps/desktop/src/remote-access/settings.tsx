@@ -326,6 +326,9 @@ export default function RemoteAccessSettings() {
   const enabled = Boolean(status?.settings.enabled);
   const ownKind = useDeviceKind(status?.deviceId, status?.settings.name);
   const hostingDown = enabled && status?.hostingActive === false;
+  // A replaced identity explains why paired devices disappeared; the person
+  // needs that reason before they assume pairing is broken.
+  const identityReplaced = Boolean(status?.identityReplaced);
   const controls = status ? Object.entries(status.controls) : [];
   const peerName = (id: string) =>
     status?.peers.find((p) => p.id === id)?.name ?? "a paired device";
@@ -775,10 +778,23 @@ export default function RemoteAccessSettings() {
                     )}
                   </section>
                 )}
+                {identityReplaced && (
+                  <section
+                    className="gyro-remote-error"
+                    role="status"
+                    aria-label="Remote identity replaced"
+                  >
+                    <p>
+                      This Mac no longer had a readable remote identity, so a new
+                      one was created. Devices paired with the old one cannot
+                      reconnect; pair them again with a new invitation.
+                    </p>
+                  </section>
+                )}
                 {hostingDown && (
                   <p className="gyro-remote-error" role="status">
-                    This Mac isn't reachable. Turn remote access off and on to
-                    retry; check the connection and try again.
+                    This Mac isn't reachable yet. Gyro keeps retrying; check the
+                    connection, or turn remote access off and on.
                   </p>
                 )}
                 <SettingsGroup id="remote-this-mac" label="This Mac">

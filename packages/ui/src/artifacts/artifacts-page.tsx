@@ -26,6 +26,7 @@ import {
   X,
 } from "../icons";
 import { SearchField, SegmentedControl } from "../primitives/controls";
+import { designToDocument, parseDesignDoc } from "../canvas-design";
 import { Button, IconButton } from "../primitives/button";
 import { Empty } from "../primitives/feedback";
 import { ArtifactContentRenderer } from "./artifact-renderer";
@@ -59,6 +60,8 @@ export type ArtifactsPageProps = {
   onSelectionConsumed?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenExternalUrl?: (url: string) => void;
+  /** Sends a decision option's prompt to the chat that made the artifact. */
+  onChooseDecisionOption?: (sessionId: string, prompt: string) => void;
 };
 
 export function ArtifactsPage({
@@ -70,6 +73,7 @@ export function ArtifactsPage({
   onSelectionConsumed,
   onOpenSession,
   onOpenExternalUrl,
+  onChooseDecisionOption,
 }: ArtifactsPageProps) {
   const [scope, setScope] = useState<"workspace" | "all">(
     activeWorkspacePath ? "workspace" : "all",
@@ -120,7 +124,9 @@ export function ArtifactsPage({
     return parts[parts.length - 1] || "This workspace";
   }, [activeWorkspacePath]);
 
-  const canCreate = Boolean(runtime && (activeSessionId || sessions.length > 0));
+  const canCreate = Boolean(
+    runtime && (activeSessionId || sessions.length > 0),
+  );
 
   useEffect(() => {
     if (!createSessionId && (activeSessionId || sessions[0]?.id)) {
@@ -154,7 +160,11 @@ export function ArtifactsPage({
         onlyDeleted: filterTab === "trash",
         limit: 200,
       };
-      if (filterTab === "html" || filterTab === "markdown" || filterTab === "code") {
+      if (
+        filterTab === "html" ||
+        filterTab === "markdown" ||
+        filterTab === "code"
+      ) {
         params.kind = "canvas";
         params.format = filterTab;
       } else if (filterTab === "table" || filterTab === "diagram") {
@@ -172,9 +182,12 @@ export function ArtifactsPage({
   }, [activeWorkspacePath, filterTab, runtime, scope, searchQuery]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadList();
-    }, searchQuery ? 140 : 0);
+    const timer = window.setTimeout(
+      () => {
+        void loadList();
+      },
+      searchQuery ? 140 : 0,
+    );
     return () => window.clearTimeout(timer);
   }, [loadList, searchQuery]);
 
@@ -356,7 +369,10 @@ export function ArtifactsPage({
     }
   };
 
-  const handleRestoreDeleted = async (sessionId: string, artifactId: string) => {
+  const handleRestoreDeleted = async (
+    sessionId: string,
+    artifactId: string,
+  ) => {
     if (!runtime) return;
     try {
       const res = await runtime.restore(sessionId, artifactId);
@@ -388,7 +404,9 @@ export function ArtifactsPage({
       setDraftContent(res.artifact.content);
       setPreviewRevision(undefined);
       setHistoryOpen(false);
-      setStatusNotice(`Restored v${rev.revision} as v${res.artifact.revision}.`);
+      setStatusNotice(
+        `Restored v${rev.revision} as v${res.artifact.revision}.`,
+      );
       void loadList();
     } catch (err) {
       setError(
@@ -408,12 +426,22 @@ export function ArtifactsPage({
       confirmLabel: "Save file",
     });
     if (!relativePath?.trim()) return;
+    // A design stores a scene; the backend writes `content` as the page.
+    const design =
+      detail.kind === "canvas" && detail.format === "design"
+        ? parseDesignDoc(detail.content)
+        : undefined;
+    if (design && !("doc" in design)) {
+      setError(`Could not save to workspace. ${design.error}`);
+      return;
+    }
     try {
       const res = await runtime.exportToWorkspace({
         sessionId: detail.sessionId,
         artifactId: detail.artifactId,
         relativePath: relativePath.trim(),
         workspacePath: detail.workspacePath || activeWorkspacePath,
+        ...(design ? { content: designToDocument(design.doc) } : {}),
       });
       setStatusNotice(`Saved to ${res.relativePath}.`);
     } catch (err) {
@@ -425,7 +453,12 @@ export function ArtifactsPage({
 
   const handleCreateSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!runtime || !createSessionId || !createTitle.trim() || !createContent.trim()) {
+    if (
+      !runtime ||
+      !createSessionId ||
+      !createTitle.trim() ||
+      !createContent.trim()
+    ) {
       return;
     }
     setCreating(true);
@@ -437,7 +470,10 @@ export function ArtifactsPage({
         workspacePath: targetSession?.workspacePath || activeWorkspacePath,
         kind: "canvas",
         format: createFormat,
-        language: createFormat === "code" ? createLanguage.trim() || undefined : undefined,
+        language:
+          createFormat === "code"
+            ? createLanguage.trim() || undefined
+            : undefined,
         title: createTitle.trim(),
         content: createContent,
       });
@@ -465,10 +501,10 @@ export function ArtifactsPage({
 
   const activeContent = previewRevision
     ? previewRevision.content
-    : detail?.content ?? "";
+    : (detail?.content ?? "");
   const activeTitle = previewRevision
     ? previewRevision.title
-    : detail?.title ?? "";
+    : (detail?.title ?? "");
 
   const isFiltered = Boolean(searchQuery.trim()) || filterTab !== "all";
   const inFocusView = Boolean(selectedKey);
@@ -497,7 +533,11 @@ export function ArtifactsPage({
                 <span className="gyro-artifact-index-title">
                   <span>{item.title}</span>
                   {item.pinned ? (
-                    <Pin className="gyro-artifact-pin-mark" aria-label="Pinned" size={12} />
+                    <Pin
+                      className="gyro-artifact-pin-mark"
+                      aria-label="Pinned"
+                      size={12}
+                    />
                   ) : null}
                 </span>
                 <span className="gyro-artifact-index-chat">
@@ -505,7 +545,9 @@ export function ArtifactsPage({
                 </span>
                 <span className="gyro-artifact-index-kind">
                   <span>{artifactTypeBadge(item.kind, item.format)}</span>
-                  <span className="gyro-artifact-index-rev">v{item.revision}</span>
+                  <span className="gyro-artifact-index-rev">
+                    v{item.revision}
+                  </span>
                 </span>
                 <span className="gyro-artifact-index-time">
                   {formatRelativeTime(item.updatedAt)}
@@ -531,9 +573,15 @@ export function ArtifactsPage({
             </div>
             <div className="gyro-artifact-card-footer">
               <div className="gyro-artifact-card-top">
-                <strong className="gyro-artifact-card-title">{item.title}</strong>
+                <strong className="gyro-artifact-card-title">
+                  {item.title}
+                </strong>
                 {item.pinned ? (
-                  <Pin className="gyro-artifact-pin-mark" aria-label="Pinned" size={12} />
+                  <Pin
+                    className="gyro-artifact-pin-mark"
+                    aria-label="Pinned"
+                    size={12}
+                  />
                 ) : null}
               </div>
               <div className="gyro-artifact-card-sub">
@@ -581,10 +629,15 @@ export function ArtifactsPage({
                   <p className="gyro-artifact-inline-meta">
                     <span>{artifactTypeBadge(detail.kind, detail.format)}</span>
                     <span>
-                      v{previewRevision ? previewRevision.revision : detail.revision}
+                      v
+                      {previewRevision
+                        ? previewRevision.revision
+                        : detail.revision}
                     </span>
                     <span>{formatByteCount(activeContent.length)}</span>
-                    {detail.sessionTitle ? <span>{detail.sessionTitle}</span> : null}
+                    {detail.sessionTitle ? (
+                      <span>{detail.sessionTitle}</span>
+                    ) : null}
                   </p>
                 </div>
               )
@@ -872,11 +925,16 @@ export function ArtifactsPage({
       ) : null}
 
       {inFocusView ? (
-        <section className="gyro-artifacts-detail-pane" aria-label="Artifact inspector">
+        <section
+          className="gyro-artifacts-detail-pane"
+          aria-label="Artifact inspector"
+        >
           {!detail ? (
             <Empty
               size="compact"
-              title={detailLoading ? "Loading artifact…" : "Artifact unavailable."}
+              title={
+                detailLoading ? "Loading artifact…" : "Artifact unavailable."
+              }
             />
           ) : (
             <>
@@ -891,7 +949,9 @@ export function ArtifactsPage({
                   </span>
                   <div className="gyro-artifacts-banner-actions">
                     <Button
-                      onClick={() => void handleRestoreRevision(previewRevision)}
+                      onClick={() =>
+                        void handleRestoreRevision(previewRevision)
+                      }
                       size="sm"
                     >
                       Restore revision
@@ -923,11 +983,17 @@ export function ArtifactsPage({
                     <ArtifactContentRenderer
                       content={activeContent}
                       format={
-                        (previewRevision?.format ??
-                          detail.format) as ArtifactCanvasFormat | undefined
+                        (previewRevision?.format ?? detail.format) as
+                          ArtifactCanvasFormat | undefined
                       }
                       kind={detail.kind}
                       language={previewRevision?.language ?? detail.language}
+                      onChooseOption={
+                        onChooseDecisionOption
+                          ? (prompt) =>
+                              onChooseDecisionOption(detail.sessionId, prompt)
+                          : undefined
+                      }
                       onOpenExternalUrl={onOpenExternalUrl}
                       title={activeTitle}
                       viewMode={mode === "code" ? "code" : "preview"}
@@ -1054,7 +1120,10 @@ export function ArtifactsPage({
           aria-modal="true"
           aria-label="New artifact"
         >
-          <form className="gyro-artifact-modal" onSubmit={(e) => void handleCreateSubmit(e)}>
+          <form
+            className="gyro-artifact-modal"
+            onSubmit={(e) => void handleCreateSubmit(e)}
+          >
             <header>
               <h2>New artifact</h2>
               <IconButton
@@ -1086,7 +1155,9 @@ export function ArtifactsPage({
                     className="gyro-artifact-select"
                     value={createFormat}
                     onChange={(event) =>
-                      setCreateFormat(event.target.value as ArtifactCanvasFormat)
+                      setCreateFormat(
+                        event.target.value as ArtifactCanvasFormat,
+                      )
                     }
                   >
                     <option value="markdown">Markdown document</option>
@@ -1102,7 +1173,9 @@ export function ArtifactsPage({
                       className="gyro-artifact-input"
                       placeholder="typescript, rust, sql…"
                       value={createLanguage}
-                      onChange={(event) => setCreateLanguage(event.target.value)}
+                      onChange={(event) =>
+                        setCreateLanguage(event.target.value)
+                      }
                     />
                   </label>
                 ) : null}
@@ -1112,7 +1185,9 @@ export function ArtifactsPage({
                     <select
                       className="gyro-artifact-select"
                       value={createSessionId}
-                      onChange={(event) => setCreateSessionId(event.target.value)}
+                      onChange={(event) =>
+                        setCreateSessionId(event.target.value)
+                      }
                     >
                       {sessions.map((session) => (
                         <option key={session.id} value={session.id}>
@@ -1144,7 +1219,9 @@ export function ArtifactsPage({
                 Cancel
               </Button>
               <Button
-                disabled={creating || !createTitle.trim() || !createContent.trim()}
+                disabled={
+                  creating || !createTitle.trim() || !createContent.trim()
+                }
                 size="sm"
                 type="submit"
               >
@@ -1200,7 +1277,9 @@ function renderCardThumbnail(item: StoredArtifactSummary) {
         <span className="gyro-artifact-thumb-badge">
           {renderArtifactKindIcon(item.kind, item.format)}
           <span>
-            {item.language ? item.language : artifactTypeBadge(item.kind, item.format)}
+            {item.language
+              ? item.language
+              : artifactTypeBadge(item.kind, item.format)}
           </span>
         </span>
         <p>{item.summary}</p>
@@ -1289,6 +1368,7 @@ function renderCardThumbnail(item: StoredArtifactSummary) {
 export function renderArtifactKindIcon(kind: string, format?: string) {
   if (kind === "canvas") {
     if (format === "html") return <Globe2 size={14} />;
+    if (format === "design") return <Layers size={14} />;
     if (format === "code") return <FileCode2 size={14} />;
     return <FileText size={14} />;
   }
@@ -1302,6 +1382,7 @@ export function renderArtifactKindIcon(kind: string, format?: string) {
 export function artifactTypeBadge(kind: string, format?: string) {
   if (kind === "canvas") {
     if (format === "html") return "Prototype";
+    if (format === "design") return "Design";
     if (format === "markdown") return "Document";
     if (format === "code") return "Code";
     return "Note";
@@ -1312,6 +1393,7 @@ export function artifactTypeBadge(kind: string, format?: string) {
 function extensionForArtifact(artifact: StoredArtifact) {
   if (artifact.kind === "canvas") {
     if (artifact.format === "html") return "html";
+    if (artifact.format === "design") return "html";
     if (artifact.format === "markdown") return "md";
     if (artifact.format === "code") {
       const lang = artifact.language?.toLowerCase() ?? "";

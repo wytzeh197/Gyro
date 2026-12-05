@@ -16,6 +16,8 @@ import { clearRemoteAttachments } from "./attachments";
 import { useRemoteAccess } from "./context";
 import { readView, persistViewAsync, hydrateView, mergeHydratedBuffers, rememberView, pendingSubmitOutcome } from "./view-state";
 import type { RemoteView } from "./view-state";
+
+export const REMOTE_ARTIFACTS_EVENT = "gyro-remote-artifacts-updated";
 import type {
   Control,
   GitSnapshot,
@@ -403,6 +405,11 @@ export function useRemoteWorkspace(
     void client
       .subscribe(sessionId, (event) => {
         if (disposed) return;
+        if (event.topic === "artifacts") {
+          // The artifacts panel refreshes itself; the chat snapshot is unchanged.
+          window.dispatchEvent(new CustomEvent(REMOTE_ARTIFACTS_EVENT, { detail: { hostId: client.hostId, update: event.payload } }));
+          return;
+        }
         if (event.topic === "resync") {
           clearTimeout(reconnectTimer);
           reconnectTimer = window.setTimeout(() => {
@@ -516,7 +523,7 @@ export function useRemoteWorkspace(
             (operation.op === "terminal" &&
               !["list", "read", "resize"].includes(operation.action)))
         )
-          await client.request({ op: "claim", sessionId: operation.sessionId });
+          await client.ensureControl(operation.sessionId);
         if (!mounted.current || issued !== generation.current) return;
         onSend?.();
         const result = await client.request<T>(operation, requestId);

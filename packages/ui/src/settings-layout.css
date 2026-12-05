@@ -1364,7 +1364,6 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   margin: 0;
   padding: 12px 16px;
-  transition: background-color 140ms ease;
 }
 
 :root[data-theme]
@@ -1386,12 +1385,6 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   border-bottom: 0;
   border-bottom-left-radius: var(--gyro-radius-lg);
   border-bottom-right-radius: var(--gyro-radius-lg);
-}
-
-:root[data-theme]
-  .gyro-provider-table.is-native-list
-  > .gyro-provider-row:hover {
-  background: color-mix(in srgb, var(--gyro-text) 2.4%, transparent);
 }
 
 .gyro-provider-table.is-native-list .gyro-provider-identity {

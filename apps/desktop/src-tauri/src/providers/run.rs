@@ -352,6 +352,9 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
             super::command_edits::TurnScope::start(&request.session_id, &bound_context.workspace)
         })
         .flatten();
+    let dependency_notice = (request.mode == ChatMode::Normal)
+        .then(|| super::dependency_notice::ManifestScope::start(&bound_context.workspace))
+        .flatten();
     let runner_result = run_provider_chat_with_retry(
         &store,
         &app,
@@ -359,6 +362,15 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
         binding,
         UsageContext::new(origin),
     );
+    // Before command edits are recorded: that ends the tracker that knows
+    // whether another chat or the editor shared the workspace.
+    let dependency_notice_event = dependency_notice.and_then(|scope| {
+        scope.record(&store, session_id, run_id, |path| {
+            command_edits
+                .as_ref()
+                .is_some_and(|edits| edits.others_may_have_written(path))
+        })
+    });
     let command_edits_event =
         command_edits.and_then(|scope| scope.record(&store, session_id, run_id));
     let mut runner_output = match runner_result {
@@ -858,6 +870,7 @@ pub(crate) fn run_provider_chat_blocking_in_lease(
     }
     activity_events.extend(plan_events);
     activity_events.extend(command_edits_event);
+    activity_events.extend(dependency_notice_event);
     if let Some(goal_event) = goal_event {
         activity_events.push(goal_event);
     }

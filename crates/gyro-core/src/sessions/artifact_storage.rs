@@ -3,10 +3,10 @@ use crate::artifacts::{
     apply_artifact_text_patch, normalize_artifact_id, normalize_artifact_kind,
     normalize_artifact_source, normalize_artifact_status, normalize_artifact_title,
     normalize_canvas_format, normalize_optional_text, slugify_artifact_id,
-    validate_artifact_content, ArtifactCreateInput, ArtifactListFilter, ArtifactListPage,
-    ArtifactRevision, ArtifactUpdateInput, StoredArtifact, StoredArtifactSummary,
-    MAX_ARTIFACTS_PER_SESSION, MAX_ARTIFACT_CHANGE_NOTE_CHARS, MAX_ARTIFACT_SUMMARY_CHARS,
-    MAX_REVISIONS_PER_ARTIFACT,
+    validate_artifact_content, validate_canvas_format_content, ArtifactCreateInput,
+    ArtifactListFilter, ArtifactListPage, ArtifactRevision, ArtifactUpdateInput, StoredArtifact,
+    StoredArtifactSummary, MAX_ARTIFACTS_PER_SESSION, MAX_ARTIFACT_CHANGE_NOTE_CHARS,
+    MAX_ARTIFACT_SUMMARY_CHARS, MAX_REVISIONS_PER_ARTIFACT,
 };
 use anyhow::{anyhow, ensure, Result};
 use chrono::Utc;
@@ -395,6 +395,7 @@ impl SessionStore {
         let change_note =
             normalize_optional_text(input.change_note.as_deref(), MAX_ARTIFACT_CHANGE_NOTE_CHARS);
         validate_artifact_content(&kind, &input.content)?;
+        validate_canvas_format_content(format.as_deref(), &input.content)?;
 
         let session_str = input.session_id.to_string();
         let workspace_path = if input.workspace_path.trim().is_empty() {
@@ -682,6 +683,7 @@ impl SessionStore {
         };
 
         validate_artifact_content(&current.kind, &next_content)?;
+        validate_canvas_format_content(next_format.as_deref(), &next_content)?;
 
         let content_or_meta_changed = next_content != current.content
             || next_title != current.title
@@ -693,7 +695,16 @@ impl SessionStore {
                 || next_status != current.status);
 
         let now = Utc::now().to_rfc3339();
-        let next_revision = if content_or_meta_changed {
+        // A design turn applies several op batches. Coalescing them into the
+        // revision that this turn started keeps one history entry per turn, so
+        // a long design session does not burn the 50-revision cap.
+        let coalesce_turn = input.coalesce_turn
+            && content_or_meta_changed
+            && match input.turn_id.as_deref() {
+                Some(turn) => current.updated_by_turn_id.as_deref() == Some(turn),
+                None => false,
+            };
+        let next_revision = if content_or_meta_changed && !coalesce_turn {
             current.revision + 1
         } else {
             current.revision
@@ -787,6 +798,7 @@ impl SessionStore {
             new_string: None,
             replace_all: false,
             expected_revision: None,
+            coalesce_turn: false,
             source: source.to_string(),
             turn_id: None,
             change_note: Some(format!("Restored revision v{target_revision}")),
@@ -1023,6 +1035,7 @@ mod tests {
                 new_string: Some("- Ship v2".into()),
                 replace_all: false,
                 expected_revision: Some(1),
+                coalesce_turn: false,
                 source: "user".into(),
                 turn_id: None,
                 change_note: Some("Bump target version".into()),
@@ -1047,6 +1060,7 @@ mod tests {
             new_string: None,
             replace_all: false,
             expected_revision: Some(1),
+            coalesce_turn: false,
             source: "model".into(),
             turn_id: None,
             change_note: None,
@@ -1140,5 +1154,97 @@ mod tests {
             .get_artifact(session_id, "calc", true)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn design_turns_coalesce_into_one_revision_each() {
+        let (_dir, store, session_id) = test_store();
+        let design = |ids: &[&str]| {
+            let nodes = ids
+                .iter()
+                .map(|id| serde_json::json!({ "id": id, "type": "frame" }))
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "schema": "gyro.design.v1",
+                "name": "Landing",
+                "nodes": nodes,
+            })
+            .to_string()
+        };
+        let created = store
+            .create_artifact(ArtifactCreateInput {
+                session_id,
+                workspace_path: "/tmp/workspace-a".into(),
+                artifact_id: Some("landing".into()),
+                kind: "canvas".into(),
+                format: Some("design".into()),
+                language: None,
+                title: "Landing".into(),
+                summary: None,
+                status: None,
+                content: design(&["hero"]),
+                source: "model".into(),
+                turn_id: Some("turn-1".into()),
+                change_note: None,
+                upsert: false,
+            })
+            .unwrap();
+        assert_eq!(created.revision, 1);
+
+        let update = |content: String, turn: &str, coalesce: bool| {
+            store
+                .update_artifact(ArtifactUpdateInput {
+                    session_id,
+                    artifact_id: "landing".into(),
+                    title: None,
+                    summary: None,
+                    format: None,
+                    language: None,
+                    status: None,
+                    pinned: None,
+                    content: Some(content),
+                    old_string: None,
+                    new_string: None,
+                    replace_all: false,
+                    expected_revision: None,
+                    coalesce_turn: coalesce,
+                    source: "model".into(),
+                    turn_id: Some(turn.to_string()),
+                    change_note: Some("Canvas design op".into()),
+                })
+                .unwrap()
+        };
+
+        // Three op batches in turn 1 stay on revision 1.
+        let same_turn = update(design(&["hero", "title"]), "turn-1", true);
+        assert_eq!(same_turn.revision, 1);
+        let still_same_turn = update(design(&["hero", "title", "cta"]), "turn-1", true);
+        assert_eq!(still_same_turn.revision, 1);
+        assert!(still_same_turn.content.contains("\"cta\""));
+
+        // A new turn opens a new revision, and repeats inside it coalesce.
+        let next_turn = update(design(&["hero", "title", "cta", "footer"]), "turn-2", true);
+        assert_eq!(next_turn.revision, 2);
+        let repeated = update(
+            design(&["hero", "title", "cta", "footer", "note"]),
+            "turn-2",
+            true,
+        );
+        assert_eq!(repeated.revision, 2);
+
+        // Without coalescing, every write is its own revision.
+        let explicit = update(design(&["hero"]), "turn-2", false);
+        assert_eq!(explicit.revision, 3);
+
+        let revisions = store
+            .list_artifact_revisions(session_id, "landing")
+            .unwrap();
+        assert_eq!(revisions.len(), 3);
+        assert_eq!(
+            revisions.iter().map(|rev| rev.revision).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        assert!(revisions[1].content.contains("\"note\""));
+        assert!(revisions[2].content.contains("\"hero\""));
     }
 }

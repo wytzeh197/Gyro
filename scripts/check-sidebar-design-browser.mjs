@@ -426,9 +426,26 @@ try {
       );
     };
     assert.equal(await rows(), 5);
-    assert.ok(
-      await evaluate(`!!document.querySelector(${JSON.stringify(more)})`),
+    // The fixture alternates branch and no-branch chats; a branch adds a 12px meta line.
+    const meta = await evaluate(
+      `[...document.querySelectorAll('.gyro-sidebar-project-children > .gyro-session-row')].map((row)=>{const main=row.querySelector('.gyro-sidebar-thread-main');return {height:main.getBoundingClientRect().height,chips:[...row.querySelectorAll('.gyro-session-badge')].map((chip)=>({text:chip.textContent,width:chip.getBoundingClientRect().width}))};})`,
     );
+    const twoLine = meta.filter((row) => row.chips.length);
+    const oneLine = meta.filter((row) => !row.chips.length);
+    assert.ok(twoLine.length && oneLine.length, JSON.stringify(meta));
+    for (const row of twoLine) {
+      assert.ok(
+        Math.abs(row.height - oneLine[0].height - 12) <= 1,
+        JSON.stringify(meta),
+      );
+      // Nested rows sit under their project, so the only chip is the branch.
+      assert.deepEqual(
+        row.chips.map((chip) => chip.text),
+        ["main"],
+      );
+      assert.ok(row.chips.every((chip) => chip.width <= 132));
+    }
+    assert.ok(oneLine.every((row) => row.height === oneLine[0].height));
     await checkEnd();
     await shot(`sidebar-more-${theme}`);
     await click(more);

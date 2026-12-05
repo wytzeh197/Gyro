@@ -37,6 +37,14 @@ pub(crate) fn context_window_override() -> Option<u64> {
     (window > 0).then_some(window)
 }
 
+// Off only while a "without-lean-code" trial runs, so the harness can measure the lean-code and short-reply rules.
+static LEAN_CODE_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn lean_code_disabled() -> bool {
+    LEAN_CODE_DISABLED.load(Ordering::Relaxed)
+}
+
 struct ContextWindowGuard;
 impl Drop for ContextWindowGuard {
     fn drop(&mut self) {
@@ -392,6 +400,7 @@ fn validate(spec: &Spec) -> anyhow::Result<()> {
                     | "tool-recovery-feedback"
                     | "checkpoint-recovery"
                     | "harness-candidate"
+                    | "without-lean-code"
                     | "combined"
             ),
             "Unknown optimization variant"
@@ -562,6 +571,25 @@ fn verify(task: &Task, workspace: &Path, verifier: &Path, response: &str) -> any
         result.termination,
         ExecutionTermination::Exited { code: Some(0) }
     ) && scope_verified(task, workspace)?)
+}
+// Lines added plus removed against the fixture commit, new files included.
+fn changed_lines(workspace: &Path) -> anyhow::Result<u64> {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(workspace)
+            .output()
+    };
+    anyhow::ensure!(
+        git(&["add", "-A", "-N"])?.status.success(),
+        "git add -N failed"
+    );
+    let stat = git(&["diff", "--numstat", "HEAD"])?;
+    Ok(String::from_utf8_lossy(&stat.stdout)
+        .lines()
+        .flat_map(|row| row.split('\t').take(2))
+        .filter_map(|n| n.parse::<u64>().ok())
+        .sum())
 }
 fn scope_verified(task: &Task, workspace: &Path) -> anyhow::Result<bool> {
     let changes = Command::new("git")
@@ -747,6 +775,7 @@ fn apply_efficiency_variant(e: &mut gyro_core::efficiency::Config, variant: &str
                 | "tool-recovery-feedback"
                 | "checkpoint-recovery"
                 | "harness-candidate"
+                | "without-lean-code"
         );
     e.experimental = variant != "baseline" && !standalone;
     e.structured_evidence = variant == "combined" || variant == "structured-evidence";
@@ -835,6 +864,8 @@ fn run(app: &tauri::AppHandle, root: &Path, spec: Spec) -> anyhow::Result<()> {
                             Ok(cfg.efficiency.clone())
                         })?;
                         record["efficiencyConfig"] = json!(applied_efficiency);
+                        LEAN_CODE_DISABLED.store(variant == "without-lean-code", Ordering::Relaxed);
+                        record["leanCodeRule"] = json!(!lean_code_disabled());
                         let workspace = root
                             .join("sessions/workspaces")
                             .join(Uuid::new_v4().to_string());
@@ -844,6 +875,11 @@ fn run(app: &tauri::AppHandle, root: &Path, spec: Spec) -> anyhow::Result<()> {
                         policy
                             .classes
                             .insert(CapabilityClass::TerminalExecute, CapabilityAccess::Allow);
+                        // The disposable fixture has no secrets; an unanswered diff/status prompt would stall the run.
+                        policy.classes.insert(
+                            CapabilityClass::WorkspaceSensitiveRead,
+                            CapabilityAccess::Allow,
+                        );
                         for class in [
                             CapabilityClass::GithubWrite,
                             CapabilityClass::BrowserNavigate,
@@ -1157,6 +1193,8 @@ fn run(app: &tauri::AppHandle, root: &Path, spec: Spec) -> anyhow::Result<()> {
                             }
                         }
                         record["verified"] = json!(independently_verified && required_verified);
+                        record["changedLines"] = json!(changed_lines(&workspace)?);
+                        record["replyChars"] = json!(final_response.chars().count());
                         if let Some(u) = usage {
                             record["cacheCondition"] =
                                 json!(if u.effective_accounting().known.cache_read {
@@ -1253,6 +1291,20 @@ mod tests {
     use super::*;
     use crate::ide::task_discovery::content_hash;
     use gyro_core::{UsageEntry, UsageOrigin, UsageOutcome};
+
+    #[test]
+    fn changed_lines_counts_edits_and_new_files_against_the_fixture() {
+        let temp = tempfile::tempdir().unwrap();
+        let task: Task = serde_json::from_value(json!({"id":"t","category":"c",
+            "repositorySnapshot":"","files":{"a.mjs":"one\ntwo\n"},"turns":[],
+            "allowedChanges":[],"verifier":""}))
+        .unwrap();
+        fixture(&task, temp.path()).unwrap();
+        assert_eq!(changed_lines(temp.path()).unwrap(), 0);
+        fs::write(temp.path().join("a.mjs"), "one\nTWO\n").unwrap();
+        fs::write(temp.path().join("b.mjs"), "x\ny\nz\n").unwrap();
+        assert_eq!(changed_lines(temp.path()).unwrap(), 2 + 3);
+    }
 
     #[test]
     fn turn_evidence_counts_supporting_calls_beyond_the_recent_chat_tail() {
@@ -1760,6 +1812,7 @@ mod tests {
             "fresh-read-16k",
             "repeated-work",
             "stable-api-prefix",
+            "without-lean-code",
             "baseline",
         ] {
             let mut expected = baseline.clone();

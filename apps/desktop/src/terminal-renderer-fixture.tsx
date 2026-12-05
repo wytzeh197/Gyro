@@ -34,6 +34,7 @@ const events = {
 type FixtureState = {
   pane: TerminalPane;
   hidden: boolean;
+  mounted: boolean;
   active: boolean;
   scale: number;
   theme: "dark" | "light";
@@ -53,6 +54,7 @@ function Fixture() {
   const [state, setState] = useState<FixtureState>({
     pane: initial,
     hidden: false,
+    mounted: true,
     active: true,
     scale: 1,
     theme: "dark",
@@ -101,7 +103,7 @@ function Fixture() {
             selectedTerminalPaneId={state.pane.id}
             onProfileChange={() => {}}
             onRunProfile={() => {}}
-            renderTerminalPaneBody={(pane) => (
+            renderTerminalPaneBody={(pane) => state.mounted && (
               <LiveTerminalPaneBody
                 pane={pane}
                 isActive={state.active}

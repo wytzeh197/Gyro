@@ -7,8 +7,11 @@ Gyro is local-first and does not require a Gyro account.
 - Sessions, workspace settings, logs, and app state are stored on the Mac.
 - Provider CLI logins stay in provider-owned storage. API keys saved in Gyro
   are stored in `secrets.json` under the local Gyro data directory, with a 0700
-  directory and 0600 file on macOS. These keys are not encrypted at rest.
-  Optional Cloud refresh tokens use a separate macOS Keychain store.
+  directory and 0600 file on macOS. The file is sealed with AES-256-GCM using a
+  key derived from this Mac's hardware UUID and a per-install salt, so a copy of
+  the file cannot be opened on another machine, and Gyro reads it without asking
+  for Keychain approval on every rebuild. Optional Cloud refresh tokens use a
+  separate macOS Keychain store.
 - Gyro metadata is not written into user repositories unless the user chooses
   an action that does so.
 

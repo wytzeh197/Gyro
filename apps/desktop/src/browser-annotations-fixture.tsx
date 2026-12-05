@@ -96,6 +96,12 @@ function Fixture() {
       sendCount.current++;
       return { sent: true };
     }
+    if (action === "annotate-queue") {
+      setAdded(
+        (current) => (current ? current + " | " : "") + feedback?.comment,
+      );
+      return {};
+    }
     if (action === "annotate-add") {
       if (error.current)
         return { error: "This element is stale. Select it again in Live." };

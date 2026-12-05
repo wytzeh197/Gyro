@@ -252,6 +252,18 @@ impl Store {
         )?;
         Ok(Uuid::parse_str(&value)?)
     }
+    /// Drop every pairing and pending approval. An identity reset cannot
+    /// authenticate them any more, and keeping the rows would leave the new
+    /// device looking paired to ids that can never reconnect.
+    pub fn clear_pairings(&self) -> Result<()> {
+        let db = self.db()?;
+        db.execute("delete from peers", [])?;
+        db.execute("delete from pending", [])?;
+        if let Ok(mut invitation) = self.invitation.lock() {
+            *invitation = None;
+        }
+        Ok(())
+    }
     pub fn settings(&self) -> Result<Settings> {
         let value: Option<String> = self
             .db()?
@@ -812,6 +824,26 @@ mod tests {
         let found = s.projects().unwrap().into_iter().find(|p| p.path == path);
         found.unwrap()
     }
+
+    #[test]
+    fn reset_clears_pairings_and_pending_approvals() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .trust(&Peer {
+                id: "peer-1".into(),
+                name: "Phone".into(),
+                role: "client".into(),
+            })
+            .unwrap();
+        assert_eq!(store.peers().unwrap().len(), 1);
+        // A new identity cannot authenticate the old peers, so a reset must not
+        // leave them listed as trusted.
+        store.clear_pairings().unwrap();
+        assert!(store.peers().unwrap().is_empty());
+        assert!(store.pending().unwrap().is_empty());
+    }
+
     #[test]
     fn stopping_ignores_an_invalid_name_draft_and_clears_pairing() {
         let dir = tempfile::tempdir().unwrap();

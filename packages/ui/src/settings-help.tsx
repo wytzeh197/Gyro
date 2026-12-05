@@ -68,7 +68,7 @@ const helpArticleGroups: { label: string; articles: HelpArticle[] }[] = [
       {
         title: "How do I manage usage and budgets?",
         answer:
-          "Open Settings → Usage & limits to review provider allowances, set token budgets, or pause provider runs, including automations. A daily pace warning fires when usage runs more than a day's share (about 14%) ahead of an even weekly pace. Token budgets use observed usage and an in-flight request can exceed them; they are not invoice limits. Estimated usage is labelled; billing and account allowances are managed by your provider.",
+          "Open Settings → Usage & limits to review provider allowances, set token budgets, or pause provider runs, including automations. A daily pace warning fires when usage runs more than a day's share (about 14%) ahead of an even weekly pace; it needs a weekly limit reported by your provider or a token budget, and does not apply to API keys or local models. Token budgets use observed usage and an in-flight request can exceed them; they are not invoice limits. Estimated usage is labelled; billing and account allowances are managed by your provider.",
         section: "usage-limits",
       },
       {

@@ -6,6 +6,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResolvedTheme, TerminalPane } from "@gyro-dev/ui";
 import { terminalOutputUpdate } from "./terminal-output";
 import { isTauriRuntime } from "./tauri-runtime";
+import {
+  isTerminalProtocolReply,
+  modernUnicode,
+  rememberTerminalReplay,
+  terminalModePrefix,
+  terminalReplayFor,
+  trackTerminalModes,
+} from "./terminal-emulation";
+
+async function openTerminalLink(url: string) {
+  if (!/^https?:\/\//i.test(url)) return;
+  if (isTauriRuntime()) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
 
 function terminalTypography(host: HTMLElement) {
   // Read resolved properties: custom font-size tokens contain calc(), which
@@ -15,7 +33,8 @@ function terminalTypography(host: HTMLElement) {
   return {
     fontFamily: style.fontFamily,
     fontSize,
-    lineHeight: Number.parseFloat(style.lineHeight) / fontSize,
+    // xterm throws below 1, which rounding can otherwise produce.
+    lineHeight: Math.max(1, Number.parseFloat(style.lineHeight) / fontSize),
   };
 }
 
@@ -58,14 +77,24 @@ export function LiveTerminalPaneBody({
   const paneOutputRef = useRef(pane.output ?? "");
   const pendingWrites = useRef<string[]>([]);
   const paintTimer = useRef<number>();
+  // How far xterm has really parsed, and the modes that output left set.
+  const parsedCursorRef = useRef<TerminalPane["outputCursor"]>();
+  const modesRef = useRef(new Map<number, boolean>());
+  const markParsed = useCallback((cursor: TerminalPane["outputCursor"]) => {
+    const terminal = terminalRef.current;
+    terminal?.write("", () => {
+      if (terminalRef.current === terminal) parsedCursorRef.current = cursor;
+    });
+  }, []);
   const flushOutput = useCallback(() => {
     window.clearTimeout(paintTimer.current);
     paintTimer.current = undefined;
     if (pendingWrites.current.length) {
       terminalRef.current?.write(pendingWrites.current.join(""));
       pendingWrites.current = [];
+      markParsed(renderedCursorRef.current);
     }
-  }, []);
+  }, [markParsed]);
   const renderedOutputRef = useRef("");
   const renderedCursorRef = useRef(pane.outputCursor);
   const cursorRef = useRef(pane.outputCursor);
@@ -104,26 +133,35 @@ export function LiveTerminalPaneBody({
           return;
         }
         const typography = terminalTypography(host);
-        // Load the bundled face before xterm measures its character cells.
-        await document.fonts.load(
-          `${typography.fontSize}px ${typography.fontFamily}`,
-        );
+        // Load the bundled faces before xterm measures its character cells. A
+        // missing face falls back; it must not cost the user the terminal.
+        await document.fonts
+          .load(`${typography.fontSize}px ${typography.fontFamily}`, "W\u2588")
+          .catch(() => {});
         if (disposed || !hostRef.current) return;
 
         const terminal = new Terminal({
+          allowProposedApi: true,
           allowTransparency: true,
           cursorBlink: !appearanceRef.current.reduceMotion,
           // Browser preview fixtures are plain text; native output is a raw PTY stream.
           convertEol: !isTauriRuntime(),
           drawBoldTextInBrightColors: true,
           ...terminalTypography(host),
+          linkHandler: {
+            activate: (_event, url) => {
+              void openTerminalLink(url).catch(() => {});
+            },
+          },
           macOptionIsMeta: true,
           minimumContrastRatio: 4.5,
           rightClickSelectsWord: true,
           scrollOnUserInput: true,
           scrollback: 5000,
-          theme: terminalThemeFor(themeRef.current),
+          theme: terminalThemeFor(themeRef.current, host),
         });
+        terminal.unicode.register(modernUnicode);
+        terminal.unicode.activeVersion = modernUnicode.version;
         const fitAddon = new FitAddon();
         terminal.loadAddon(fitAddon);
         if (!mountRef.current) return;
@@ -138,6 +176,14 @@ export function LiveTerminalPaneBody({
           terminal.focus();
         }
 
+        const earlier = terminalReplayFor(
+          pane.id,
+          cursorRef.current?.generation,
+        );
+        const modes = new Map(earlier?.modes);
+        modesRef.current = modes;
+        const stopTrackingModes = trackTerminalModes(terminal, modes);
+        let replayingHistory = false;
         const dataDisposable = terminal.onData((data) => {
           // Replaying a finished PTY can generate terminal protocol replies.
           // Neither those replies nor keystrokes belong to an exited process.
@@ -147,6 +193,9 @@ export function LiveTerminalPaneBody({
           ) {
             return;
           }
+          // The previous renderer already answered these queries; answering
+          // again would type the reply into whatever is running now.
+          if (replayingHistory && isTerminalProtocolReply(data)) return;
           onWriteRef.current(pane.id, data);
         });
         const bellDisposable = terminal.onBell(() => {
@@ -228,15 +277,45 @@ export function LiveTerminalPaneBody({
         // Fit before replaying cursor-addressed output; xterm defaults to 80×24.
         fitAndReport();
         const initialOutput = paneOutputRef.current;
-        terminal.write(initialOutput);
+        const unanswered = earlier
+          ? terminalOutputUpdate(
+              "",
+              initialOutput,
+              { generation: earlier.generation, start: 0, end: earlier.end },
+              cursorRef.current,
+            )
+          : undefined;
+        if (unanswered && !unanswered.reset) {
+          const history = initialOutput.slice(
+            0,
+            initialOutput.length - unanswered.data.length,
+          );
+          replayingHistory = true;
+          terminal.write(terminalModePrefix(modes, history) + history, () => {
+            replayingHistory = false;
+          });
+          terminal.write(unanswered.data);
+        } else {
+          terminal.write(initialOutput);
+        }
         renderedOutputRef.current = initialOutput;
         renderedCursorRef.current = cursorRef.current;
+        markParsed(cursorRef.current);
         scheduleFit();
         // Panel height often animates open after mount; refit shortly after.
         const lateFit = window.setTimeout(scheduleFit, 120);
         const lateFit2 = window.setTimeout(scheduleFit, 320);
 
         disposeTerminal = () => {
+          const parsed = parsedCursorRef.current;
+          if (parsed) {
+            rememberTerminalReplay(pane.id, {
+              generation: parsed.generation,
+              end: parsed.end,
+              modes,
+            });
+          }
+          stopTrackingModes();
           resizeObserver.disconnect();
           window.clearTimeout(retryTimer);
           host.removeEventListener("gyro-terminal-clear", clearTerminal);
@@ -269,6 +348,7 @@ export function LiveTerminalPaneBody({
       lastSizeRef.current = "";
       scheduleFitRef.current = undefined;
       renderedCursorRef.current = undefined;
+      parsedCursorRef.current = undefined;
     };
   }, [pane.id]);
 
@@ -302,6 +382,7 @@ export function LiveTerminalPaneBody({
       window.clearTimeout(paintTimer.current);
       paintTimer.current = undefined;
       terminal.reset();
+      modesRef.current.clear();
     }
     if (running && previousOutput && !update.reset && adaptive && outputPacer.delayed()) {
       pendingWrites.current.push(update.data);
@@ -309,10 +390,11 @@ export function LiveTerminalPaneBody({
     } else {
       flushOutput();
       terminal.write(update.data);
+      markParsed(pane.outputCursor);
     }
     renderedOutputRef.current = nextOutput;
     renderedCursorRef.current = pane.outputCursor;
-  }, [pane.output, pane.outputCursor, pane.status, flushOutput]);
+  }, [pane.output, pane.outputCursor, pane.status, flushOutput, markParsed]);
 
   useEffect(() => {
     if (terminalRef.current && hostRef.current) {
@@ -345,9 +427,13 @@ export function LiveTerminalPaneBody({
 
   useEffect(() => {
     const terminal = terminalRef.current;
-    if (terminal) {
-      terminal.options.theme = terminalThemeFor(theme);
-    }
+    if (!terminal) return undefined;
+    terminal.options.theme = terminalThemeFor(theme, hostRef.current);
+    // The document's theme attribute can change after this effect runs.
+    const frame = window.requestAnimationFrame(() => {
+      terminal.options.theme = terminalThemeFor(theme, hostRef.current);
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [theme]);
 
   return (
@@ -416,7 +502,17 @@ export function LiveTerminalPaneBody({
   );
 }
 
-function terminalThemeFor(theme: ResolvedTheme) {
+/** Contrast and inverse text must use the canvas the pane really sits on. */
+function terminalThemeFor(theme: ResolvedTheme, host: HTMLElement | null) {
+  const palette = terminalPalette(theme);
+  const canvas = host ? getComputedStyle(host).backgroundColor : "";
+  // Translucent or wide-gamut values are not usable as an xterm colour.
+  return /^rgb\(\d+, \d+, \d+\)$/.test(canvas)
+    ? { ...palette, background: canvas, cursorAccent: canvas }
+    : palette;
+}
+
+function terminalPalette(theme: ResolvedTheme) {
   if (theme === "light") {
     return {
       background: "#f5f5f5",

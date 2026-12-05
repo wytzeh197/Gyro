@@ -70,6 +70,17 @@ fn read_session_events_with_revision(
     full_history: bool,
     known_revision: Option<&str>,
 ) -> anyhow::Result<SessionEventsReadResult> {
+    // A run that died leaves its turn `running` and its text only in the
+    // checkpoint, so this chat keeps showing an answer that stops mid-way with
+    // nothing saying so. Recovery used to wait for the next launch; a read is
+    // the moment that stale state becomes visible, so settle it before the page
+    // is built — the repaired events belong to the answer being returned.
+    // Cheap on a healthy chat: one indexed lookup that finds no running turn.
+    if let Err(error) =
+        crate::providers::session_lifecycle::reconcile_chat_interrupted_turns(store, session_id)
+    {
+        eprintln!("could not settle an interrupted provider turn: {error}");
+    }
     let before = store.transcript_revision(session_id)?;
     if !full_history
         && known_revision == Some(before.as_str())

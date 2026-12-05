@@ -211,6 +211,8 @@ export type {
   GyroAccountSession,
   GyroAccountStatus,
   GitBranchCatalog,
+  GitFolderHead,
+  GitProjectBranchHeads,
   GitReviewAction,
   GitReviewActionId,
   GitReviewActionStatus,
@@ -494,13 +496,18 @@ export type {
   TerminalFailureSource,
   TerminalFileReference,
 } from "./terminal-failure";
-export { environmentActions, environmentFocus } from "./environment-actions";
+export {
+  environmentActions,
+  environmentFocus,
+  projectFolderBranches,
+} from "./environment-actions";
 export type {
   EnvironmentAction,
   EnvironmentActionId,
   EnvironmentActionIntent,
   EnvironmentFocus,
   EnvironmentFocusState,
+  ProjectFolderBranch,
 } from "./environment-actions";
 export {
   CLEAN_MACHINE_PRIMARY_PROVIDERS,
@@ -547,6 +554,7 @@ export {
   providerNeedsSignInRepair,
   PROVIDER_SIGN_IN_REJECTED_SUMMARY,
   providerSupportsUsage,
+  providerUsesPlanAllowance,
   providersForConfig,
   selectedModelLabel,
   selectedReasoningEffort,
@@ -753,6 +761,17 @@ export {
 } from "./update-state";
 export { ArtifactsPage } from "./artifacts/artifacts-page";
 export type { ArtifactsPageProps } from "./artifacts/artifacts-page";
+export { ProjectsPage } from "./projects/projects-page";
+export type { ProjectsPageProps } from "./projects/projects-page";
+export type { GyroProject, GyroProjectFile } from "./projects/model";
+export {
+  projectDraftKey,
+  projectFolderForPath,
+  projectForChat,
+  projectForSession,
+  projectIdFromDraftKey,
+  projectSessionRoots,
+} from "./projects/model";
 export type {
   ArtifactCanvasFormat,
   ArtifactDetailResponse,

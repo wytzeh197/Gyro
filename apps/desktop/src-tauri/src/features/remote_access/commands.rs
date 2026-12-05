@@ -81,6 +81,7 @@ pub(crate) enum LocalAction {
 #[tauri::command]
 pub(crate) async fn remote_access_status(app: tauri::AppHandle) -> Result<Value, String> {
     let runtime = app.state::<RemoteAccess>().runtime.lock().await.clone();
+    let identity_replaced = app.state::<RemoteAccess>().identity_replaced();
     tauri::async_runtime::spawn_blocking(move || {
         let disconnected_store;
         let (store, snapshot) = if let Some(runtime) = runtime.as_deref() {
@@ -119,6 +120,12 @@ pub(crate) async fn remote_access_status(app: tauri::AppHandle) -> Result<Value,
                 }),
             )
         };
+        // Session-scoped: it explains pairings that a start had to drop, and it
+        // is added here so both the live and the disconnected snapshot carry it.
+        let mut snapshot = snapshot;
+        if let Some(object) = snapshot.as_object_mut() {
+            object.insert("identityReplaced".into(), json!(identity_replaced));
+        }
         #[cfg(unix)]
         let snapshot = {
             let mut snapshot = snapshot;
@@ -134,6 +141,7 @@ pub(crate) async fn remote_access_status(app: tauri::AppHandle) -> Result<Value,
     .await
     .map_err(err)?
 }
+
 #[tauri::command]
 pub(crate) async fn remote_access_action(
     app: tauri::AppHandle,
@@ -181,7 +189,7 @@ pub(crate) async fn remote_access_action(
             if let Some(task) = runtime.terminal_task.get() {
                 task.abort();
             }
-            if let Some(listener) = runtime.provider_listener.get() {
+            for listener in runtime.provider_listener.get().into_iter().flatten() {
                 app.unlisten(*listener);
             }
             runtime.stop_ssh_hosting();
@@ -245,14 +253,14 @@ pub(crate) async fn remote_access_action(
             .disabled
             .store(false, std::sync::atomic::Ordering::SeqCst);
         drop(slot);
-        if let Err(error) = state.ensure_interactive(&app).await {
+        if let Err(error) = state.ensure(&app).await {
             if !previous.enabled {
                 let _ = tauri::async_runtime::spawn_blocking(move || {
                     store()?.save_settings(&previous).map_err(err)
                 })
                 .await;
-                let _ = app.emit("gyro://remote-access-changed", ());
             }
+            let _ = app.emit("gyro://remote-access-changed", ());
             return Err(error);
         }
         return Ok(Value::Null);
@@ -288,14 +296,9 @@ pub(crate) async fn remote_access_action(
         .await
         .map_err(err)?;
     }
-    let runtime = if matches!(
-        &request,
-        LocalAction::Invite | LocalAction::Pair { .. } | LocalAction::Approve { .. }
-    ) {
-        state.ensure_interactive(&app).await?
-    } else {
-        state.ensure(&app).await?
-    };
+    // Inviting and pairing need a running node, and every path that starts one
+    // resolves the same saved identity, and none of them can prompt.
+    let runtime = state.ensure(&app).await?;
     let node = runtime
         .node
         .get()

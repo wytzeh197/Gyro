@@ -58,6 +58,24 @@ export function annotationCropRect(
   return { x, y, width: right - x, height: bottom - y };
 }
 
+function annotationLabel(annotation: BrowserElementAnnotation) {
+  const source = annotation.source;
+  // Page-controlled text going into the draft: one line, bounded.
+  const where = [
+    source?.file &&
+      source.file +
+        (source.line
+          ? `:${source.line}${source.exact ? "" : " (approx.)"}`
+          : ""),
+    source?.components.length && `<${source.components[0]}>`,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .replace(/[\r\n]+/g, " ")
+    .slice(0, 300);
+  return `Browser annotation (${annotation.ref})${where ? ` in ${where}` : ""}`;
+}
+
 export async function prepareAnnotationCapture(
   annotation: BrowserElementAnnotation,
   source: string,
@@ -141,7 +159,8 @@ export async function requestBrowserAnnotation({
 > {
   try {
     const kind = action.slice("annotate-".length);
-    if (kind === "send") {
+    // "queue" saves the same crop and metadata as "send" but adds them to the draft.
+    if (kind === "send" || kind === "queue") {
       const captured = feedback?.annotationCapture;
       const comment = feedback?.comment.trim();
       if (
@@ -223,7 +242,12 @@ export async function requestBrowserAnnotation({
               : undefined,
         });
       }
-      return { attachments, message: comment.slice(0, 1000) };
+      return kind === "send"
+        ? { attachments, message: comment.slice(0, 1000) }
+        : {
+            attachments,
+            note: `${annotationLabel(captured.annotation)}: ${comment.slice(0, 1000)}`,
+          };
     }
     const options: Record<string, unknown> = {
       action: kind === "add" ? "validate" : kind,
@@ -281,7 +305,7 @@ export async function requestBrowserAnnotation({
         screenshotModelVisible: false,
       },
     };
-    const note = `Browser annotation (${annotation.ref}): ${comment}`;
+    const note = `${annotationLabel(annotation)}: ${comment}`;
     try {
       const attachment = await invoke<ChatAttachment>(
         "prepare_chat_attachment",

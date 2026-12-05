@@ -24,7 +24,7 @@ export function WorkspaceDefaultSettings({
           }
           value={mode}
           options={[
-            { value: "local", label: "Project folder" },
+            { value: "local", label: "This folder" },
             { value: "worktree", label: "Agent workspace" },
           ]}
         />

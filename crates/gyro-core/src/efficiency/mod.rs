@@ -161,7 +161,9 @@ impl Default for Config {
             experimental: false,
             profile: Profile::Standard,
             parallel_agents: false,
-            prices: Vec::new(),
+            // Bundled list rates, so a metered call has a number before anyone
+            // opens Settings. They are estimates; an appended snapshot wins.
+            prices: pricing::bundled_prices(),
             structured_evidence: true,
             cache_assembly: true,
             compact_tool_catalog: false,
@@ -203,6 +205,15 @@ pub struct HarnessRoute {
 }
 
 impl Config {
+    /// Fold the bundled list rates into this config.
+    ///
+    /// Load and save both call it: a config written before the bundled table
+    /// existed still prices its next call, and a Settings save that never saw
+    /// the table cannot drop it from the file.
+    pub fn adopt_bundled_prices(&mut self) -> usize {
+        pricing::adopt_bundled(&mut self.prices)
+    }
+
     pub fn tool_feedback_for(&self, provider: &str) -> bool {
         self.enabled
             && harness_upgrade_provider(provider)
@@ -214,13 +225,17 @@ impl Config {
                 })
     }
 
+    /// Grok is on unless its harness route says otherwise; the rest wait for the switch.
     pub fn checkpoint_recovery_for(&self, provider: &str) -> bool {
+        let grok = provider == "xai";
         self.enabled
-            && harness_upgrade_provider(provider)
+            && (grok || harness_upgrade_provider(provider))
             && self
                 .harness_routes
                 .get(provider)
-                .map_or(self.checkpoint_recovery, |route| route.checkpoint_recovery)
+                .map_or(self.checkpoint_recovery || grok, |route| {
+                    route.checkpoint_recovery
+                })
     }
 
     pub fn stable_prefix_for(&self, provider: &str) -> bool {
@@ -280,6 +295,25 @@ fn harness_upgrade_provider(provider: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn checkpoint_recovery_is_on_for_grok_by_default() {
+        let cfg = Config::default();
+        assert!(cfg.checkpoint_recovery_for("xai"));
+        assert!(!cfg.tool_feedback_for("xai"));
+        for other in ["openai", "anthropic", "kimi", "gemini"] {
+            assert!(!cfg.checkpoint_recovery_for(other), "{other}");
+        }
+        let mut opted_out = Config::default();
+        opted_out
+            .harness_routes
+            .insert("xai".into(), HarnessRoute::default());
+        assert!(!opted_out.checkpoint_recovery_for("xai"));
+        let off = Config {
+            enabled: false,
+            ..Config::default()
+        };
+        assert!(!off.checkpoint_recovery_for("xai"));
+    }
     #[test]
     fn defaults_preserve_selection() {
         assert!(!Config::default().policies());

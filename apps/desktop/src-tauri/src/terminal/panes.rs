@@ -127,9 +127,11 @@ pub(crate) async fn write_terminal_input(
 ) -> Result<TerminalPaneSnapshot, String> {
     crate::features::remote_access::require_local_terminal_control(&app, &pane_id)?;
     let manager = manager.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.write(&pane_id, &input).map_err(to_string))
-        .await
-        .map_err(|error| format!("terminal input worker failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.write_input(&pane_id, &input).map_err(to_string)
+    })
+    .await
+    .map_err(|error| format!("terminal input worker failed: {error}"))?
 }
 
 #[tauri::command]

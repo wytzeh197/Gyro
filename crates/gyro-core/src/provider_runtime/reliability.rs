@@ -62,6 +62,10 @@ pub fn is_transient_provider_error(error: &str) -> bool {
         || normalized.contains("eof while")
         || normalized.contains("unexpected eof")
         || normalized.contains("closed unexpectedly")
+        // How Node-based agent CLIs report the same network faults.
+        || ["econnreset", "etimedout", "socket hang up", "fetch failed", "connection error"]
+            .iter()
+            .any(|cause| normalized.contains(cause))
         || [
             "http 408", "http 429", "http 500", "http 502", "http 503", "http 504", "http 529",
         ]
@@ -78,6 +82,30 @@ fn kimi_subscription_denial_does_not_prompt_reauthentication() {
     let error = "Authentication required: 403 Your current subscription does not have access to Kimi Code right now.";
     assert_eq!(provider_failure_recovery(error).0, "provider-config");
     assert!(!is_transient_provider_error(error));
+}
+
+#[test]
+fn credential_storage_failures_do_not_ask_for_a_reconnect() {
+    // Both messages already name the cause and the one-time fix, so appending
+    // "reconnect this provider" would send the person down the wrong path.
+    for message in [
+        "Gyro cannot read the saved credential: macOS Keychain locked it to a previous Gyro build.",
+        "saved credentials were sealed for a different Mac, so they cannot be read here.",
+    ] {
+        assert_eq!(provider_failure_recovery(message), ("provider-config", ""));
+    }
+}
+
+#[test]
+fn agent_cli_network_faults_are_transient() {
+    for error in [
+        "API Error: Connection error.",
+        "request to https://api.anthropic.com failed, reason: read ECONNRESET",
+        "TypeError: fetch failed",
+        "socket hang up",
+    ] {
+        assert!(is_transient_provider_error(error), "{error}");
+    }
 }
 
 #[test]
@@ -406,6 +434,17 @@ pub fn provider_failure_recovery(error: &str) -> (&'static str, &'static str) {
             "provider-config",
             "Enable Kimi Code access for the signed-in account or choose another provider.",
         );
+    }
+    if normalized.contains("locked it to a previous gyro build") {
+        // The credential reader already named the cause and the one-time fix;
+        // adding a second sentence would only repeat it.
+        return ("provider-config", "");
+    }
+    if normalized.contains("sealed for a different mac") {
+        // Same rule for a vault restored from another Mac: the reader already
+        // said what happened and that re-entering the key fixes it, so
+        // "reconnect this provider" would be a second, wrong instruction.
+        return ("provider-config", "");
     }
     if normalized.contains("macos keychain") {
         // Skip a second copy when the reader already told the person to

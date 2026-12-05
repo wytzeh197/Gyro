@@ -5,6 +5,10 @@
     "workflow-empty-dark",
     "workflow-keyboard-focus",
     "workflow-editor-dark",
+    "workflow-starter-editor-dark",
+    "workflow-empty-light",
+    "workflow-empty-light-narrow",
+    "workflow-editor-light-narrow",
     "workflow-library-dark",
     "workflow-setup-dark",
     "workflow-queued-dark",
@@ -17,6 +21,7 @@
     "workflow-extraction-cancelled",
     "workflow-waiting-dark",
     "workflow-retry-inspection-dark",
+    "workflow-runs-attention-light",
     "workflow-attention-light",
     "workflow-unavailable"
   ]

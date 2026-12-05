@@ -127,6 +127,7 @@ pub fn run_openai_codex_chat(
         PromptTurn {
             resumed: can_resume,
             approvals_sent_separately: false,
+            standing_rules_sent_separately: false,
         },
     );
     let prompt = openai_codex_chat_prompt(
@@ -627,6 +628,7 @@ pub fn run_openai_codex_app_server_chat(
         PromptTurn {
             resumed: can_resume,
             approvals_sent_separately: true,
+            standing_rules_sent_separately: true,
         },
     );
     let prompt = openai_codex_chat_prompt(
@@ -692,9 +694,11 @@ pub fn run_openai_codex_app_server_chat(
             (stdin, messages, None)
         };
         let deadline = Instant::now() + Duration::from_secs(PROVIDER_CHAT_MAX_RUNTIME_SECS);
-        let approval_instructions = provider_approval_instructions(request).join("\n");
-        let approval_instructions =
-            (!approval_instructions.is_empty()).then_some(approval_instructions);
+        // Developer instructions survive Codex's compaction; the prompt prefix does not.
+        let mut approval_instructions = provider_approval_instructions(request);
+        let standing_rules = crate::provider_runtime::prompts::standing_rules(&request.mode);
+        approval_instructions.push(&standing_rules);
+        let approval_instructions = Some(approval_instructions.join("\n"));
         let (approval_policy, sandbox_mode, sandbox_policy) = codex_app_server_policy(
             &request.mode,
             request.require_command_approval,
@@ -854,7 +858,7 @@ pub fn run_openai_codex_app_server_chat(
         let mut response_text_truncated = false;
         timing::mark(TimingStage::PromptSent);
         let mut commentary_stream = CodexAppServerCommentaryStream::new();
-        let mut completed_message = String::new();
+        let mut reply = CodexTurnReply::default();
         let mut activities = Vec::new();
         let mut completed_activity_ids = HashSet::new();
         let mut patches = HashMap::<String, serde_json::Value>::new();
@@ -863,8 +867,6 @@ pub fn run_openai_codex_app_server_chat(
         let mut provider_turn_id = None;
         let mut turn_started = false;
         let mut capacity_wait = None;
-        let mut protocol_messages = 0usize;
-        let mut protocol_bytes = 0usize;
         loop {
             if host.is_cancelled(&request.session_id) {
                 anyhow::bail!("{}", host.stop_message(&request.session_id));
@@ -903,14 +905,9 @@ pub fn run_openai_codex_app_server_chat(
                     anyhow::bail!("Codex app server disconnected")
                 }
             };
-            protocol_messages = protocol_messages.saturating_add(1);
-            protocol_bytes =
-                protocol_bytes.saturating_add(crate::json_bytes::serialized_json_bytes(&message)?);
-            if protocol_messages > MAX_CODEX_APP_SERVER_PROTOCOL_MESSAGES
-                || protocol_bytes > MAX_CODEX_APP_SERVER_PROTOCOL_BYTES
-            {
-                anyhow::bail!("Codex app server exceeded its protocol activity budget");
-            }
+            // No per-turn message total: a healthy multi-hour turn streams far
+            // more deltas than any fixed count. Frame size and the queue bound
+            // memory; max runtime and Stop bound a child that never ends.
             let method = message.get("method").and_then(serde_json::Value::as_str);
             let params = &message["params"];
             if method.is_some()
@@ -1126,8 +1123,10 @@ pub fn run_openai_codex_app_server_chat(
                                 let text = item.get("text").and_then(serde_json::Value::as_str);
                                 if let Some(text) = text {
                                     publish_streamed_session_title(host, request, text, true);
-                                    completed_message =
-                                        truncate_chars(text, MAX_CHAT_RESPONSE_CHARS);
+                                    reply.record(
+                                        item.get("phase").and_then(serde_json::Value::as_str),
+                                        text,
+                                    );
                                 }
                                 commentary_stream.complete_message(
                                     &mut activities,
@@ -1228,6 +1227,7 @@ pub fn run_openai_codex_app_server_chat(
         if !turn_started {
             anyhow::bail!("Codex did not start the requested turn");
         }
+        let completed_message = reply.text();
         let response = sanitize_provider_chat_response(if completed_message.trim().is_empty() {
             response_text.trim()
         } else {
@@ -1308,6 +1308,43 @@ pub fn run_openai_codex_app_server_chat(
         }
     }
     result
+}
+
+/// The turn's reply, read from the agent messages Codex reports as complete.
+///
+/// `agentMessage` carries progress narration as well as the answer, and Codex
+/// labels each message with a phase. Keeping whichever message finished last
+/// meant a model that narrated once more after answering ended the turn with
+/// that narration: the app loaded the end message and showed a different
+/// message than the one the person had watched stream. The message the provider
+/// calls the final answer wins; a message with no phase (older builds) keeps the
+/// previous last-message behavior, and a turn that only reports progress falls
+/// back to the last of those rather than losing its text.
+#[derive(Default)]
+struct CodexTurnReply {
+    final_answer: Option<String>,
+    unphased: Option<String>,
+    last: Option<String>,
+}
+
+impl CodexTurnReply {
+    fn record(&mut self, phase: Option<&str>, text: &str) {
+        let text = truncate_chars(text, MAX_CHAT_RESPONSE_CHARS);
+        match phase {
+            Some("final_answer") => self.final_answer = Some(text.clone()),
+            Some(_) => {}
+            None => self.unphased = Some(text.clone()),
+        }
+        self.last = Some(text);
+    }
+
+    fn text(&self) -> &str {
+        self.final_answer
+            .as_deref()
+            .or(self.unphased.as_deref())
+            .or(self.last.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 fn codex_message_matches_turn(
@@ -1944,6 +1981,52 @@ mod launch_tests {
 }
 
 #[cfg(test)]
+mod agent_message_tests {
+    use super::CodexTurnReply;
+
+    #[test]
+    fn a_progress_note_after_the_answer_does_not_become_the_reply() {
+        let mut reply = CodexTurnReply::default();
+        reply.record(Some("final_answer"), "Capped the retry loop; 12 tests pass.");
+        reply.record(Some("commentary"), "Let me verify the build compiles.");
+        reply.record(Some("partial_answer"), "The build comp");
+        assert_eq!(reply.text(), "Capped the retry loop; 12 tests pass.");
+    }
+
+    #[test]
+    fn the_last_marked_answer_wins() {
+        let mut reply = CodexTurnReply::default();
+        reply.record(Some("final_answer"), "First pass.");
+        reply.record(Some("final_answer"), "Second pass.");
+        assert_eq!(reply.text(), "Second pass.");
+    }
+
+    #[test]
+    fn a_provider_without_phases_keeps_the_last_message() {
+        let mut reply = CodexTurnReply::default();
+        reply.record(None, "Looking at retry.rs.");
+        reply.record(None, "Fixed it.");
+        assert_eq!(reply.text(), "Fixed it.");
+    }
+
+    #[test]
+    fn progress_only_turns_still_answer_with_the_last_message() {
+        let mut reply = CodexTurnReply::default();
+        reply.record(Some("commentary"), "Reading the retry loop.");
+        reply.record(Some("commentary"), "Running the tests now.");
+        assert_eq!(reply.text(), "Running the tests now.");
+    }
+
+    #[test]
+    fn an_unmarked_message_cannot_replace_a_marked_answer() {
+        let mut reply = CodexTurnReply::default();
+        reply.record(Some("final_answer"), "The parser handles it.");
+        reply.record(None, "Progress without a phase.");
+        assert_eq!(reply.text(), "The parser handles it.");
+    }
+}
+
+#[cfg(test)]
 mod command_failure_tests {
     use super::*;
 
@@ -2519,9 +2602,11 @@ while IFS= read -r line; do
       ;;
     *'"method":"thread/start"'*)
       printf 't' >> threads
+      printf '%s\n' "$line" >> thread-requests
       printf '%s\n' '{"id":2,"result":{"thread":{"id":"warm-thread"}}}'
       ;;
     *'"method":"thread/resume"'*)
+      printf '%s\n' "$line" >> thread-requests
       if test -f wrong-resume; then
         printf '%s\n' '{"id":2,"result":{"thread":{"id":"unrelated-thread"}}}'
       else
@@ -2529,6 +2614,7 @@ while IFS= read -r line; do
       fi
       ;;
     *'"method":"turn/start"'*)
+      printf '%s\n' "$line" >> turn-requests
       n=0
       test ! -f prompts || n=$(cat prompts)
       n=$((n + 1))
@@ -2537,7 +2623,8 @@ while IFS= read -r line; do
       test -n "$req_id" || req_id=3
       printf '%s\n' '{"id":'"$req_id"',"result":{"turn":{"id":"turn-'"$n"'"}}}'
       printf '%s\n' '{"method":"item/agentMessage/delta","params":{"threadId":"foreign-thread","turnId":"turn-'"$n"'","delta":"wrong thread"}}'
-      printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"warm-'"$n"'"}}}'
+      printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"warm-'"$n"'","phase":"final_answer"}}}'
+      printf '%s\n' '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"verifying warm-'"$n"'","phase":"commentary"}}}'
       printf '%s\n' '{"method":"item/completed","params":{"threadId":"warm-thread","turnId":"previous-turn","item":{"type":"agentMessage","text":"wrong turn"}}}'
       printf '%s\n' '{"method":"turn/completed","params":{"turn":{"id":"turn-'"$n"'","status":"completed"}}}'
       ;;
@@ -2575,12 +2662,30 @@ done
                 &mut attempt,
             )
         };
+        // The fake server answers and then reports a progress note, the shape
+        // that used to replace a finished answer with its own narration.
         let first = ask(&host, "gpt-test", None).expect("first codex turn");
         assert_eq!(first.response, "warm-1");
         assert!(!first.resumed);
         let second = ask(&host, "gpt-test", None).expect("warm codex follow-up");
         assert_eq!(second.response, "warm-2");
         assert!(second.resumed);
+        // The standing rules ride in developer instructions, which survive
+        // Codex's compaction, and are not repeated in the prompt.
+        let threads = std::fs::read_to_string(workspace.join("thread-requests")).unwrap();
+        let turns = std::fs::read_to_string(workspace.join("turn-requests")).unwrap();
+        for rule in [
+            crate::provider_runtime::prompts::SHORT_REPLY_INSTRUCTION,
+            crate::provider_runtime::prompts::LEAN_CODE_INSTRUCTION,
+        ] {
+            let json = serde_json::to_string(rule).unwrap();
+            let json = json.trim_matches('"');
+            assert!(
+                threads.contains(json),
+                "developer instructions lack {rule:?}"
+            );
+            assert!(!turns.contains(json), "prompt repeats {rule:?}");
+        }
         assert_eq!(
             std::fs::read_to_string(workspace.join("inits")).unwrap(),
             "i"

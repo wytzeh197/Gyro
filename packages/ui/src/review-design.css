@@ -40,13 +40,52 @@
   min-width: 0;
   flex: 1;
 }
-.gyro-comparison-review .gyro-review-identity > strong {
+.gyro-comparison-review .gyro-review-identity > strong,
+.gyro-review-identity-file > strong {
   color: var(--gyro-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--gyro-font-support);
   font-weight: 500;
+}
+.gyro-review-identity-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gyro-review-identity-file > svg {
+  flex: none;
+  color: var(--gyro-file-tone, var(--gyro-muted));
+}
+.gyro-review-identity-file > em {
+  flex: none;
+}
+.gyro-comparison-review .gyro-review-identity-file > strong {
+  display: flex;
+  min-width: 0;
+}
+.gyro-review-identity-file .gyro-review-path-folder {
+  flex: 0 1000 auto;
+  color: var(--gyro-muted);
+  font-weight: 400;
+}
+/* The name shrinks only once its folders are gone. */
+.gyro-review-path-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Folders lose their start, so the part nearest the file stays readable. */
+.gyro-review-path-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
 }
 .gyro-comparison-review .gyro-review-identity > span {
   display: flex;
@@ -69,7 +108,9 @@
   .gyro-review-scope.has-check-action .gyro-review-identity {
     display: contents;
   }
-  .gyro-review-scope.has-check-action .gyro-review-identity > strong {
+  .gyro-review-scope.has-check-action
+    .gyro-review-identity
+    > :is(strong, .gyro-review-identity-file) {
     grid-column: 1 / -1;
   }
 }
@@ -253,11 +294,48 @@
   overflow: auto;
 }
 .gyro-plain-diff .gyro-plain-diff-hunk > header {
-  padding: 7px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
   background: color-mix(in srgb, var(--gyro-muted) 7%, var(--gyro-pane));
   border-block: 1px solid var(--gyro-border-soft);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+}
+.gyro-plain-diff .gyro-plain-diff-hunk:first-child > header {
+  border-top: 0;
+}
+.gyro-plain-diff .gyro-plain-diff-hunk-label {
+  display: flex;
+  align-items: baseline;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--gyro-font-sans);
+  font-size: var(--gyro-font-caption);
+}
+.gyro-plain-diff-hunk-label > strong {
+  flex: none;
+  color: var(--gyro-text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.gyro-plain-diff-hunk-label > code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gyro-muted);
+  font-family: var(--gyro-font-mono);
+  font-size: var(--gyro-font-tiny);
+}
+.gyro-diff-word {
+  border-radius: 2px;
+}
+.gyro-diff-line.is-added .gyro-diff-word {
+  background: color-mix(in srgb, var(--gyro-success) 26%, transparent);
+}
+.gyro-diff-line.is-removed .gyro-diff-word {
+  background: color-mix(in srgb, var(--gyro-danger) 26%, transparent);
 }
 .gyro-plain-diff .gyro-plain-diff-hunk .gyro-diff-line {
   grid-template-columns: 42px 42px 20px minmax(0, 1fr);
@@ -295,11 +373,6 @@
 .gyro-plain-diff .gyro-diff-line.is-removed > .gyro-diff-line-marker {
   color: var(--gyro-danger);
 }
-.gyro-plain-diff > .gyro-plain-diff-actions {
-  flex: 0 0 auto;
-  padding: 8px 12px;
-  border-top: 1px solid var(--gyro-border-soft);
-}
 .gyro-plain-diff:not(.is-wrapped) .gyro-plain-diff-hunk {
   width: max-content;
   min-width: 100%;
@@ -308,16 +381,29 @@
   white-space: pre;
   overflow-wrap: normal;
 }
-.gyro-plain-diff-toolbar > .gyro-review-wrap-toggle {
+.gyro-plain-diff-tools {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+.gyro-plain-diff-tools > button {
+  display: grid;
+  place-items: center;
+  width: max(26px, calc(26px * var(--gyro-ui-scale, 1)));
+  height: max(26px, calc(26px * var(--gyro-ui-scale, 1)));
+  padding: 0;
   background: transparent;
-  border: 1px solid var(--gyro-border-soft);
+  border: 0;
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-muted);
   cursor: pointer;
-  font: inherit;
-  padding: 4px 8px;
 }
-.gyro-review-wrap-toggle[aria-pressed="true"] {
+.gyro-plain-diff-tools > button:hover {
+  background: var(--gyro-control-hover);
+  color: var(--gyro-text);
+}
+.gyro-plain-diff-tools > .gyro-review-wrap-toggle[aria-pressed="true"] {
   color: var(--gyro-accent);
   background: color-mix(in srgb, var(--gyro-accent) 10%, transparent);
 }
@@ -328,7 +414,7 @@
 
 /* One toolbar row: what is compared and how much, then its controls. */
 .gyro-plain-diff-toolbar > .gyro-plain-diff-summary {
-  flex: 1 1 auto;
+  flex: 1 1 120px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -342,4 +428,61 @@
   display: inline-flex;
   flex-wrap: nowrap;
   gap: 6px;
+}
+@container gyro-review (max-width: 440px) {
+  /* Name and tools share the first row; two pickers take the next. */
+  .gyro-plain-diff-toolbar > .gyro-recorded-diff-controls:has(> :nth-child(2)) {
+    order: 1;
+    flex: 1 0 100%;
+  }
+}
+@container gyro-review (max-width: 360px) {
+  .gyro-plain-diff-toolbar > .gyro-recorded-diff-controls {
+    order: 1;
+    flex: 1 0 100%;
+  }
+}
+/* Proposed changes use the same file rows as the comparison navigator. */
+.gyro-diff-review
+  .gyro-diff-tree
+  :is(.gyro-diff-tree-file, .gyro-diff-tree-directory) {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-standard);
+  width: 100%;
+  min-height: max(28px, calc(28px * var(--gyro-ui-scale, 1)));
+  padding-block: var(--gyro-space-compact);
+  padding-right: var(--gyro-space-standard);
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  box-shadow: none;
+  font: var(--gyro-font-micro) var(--gyro-font-sans);
+}
+.gyro-diff-review .gyro-diff-tree .gyro-diff-tree-file {
+  color: var(--gyro-text);
+}
+.gyro-diff-review .gyro-diff-tree .gyro-diff-tree-file.is-active {
+  background: var(--gyro-accent-soft);
+}
+.gyro-diff-review .gyro-diff-tree button > svg {
+  flex: none;
+}
+.gyro-diff-review .gyro-diff-tree button > span {
+  flex: 1;
+  min-width: 0;
+}
+.gyro-diff-review .gyro-diff-tree button > small {
+  flex: none;
+  color: var(--gyro-muted);
+  font-size: var(--gyro-font-caption);
+  font-variant-numeric: tabular-nums;
+}
+.gyro-diff-tree-file em {
+  font-style: normal;
+}
+.gyro-diff-tree-file em.is-added {
+  color: var(--gyro-success);
+}
+.gyro-diff-tree-file em.is-removed {
+  color: var(--gyro-danger);
 }

@@ -163,8 +163,14 @@ if not args.live:
 assert 0 < args.max_cost_usd <= 1, "This verification is authorized for at most USD 1"
 assert 0 <= args.spent_before_usd < args.max_cost_usd
 assert not args.output.exists(), "Use a new report path; never erase previous spending evidence"
-secrets = json.loads((Path.home() / "Library/Application Support/Gyro/secrets.json").read_text())
-key = secrets["entries"]["provider:deepseek"]
+# Gyro's secrets.json is sealed with AES-256-GCM (docs/credential-storage.md),
+# so it is no longer plaintext JSON. Take the key from the environment instead.
+key = os.environ.get("GYRO_DEEPSEEK_KEY", "").strip()
+if not key:
+    raise SystemExit(
+        "Set GYRO_DEEPSEEK_KEY to the DeepSeek key; Gyro's secrets.json is sealed "
+        "and cannot be read by this script."
+    )
 assert key
 try:
     for model in rates:
