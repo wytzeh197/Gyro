@@ -3,7 +3,7 @@ export { reconcileGitPreparation, hasOnlyGitWarnings } from "./workspace-prepara
 export { applyGoogleModelDiscovery } from "./google-models";
 export { githubSetupStep, type GithubSetupAction, type GithubSetupStep } from "./github-setup";
 export { ProjectMemoryPanel } from "./project-memory/panel";
-export type { ProjectMemoryRuntime, MemorySnapshot, MemoryEntry, MemoryDraft, MemorySettings, MemoryReceipt, MemoryCandidate } from "./project-memory/types";
+export type { ProjectInstructions, ProjectMemoryRuntime, MemorySnapshot, MemoryEntry, MemoryDraft, MemorySettings, MemoryReceipt, MemoryCandidate } from "./project-memory/types";
 export type { GoogleModelDiscovery } from "./google-models";
 export type { ChatEnvironmentRemote } from "./chat-environment-card";
 export {
@@ -475,6 +475,17 @@ export {
 } from "./source-control-stats";
 export type { SourceControlTotals } from "./source-control-stats";
 export { isSplitChatLayout, resolveBrowserReveal } from "./browser-reveal";
+export { resolveCanvasReveal } from "./canvas-reveal";
+export type {
+  CanvasRevealDecision,
+  CanvasRevealReason,
+  CanvasRevealRequest,
+} from "./canvas-reveal";
+export {
+  CHAT_CANVAS_LINK_SCHEME,
+  chatCanvasLinkId,
+  chatCanvasLinkPattern,
+} from "./chat-canvas-links";
 export type {
   BrowserRevealDecision,
   BrowserRevealReason,

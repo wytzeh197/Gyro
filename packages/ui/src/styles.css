@@ -8164,6 +8164,57 @@ textarea:focus-visible {
   right: 2px;
 }
 
+.gyro-explorer-folder-switcher {
+  align-items: center;
+  background: var(--gyro-sidebar);
+  border: 0;
+  border-radius: var(--gyro-radius-sm);
+  box-shadow: none;
+  box-sizing: border-box;
+  color: var(--gyro-text);
+  cursor: default;
+  display: flex;
+  font: inherit;
+  font-weight: 500;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  padding: 2px 6px 2px 8px;
+  position: sticky;
+  text-align: left;
+  top: 0;
+  width: 100%;
+  z-index: 2;
+}
+
+.gyro-explorer-folder-switcher-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-explorer-folder-switcher-mark {
+  color: var(--gyro-muted);
+  display: inline-flex;
+  flex: none;
+}
+
+.gyro-explorer-folder-switcher-chevron {
+  color: var(--gyro-faint);
+  flex: none;
+}
+
+.gyro-explorer-folder-switcher:hover,
+.gyro-explorer-folder-switcher[data-popup-open] {
+  background: color-mix(in srgb, var(--gyro-text) 6%, transparent);
+}
+
+.gyro-popup__item.is-current .gyro-popup__shortcut {
+  color: var(--gyro-accent);
+}
+
 .gyro-sidebar-explorer-row {
   border-radius: var(--gyro-radius-xs);
   gap: 4px;
@@ -15840,7 +15891,6 @@ button.gyro-settings-row em::after {
   color: var(--gyro-text);
   font-size: var(--gyro-font-micro);
   font-weight: 600;
-  text-transform: capitalize;
 }
 
 .gyro-capability-activity span,
@@ -27859,4 +27909,12 @@ textarea:focus-visible,
 .gyro-workspace-tool-launcher > button:focus-visible {
   outline: 2px solid var(--gyro-accent);
   outline-offset: -2px;
+}
+
+/* Off-screen turns skip style, layout and paint, so typing and streaming in a
+   long chat don't restyle the whole history. `auto` keeps each turn's last
+   real height once it has rendered. */
+.gyro-chat-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }

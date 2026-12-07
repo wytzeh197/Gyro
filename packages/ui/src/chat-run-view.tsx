@@ -1,6 +1,15 @@
 import type { TurnReview } from "./code-reviews/turn-progress";
 import { reviewIsActive } from "./code-reviews/types";
-import { type ReactNode, useContext, useEffect, useId, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   Book,
   Send,
@@ -46,6 +55,7 @@ import {
 import type {
   RunModel,
   RunPhase,
+  RunSegment,
   RunStep,
   WorkGroup,
   WorkItem,
@@ -58,6 +68,7 @@ import {
   WorkspacePathUndoContext,
 } from "./workspace-path-undo";
 import { MotionDisclosure } from "./motion-disclosure";
+import { ChatFileCard } from "./chat-file-card";
 
 /**
  * The run rail: a timestamp-free working summary.
@@ -187,6 +198,19 @@ export function ChatRun({
   layout = "segments",
 }: ChatRunProps) {
   const timelineId = useId();
+  // Stable stand-ins for the host's callbacks, so finished segments can skip
+  // re-rendering while the live tail streams, yet still call the latest handler.
+  const latest = useRef({ onOpenChanges, renderAsk, renderSay });
+  latest.current = { onOpenChanges, renderAsk, renderSay };
+  const openChanges = useCallback(() => latest.current.onOpenChanges?.(), []);
+  const say = useCallback(
+    (text: string) => latest.current.renderSay?.(text) ?? text,
+    [],
+  );
+  const ask = useCallback(
+    (event: SessionEvent) => latest.current.renderAsk?.(event),
+    [],
+  );
   const retryState = useContext(ChatRetryContext);
   const isProblem =
     model.phase.name === "failed" || model.phase.name === "interrupted";
@@ -322,73 +346,16 @@ export function ChatRun({
       <MotionDisclosure open={showSteps && showRail}>
         <ol aria-label="Work timeline" className="gyro-run-rail" id={timelineId}>
           {isSegments
-            ? segments.map((segment) => {
-                if (segment.kind === "say") {
-                  return (
-                    <li
-                      className="gyro-run-row-item gyro-run-say-item"
-                      key={segment.id}
-                    >
-                      <RunRow renderSay={renderSay} step={segment.step} />
-                    </li>
-                  );
-                }
-                if (segment.kind === "ask") {
-                  return (
-                    <li
-                      className={
-                        renderAsk
-                          ? "gyro-run-row-item gyro-run-approval-item"
-                          : "gyro-run-row-item"
-                      }
-                      key={segment.id}
-                    >
-                      {renderAsk ? (
-                        renderAsk(segment.step.event)
-                      ) : (
-                        <RunRow step={segment.step} />
-                      )}
-                    </li>
-                  );
-                }
-                const calls = segmentWorkSteps(segment.steps);
-                if (calls.length === 0) {
-                  return null;
-                }
-                const { summarized, visible } = partitionSegmentCalls(calls);
-                // With nothing finished to summarize, the failures speak for
-                // themselves: "Tool calls · 1 failed" would only hide them.
-                const onlyFailures =
-                  summarized.length > 0 &&
-                  summarized.every((call) => call.item.status === "failed");
-                return (
-                  <li
-                    className="gyro-run-row-item gyro-run-segment-item"
-                    key={segment.id}
-                  >
-                    {onlyFailures ? (
-                      <RunCalls
-                        aggregateFileStats={aggregateFileStats}
-                        calls={summarized}
-                        onOpenChanges={onOpenChanges}
-                      />
-                    ) : summarized.length > 0 ? (
-                      <RunSegmentSummary
-                        aggregateFileStats={aggregateFileStats}
-                        calls={summarized}
-                        onOpenChanges={onOpenChanges}
-                      />
-                    ) : null}
-                    {visible.length > 0 ? (
-                      <RunCalls
-                        aggregateFileStats={aggregateFileStats}
-                        calls={visible}
-                        onOpenChanges={onOpenChanges}
-                      />
-                    ) : null}
-                  </li>
-                );
-              })
+            ? segments.map((segment) => (
+                <RunSegmentItem
+                  aggregateFileStats={aggregateFileStats}
+                  key={segment.id}
+                  onOpenChanges={onOpenChanges ? openChanges : undefined}
+                  renderAsk={renderAsk ? ask : undefined}
+                  renderSay={renderSay ? say : undefined}
+                  segment={segment}
+                />
+              ))
             : null}
           {!isSegments
             ? displaySteps.map((step) => {
@@ -500,6 +467,124 @@ export function ChatRun({
         />
       ) : null}
     </div>
+  );
+}
+
+type RunSegmentItemProps = {
+  aggregateFileStats?: FileStats;
+  onOpenChanges?: () => void;
+  renderAsk?: (event: SessionEvent) => ReactNode;
+  renderSay?: (text: string) => ReactNode;
+  segment: RunSegment;
+};
+
+/**
+ * One say, ask or work stretch. Memoized: a run streams many updates a second,
+ * and only its tail changes, so settled stretches above it skip the render.
+ */
+const RunSegmentItem = memo(function RunSegmentItem({
+  aggregateFileStats,
+  onOpenChanges,
+  renderAsk,
+  renderSay,
+  segment,
+}: RunSegmentItemProps) {
+  if (segment.kind === "say") {
+    return (
+      <li className="gyro-run-row-item gyro-run-say-item">
+        <RunRow renderSay={renderSay} step={segment.step} />
+      </li>
+    );
+  }
+  if (segment.kind === "ask") {
+    return (
+      <li
+        className={
+          renderAsk
+            ? "gyro-run-row-item gyro-run-approval-item"
+            : "gyro-run-row-item"
+        }
+      >
+        {renderAsk ? renderAsk(segment.step.event) : <RunRow step={segment.step} />}
+      </li>
+    );
+  }
+  const calls = segmentWorkSteps(segment.steps);
+  if (calls.length === 0) {
+    return null;
+  }
+  const { summarized, visible } = partitionSegmentCalls(calls);
+  // With nothing finished to summarize, the failures speak for
+  // themselves: "Tool calls · 1 failed" would only hide them.
+  const onlyFailures =
+    summarized.length > 0 &&
+    summarized.every((call) => call.item.status === "failed");
+  return (
+    <li className="gyro-run-row-item gyro-run-segment-item">
+      {onlyFailures ? (
+        <RunCalls
+          aggregateFileStats={aggregateFileStats}
+          calls={summarized}
+          onOpenChanges={onOpenChanges}
+        />
+      ) : summarized.length > 0 ? (
+        <RunSegmentSummary
+          aggregateFileStats={aggregateFileStats}
+          calls={summarized}
+          onOpenChanges={onOpenChanges}
+        />
+      ) : null}
+      {visible.length > 0 ? (
+        <RunCalls
+          aggregateFileStats={aggregateFileStats}
+          calls={visible}
+          onOpenChanges={onOpenChanges}
+        />
+      ) : null}
+    </li>
+  );
+}, sameSegmentProps);
+
+/**
+ * The run model is rebuilt from events on every update, so step objects are new
+ * each time; compare what they say instead. Approvals always re-render: their
+ * buttons draw state the host keeps outside the event.
+ */
+function sameSegmentProps(a: RunSegmentItemProps, b: RunSegmentItemProps) {
+  if (
+    a.onOpenChanges !== b.onOpenChanges ||
+    a.renderAsk !== b.renderAsk ||
+    a.renderSay !== b.renderSay ||
+    a.aggregateFileStats?.additions !== b.aggregateFileStats?.additions ||
+    a.aggregateFileStats?.deletions !== b.aggregateFileStats?.deletions
+  ) {
+    return false;
+  }
+  const [x, y] = [a.segment, b.segment];
+  if (x.kind === "say" && y.kind === "say") return x.step.text === y.step.text;
+  if (x.kind !== "work" || y.kind !== "work") return false;
+  return (
+    x.steps.length === y.steps.length &&
+    x.steps.every((step, index) => sameRecord(step, y.steps[index]))
+  );
+}
+
+/** Field-by-field equality, two levels into nested records such as a step's item. */
+function sameRecord(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || depth > 2) {
+    return false;
+  }
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) =>
+      sameRecord(
+        (a as Record<string, unknown>)[key],
+        (b as Record<string, unknown>)[key],
+        depth + 1,
+      ),
+    )
   );
 }
 
@@ -625,6 +710,7 @@ function RunSegmentSummary({
   const { lead, failed } = summarizeSegment(calls);
   const completedCalls = calls.filter((step) => step.item.status === "done");
   const lineStats = segmentLineStats(completedCalls);
+  const image = completedCalls.map((step) => runImagePath(step.item)).filter(Boolean).pop();
   const className = [
     "gyro-run-segment",
     isExpanded ? "is-expanded" : "",
@@ -632,8 +718,7 @@ function RunSegmentSummary({
   ]
     .filter(Boolean)
     .join(" ");
-  return (
-    <div className={className}>
+  const toggle = (
       <button
         aria-controls={isExpanded ? detailsId : undefined}
         aria-expanded={isExpanded}
@@ -661,6 +746,18 @@ function RunSegmentSummary({
           <span className="gyro-run-segment-failed">{failed} failed</span>
         ) : null}
       </button>
+  );
+  return (
+    <div className={className}>
+      {/* The tile is its own button, so it sits beside the toggle, never inside it. */}
+      {image && !isExpanded ? (
+        <div className="gyro-run-segment-head">
+          {toggle}
+          <RunImageTile path={image} />
+        </div>
+      ) : (
+        toggle
+      )}
       <MotionDisclosure open={isExpanded}>
         <div id={detailsId}>
           <RunCalls
@@ -778,6 +875,7 @@ function RunCallRow({
         </span>
       ) : null}
       {elapsed ? <span className="gyro-run-call-meta">{elapsed}</span> : null}
+      {runImagePath(item) ? <RunImageTile path={runImagePath(item)!} /> : null}
       {item.status === "failed" ? (
         <span className="gyro-run-call-meta is-failed">
           {exitCode ? `Failed · exit ${exitCode}` : "Failed"}
@@ -839,6 +937,25 @@ function RunCallRow({
       {row}
       <PathUndoButton file={file} />
     </div>
+  );
+}
+
+/** A finished look at an image, such as a screenshot: only then is there a file to show. */
+function runImagePath(item: WorkItem) {
+  return item.kind === "read" && item.media === "image" && item.status === "done"
+    ? item.path
+    : undefined;
+}
+
+/** A small preview of an image the agent looked at; it opens the shared preview dialog. */
+function RunImageTile({ path }: { path: string }) {
+  return (
+    <span className="gyro-run-image">
+      <ChatFileCard
+        file={{ target: path, name: path.split("/").pop() || "image", kind: "image", local: true }}
+        variant="tile"
+      />
+    </span>
   );
 }
 

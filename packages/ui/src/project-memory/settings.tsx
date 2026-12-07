@@ -52,6 +52,24 @@ export function ProjectMemorySettings({
         Suggest durable user decisions
       </label>
       <label>
+        <input
+          type="checkbox"
+          checked={snapshot.settings.agentsFile}
+          disabled={saving}
+          onChange={(event) =>
+            void run(
+              () =>
+                runtime.settings(snapshot.rootId, {
+                  ...snapshot.settings,
+                  agentsFile: event.target.checked,
+                }),
+              "Memory settings saved",
+            )
+          }
+        />
+        Send AGENTS.md to Gyro's own API models (up to 16 KB)
+      </label>
+      <label>
         Memory budget
         <select
           aria-label="Memory context budget"

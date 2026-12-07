@@ -125,7 +125,7 @@
 
 .gyro-projects-hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: var(--gyro-space-comfortable);
   padding-top: var(--gyro-space-section);
@@ -199,6 +199,27 @@
   transform: translateY(-1px);
 }
 
+/* Trailing tile: makes room for the next project right in the grid. */
+.gyro-project-card.is-new {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gyro-space-compact);
+  min-height: 7.5rem;
+  border-style: dashed;
+  border-color: var(--gyro-border);
+  background: transparent;
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-sm);
+  font-weight: var(--gyro-weight-medium);
+}
+
+.gyro-project-card.is-new:hover {
+  border-color: var(--gyro-border-strong);
+  background: var(--gyro-surface);
+  color: var(--gyro-text-primary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gyro-project-card {
     transition: none;
@@ -231,6 +252,17 @@
   font-weight: var(--gyro-weight-semibold);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* The instructions' opening lines tell projects apart at a glance. */
+.gyro-project-card-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-sm);
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .gyro-project-card-chips {

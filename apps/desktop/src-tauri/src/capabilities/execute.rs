@@ -2421,6 +2421,11 @@ fn handle_desktop_provider_capability_request_inner(
         CapabilityStatus::Running,
         &if request.capability_id == CapabilityId::TerminalWait {
             "Waiting for command to finish".into()
+        } else if let (CapabilityId::WorkspaceRunCommand, Some(CommandEditCall::Command(command))) =
+            (request.capability_id, command_edit_call(request))
+        {
+            // The run rail shows this while the command runs, so it names the command itself.
+            command
         } else {
             format!("Running {}", request.capability_id)
         },

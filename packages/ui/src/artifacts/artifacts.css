@@ -92,7 +92,7 @@
 }
 
 .gyro-artifacts-ghost-select:focus-visible,
-.gyro-artifacts-filter-select:focus-visible,
+.gyro-artifacts-sort-select:focus-visible,
 .gyro-artifact-card:focus-visible,
 .gyro-artifact-index-row:focus-visible,
 .gyro-artifact-history-row:focus-visible {
@@ -109,7 +109,7 @@
   font-size: var(--gyro-text-ui-sm);
 }
 
-.gyro-artifacts-bar .gyro-artifacts-filter-select {
+.gyro-artifacts-bar .gyro-artifacts-sort-select {
   min-height: 1.75rem;
   padding: 0 var(--gyro-space-standard);
   border-color: var(--gyro-border);
@@ -120,8 +120,8 @@
   font-weight: var(--gyro-weight-medium);
 }
 
-.gyro-artifacts-bar .gyro-artifacts-filter-select:hover,
-.gyro-artifacts-bar .gyro-artifacts-filter-select:focus-visible {
+.gyro-artifacts-bar .gyro-artifacts-sort-select:hover,
+.gyro-artifacts-bar .gyro-artifacts-sort-select:focus-visible {
   border-color: var(--gyro-border-heavy);
   color: var(--gyro-text-primary);
 }
@@ -470,6 +470,7 @@
 }
 
 .gyro-artifacts-index li {
+  position: relative;
   border-bottom: 1px solid var(--gyro-border-soft);
 }
 
@@ -1088,6 +1089,124 @@
   font-size: var(--gyro-font-support);
   line-height: 1.5;
   resize: vertical;
+}
+
+/* Browse filter chips and per-artifact hover actions */
+
+.gyro-artifacts-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  flex-shrink: 0;
+  padding: var(--gyro-space-compact) var(--gyro-space-comfortable);
+  border-bottom: 1px solid var(--gyro-border-soft);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.gyro-artifacts-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.gyro-artifacts-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+  flex: none;
+  height: 26px;
+  padding: 0 var(--gyro-space-standard);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--gyro-text-secondary);
+  font-size: var(--gyro-text-ui-xs);
+  font-weight: var(--gyro-weight-medium);
+  cursor: pointer;
+}
+
+.gyro-artifacts-chip:hover {
+  background: var(--gyro-row-hover);
+  color: var(--gyro-text-primary);
+}
+
+.gyro-artifacts-chip[aria-pressed="true"] {
+  border-color: var(--gyro-border);
+  background: var(--gyro-row-selected);
+  color: var(--gyro-text-primary);
+}
+
+.gyro-artifacts-chip:focus-visible {
+  outline: 2px solid var(--gyro-border-focus);
+  outline-offset: 1px;
+}
+
+.gyro-artifacts-chip-count {
+  color: var(--gyro-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.gyro-artifacts-chip[aria-pressed="true"] .gyro-artifacts-chip-count {
+  color: var(--gyro-text-secondary);
+}
+
+.gyro-artifact-card-shell {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.gyro-artifact-card-shell > .gyro-artifact-card {
+  flex: 1 1 auto;
+}
+
+.gyro-artifact-card-actions,
+.gyro-artifact-index-actions {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-md);
+  background: var(--gyro-pane);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.gyro-artifact-card-actions {
+  top: var(--gyro-space-compact);
+  right: var(--gyro-space-compact);
+}
+
+.gyro-artifact-index-actions {
+  top: 50%;
+  right: var(--gyro-space-compact);
+  transform: translateY(-50%);
+}
+
+.gyro-artifact-card-shell:hover .gyro-artifact-card-actions,
+.gyro-artifact-card-shell:focus-within .gyro-artifact-card-actions,
+.gyro-artifacts-index li:hover .gyro-artifact-index-actions,
+.gyro-artifacts-index li:focus-within .gyro-artifact-index-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.gyro-artifacts-index li:hover .gyro-artifact-index-time,
+.gyro-artifacts-index li:focus-within .gyro-artifact-index-time {
+  opacity: 0;
+}
+
+.gyro-artifact-card[data-artifact-active],
+.gyro-artifact-index-row[data-artifact-active] {
+  border-color: var(--gyro-border-heavy);
+  background: var(--gyro-row-selected);
+}
+
+.gyro-artifact-change-note {
+  flex: none;
+  margin: var(--gyro-space-compact) var(--gyro-space-section) 0;
 }
 
 @media (max-width: 720px) {

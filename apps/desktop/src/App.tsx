@@ -611,6 +611,7 @@ import "@xterm/xterm/css/xterm.css";
 import {
   Suspense,
   lazy,
+  startTransition,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -965,12 +966,14 @@ export function App() {
     });
   }, []);
   const updateComposerDraft = useCallback((key: string, text: string, reviewer?: ComposerReviewer) => {
-    setComposerDrafts(current => {
+    // The composer paints its own copy first; App's copy (persistence, other
+    // panes) can follow without blocking the keystroke.
+    startTransition(() => setComposerDrafts(current => {
       const reviewers = { ...current.reviewers };
       if (reviewer) reviewers[key] = reviewer;
       else delete reviewers[key];
       return { drafts: { ...current.drafts, [key]: text }, reviewers };
-    });
+    }));
   }, []);
   const [chatDraftModes, setChatDraftModes] = useState<
     Record<string, ChatMode>
@@ -3608,9 +3611,8 @@ export function App() {
       if (visibleChatSessionIdsRef.current.has(streamEvent.sessionId)) {
         const adaptive = adaptiveRender();
         if (adaptive) outputPacer.sample();
-        // The first visible reply should not sit behind another chat's timer.
-        if ((adaptive || sendingSessionIdsRef.current.size > 1) &&
-            firstTextTurnRef.current.get(streamEvent.sessionId) !== turnId) {
+        // The first visible words of a reply paint at once; later text batches.
+        if (firstTextTurnRef.current.get(streamEvent.sessionId) !== turnId) {
           firstTextTurnRef.current.set(streamEvent.sessionId, turnId);
           flushProviderStreamBatches(streamEvent.sessionId);
           return;
@@ -19160,6 +19162,7 @@ export function App() {
       }
       onOpenSettingsSection={openSettingsSection}
       onOpenWorkspace={openWorkspace}
+      onOpenWorkspacePath={openWorkspaceFolder}
       onAddWorkspaceFolder={addWorkspaceFolder}
       onRevealSymbol={revealDocumentSymbol}
       onRemoveWorkspaceFolder={removeWorkspaceFolder}

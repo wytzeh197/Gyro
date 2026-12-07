@@ -1,0 +1,30 @@
+/* Design proposal for the run view (working process). Loaded by the work-process
+   fixture with ?after only; fold into chat.css once agreed. */
+
+/* 1 · A small pulsing dot on the header while the run is working; gone once it settles. */
+:root[data-theme] .gyro-chat-surface .gyro-run.is-live .gyro-run-header > span:first-child {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+:root[data-theme] .gyro-chat-surface .gyro-run.is-live .gyro-run-header > span:first-child::before {
+  animation: gyro-polish-live 1.6s ease-in-out infinite;
+  background: var(--gyro-accent);
+  border-radius: 999px;
+  content: "";
+  display: block;
+  flex: none;
+  height: 5px;
+  width: 5px;
+}
+
+/* 2 · The running-call glow now ships in packages/ui chat-companion.css. */
+
+@keyframes gyro-polish-live {
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] .gyro-chat-surface .gyro-run .gyro-run-header > span:first-child::before {
+    animation: none;
+  }
+}

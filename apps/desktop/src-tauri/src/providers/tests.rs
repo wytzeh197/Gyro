@@ -3876,6 +3876,35 @@ fn every_tool_schema_is_consistent_and_scoped() {
 }
 
 #[test]
+fn agents_file_follows_the_lean_rules_in_the_owned_prefix() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    let (without, _) = provider_context_sections(&request, None, true, true, Some(1));
+    request.project_memory = Some(gyro_core::project_memory::PreparedMemoryContext {
+        agents_file: Some("Use pnpm, never npm.\n".into()),
+        ..Default::default()
+    });
+    let sections = owned_context_sections(&request, None, true, true, Some(1), false);
+    let heading = crate::providers::prompt::AGENTS_FILE_HEADING;
+    assert!(!without.contains(heading));
+    assert_eq!(
+        sections.stable,
+        format!("{without}\n\n{heading}\nUse pnpm, never npm.")
+    );
+    let agents_at = sections.stable.find(heading).unwrap();
+    for rule in [
+        crate::providers::prompt::LEAN_CODE_INSTRUCTION,
+        crate::providers::prompt::SHORT_REPLY_INSTRUCTION,
+    ] {
+        assert!(sections.stable.find(rule).unwrap() < agents_at);
+    }
+    let focused = owned_context_sections(&request, None, true, true, Some(1), true);
+    if let Some(short) = focused.focused_read_only {
+        assert!(short.ends_with("Use pnpm, never npm."));
+    }
+}
+
+#[test]
 fn lean_code_rule_opens_fresh_normal_threads_only() {
     let mut request = anthropic_provider_request();
     request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());

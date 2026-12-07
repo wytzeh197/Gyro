@@ -4,6 +4,7 @@ import { MemoryEditor, type MemoryEditorState } from "./editor";
 import { MemoryEntryDetail } from "./entry";
 import { MemoryContextReceipts } from "./receipts";
 import { ProjectMemorySettings } from "./settings";
+import { ProjectInstructionsEditor } from "./instructions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, Folder, Plus, Search, RefreshCw } from "../icons";
 import type {
@@ -36,7 +37,9 @@ export function ProjectMemoryPanel({
   const [query, setQuery] = useState("");
   const [receipts, setReceipts] = useState<MemoryReceipt[]>([]);
   const [candidates, setCandidates] = useState<MemoryCandidate[]>([]);
-  const [tab, setTab] = useState<"entries" | "suggestions">("entries");
+  const [tab, setTab] = useState<"entries" | "suggestions" | "instructions">(
+    "entries",
+  );
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -325,8 +328,23 @@ export function ProjectMemoryPanel({
                 ? ` (${candidates.filter((candidate) => candidate.status === "pending" || candidate.status === "accepting").length})`
                 : ""}
             </button>
+            <button
+              aria-pressed={tab === "instructions"}
+              onClick={() => setTab("instructions")}
+            >
+              AGENTS.md
+            </button>
           </div>
-          {tab === "entries" ? (
+          {tab === "instructions" ? (
+            snapshot ? (
+              <ProjectInstructionsEditor
+                runtime={runtime}
+                rootId={snapshot.rootId}
+                run={run}
+                saving={saving}
+              />
+            ) : null
+          ) : tab === "entries" ? (
             <>
               <div className="gyro-memory-toolbar">
                 <label>

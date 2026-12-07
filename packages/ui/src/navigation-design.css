@@ -1024,6 +1024,7 @@
 
 :root[data-theme] .is-workspace-chrome-active .gyro-sidebar :is(
   .gyro-sidebar-explorer-row,
+  .gyro-explorer-folder-switcher,
   .gyro-workspace-search-file-heading > button
 ) {
   border-radius: var(--gyro-radius-sm);
@@ -1043,8 +1044,13 @@
 
 :root[data-theme] .is-workspace-chrome-active .gyro-sidebar :is(
   .gyro-sidebar-explorer-row,
+  .gyro-explorer-folder-switcher,
   .gyro-workspace-search-file-heading > button
-):hover {
+):hover,
+:root[data-theme]
+  .is-workspace-chrome-active
+  .gyro-sidebar
+  .gyro-explorer-folder-switcher[data-popup-open] {
   background: var(--gyro-shell-row-hover);
 }
 

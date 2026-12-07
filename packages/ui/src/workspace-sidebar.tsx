@@ -750,6 +750,221 @@ export function setExplorerAskSendHeld(held: boolean) {
   for (const listener of explorerAskSendListeners) listener();
 }
 
+function folderIdentity(path: string) {
+  return normalizedWorkspaceFolderPath(path);
+}
+
+type ExplorerSwitcherProject = {
+  id: string;
+  name: string;
+  color: GyroProjectColor;
+  folders?: string[];
+};
+
+/** Roots shown in the switcher. File rows win; otherwise the open folder. */
+function explorerSwitcherRoots(files: WorkspaceFile[], workspacePath: string) {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (path: string | undefined) => {
+    if (!path) return;
+    const key = folderIdentity(path);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    roots.push(path);
+  };
+  for (const file of files) {
+    if (file.isWorkspaceRoot) add(file.workspacePath ?? file.path);
+  }
+  if (roots.length === 0) add(workspacePath);
+  return roots;
+}
+
+/**
+ * First row of the explorer. Names the Gyro project that owns this folder,
+ * or the folder itself. The menu switches among known projects and folders.
+ * A project row opens that project's first folder.
+ */
+export function ExplorerFolderSwitcher({
+  workspacePath,
+  projects,
+  savedFolders,
+  roots,
+  onOpenFolder,
+  onOpenPath,
+  onAddFolder,
+  onSelectRoot,
+}: {
+  workspacePath: string;
+  projects: ExplorerSwitcherProject[];
+  savedFolders: Array<{ path: string; label: string }>;
+  roots: string[];
+  onOpenFolder: () => void;
+  onOpenPath?: (path: string) => void;
+  onAddFolder?: () => void;
+  onSelectRoot?: (path: string) => void;
+}) {
+  const current = folderIdentity(workspacePath);
+  const namedProjects = projects.filter((project) =>
+    project.folders?.some((folder) => folder.trim()),
+  );
+  const currentProject = namedProjects.find((project) =>
+    project.folders?.some((folder) => folderIdentity(folder) === current),
+  );
+  const projectFolders = new Set(
+    namedProjects.flatMap((project) =>
+      (project.folders ?? []).map((folder) => folderIdentity(folder)),
+    ),
+  );
+  const folders: Array<{ path: string; label: string }> = [];
+  const seenFolders = new Set<string>();
+  const addFolder = (folder: { path: string; label: string }) => {
+    const key = folderIdentity(folder.path);
+    if (!key || projectFolders.has(key) || seenFolders.has(key)) return;
+    seenFolders.add(key);
+    folders.push(folder);
+  };
+  if (!currentProject) {
+    addFolder({ path: workspacePath, label: workspaceName(workspacePath) });
+  }
+  for (const folder of savedFolders) addFolder(folder);
+  folders.sort((first, second) => {
+    const firstCurrent = folderIdentity(first.path) === current ? 0 : 1;
+    const secondCurrent = folderIdentity(second.path) === current ? 0 : 1;
+    return firstCurrent - secondCurrent;
+  });
+  const workspaceRoots = roots.length > 0 ? roots : [workspacePath];
+  const multipleRoots = workspaceRoots.length > 1;
+  const label = currentProject?.name ?? workspaceName(workspacePath);
+  const openPath = (path: string) => {
+    if (folderIdentity(path) === current) return;
+    onOpenPath?.(path);
+  };
+  const hasList =
+    namedProjects.length > 0 || folders.length > 0 || multipleRoots;
+
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label={`${label}, switch folder`}
+        className="gyro-explorer-folder-switcher"
+        onContextMenu={(event) => event.preventDefault()}
+        title={currentProject ? currentProject.name : workspacePath}
+      >
+        <span
+          aria-hidden="true"
+          className="gyro-explorer-folder-switcher-mark"
+          style={
+            currentProject
+              ? { color: projectColorVar(currentProject.color) }
+              : undefined
+          }
+        >
+          {currentProject ? <Layers size={15} /> : <Folder size={15} />}
+        </span>
+        <span className="gyro-explorer-folder-switcher-name">{label}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className="gyro-explorer-folder-switcher-chevron"
+          size={12}
+        />
+      </Menu.Trigger>
+      <Menu.Content aria-label="Switch folder" minWidth={220}>
+        {namedProjects.length > 0 ? (
+          <Menu.Group>
+            <Menu.GroupLabel>Projects</Menu.GroupLabel>
+            {namedProjects.map((project) => {
+              const active = project.id === currentProject?.id;
+              const folder = project.folders?.find((item) => item.trim());
+              return (
+                <Menu.Item
+                  className={active ? "is-current" : undefined}
+                  icon={<Layers aria-hidden="true" size={14} />}
+                  key={project.id}
+                  onClick={() => {
+                    if (!folder || active) return;
+                    openPath(folder);
+                  }}
+                  shortcut={
+                    active ? <Check aria-hidden="true" size={14} /> : undefined
+                  }
+                  title={
+                    (project.folders?.length ?? 0) > 1
+                      ? `${project.folders!.length} folders`
+                      : folder
+                  }
+                >
+                  {project.name}
+                </Menu.Item>
+              );
+            })}
+          </Menu.Group>
+        ) : null}
+        {folders.length > 0 ? (
+          <Menu.Group>
+            <Menu.GroupLabel>Folders</Menu.GroupLabel>
+            {folders.map((folder) => {
+              const active = folderIdentity(folder.path) === current;
+              return (
+                <Menu.Item
+                  className={active ? "is-current" : undefined}
+                  icon={<Folder aria-hidden="true" size={14} />}
+                  key={folder.path}
+                  onClick={() => openPath(folder.path)}
+                  shortcut={
+                    active ? <Check aria-hidden="true" size={14} /> : undefined
+                  }
+                  title={folder.path}
+                >
+                  {folder.label}
+                </Menu.Item>
+              );
+            })}
+          </Menu.Group>
+        ) : null}
+        {multipleRoots ? (
+          <Menu.Group>
+            <Menu.GroupLabel>This workspace</Menu.GroupLabel>
+            {workspaceRoots.map((root) => {
+              const active = folderIdentity(root) === current;
+              return (
+                <Menu.Item
+                  className={active ? "is-current" : undefined}
+                  icon={<Folder aria-hidden="true" size={14} />}
+                  key={root}
+                  onClick={() => {
+                    if (!active) onSelectRoot?.(root);
+                  }}
+                  shortcut={
+                    active ? <Check aria-hidden="true" size={14} /> : undefined
+                  }
+                  title={root}
+                >
+                  {workspaceName(root)}
+                </Menu.Item>
+              );
+            })}
+            {onAddFolder ? (
+              <Menu.Item
+                icon={<Plus aria-hidden="true" size={14} />}
+                onClick={onAddFolder}
+              >
+                Add folder…
+              </Menu.Item>
+            ) : null}
+          </Menu.Group>
+        ) : null}
+        {hasList ? <Menu.Separator /> : null}
+        <Menu.Item
+          icon={<Folder aria-hidden="true" size={14} />}
+          onClick={onOpenFolder}
+        >
+          Open folder…
+        </Menu.Item>
+      </Menu.Content>
+    </Menu.Root>
+  );
+}
+
 export function WorkspaceSidebarContent({
   sessions,
   commandProfiles,
@@ -786,6 +1001,7 @@ export function WorkspaceSidebarContent({
   onCreateCliSession,
   onSelectSessions,
   onOpenWorkspace,
+  onOpenWorkspacePath,
   onAddWorkspaceFolder,
   onRevealSymbol,
   onRemoveWorkspaceFolder,
@@ -882,6 +1098,7 @@ export function WorkspaceSidebarContent({
     id: string;
     name: string;
     color: GyroProjectColor;
+    folders?: string[];
     sessionIds: string[];
   }>;
   onNewProjectChat?: (projectId: string) => void;
@@ -896,6 +1113,8 @@ export function WorkspaceSidebarContent({
   onCreateCliSession: (profileId: string, workspacePath: string) => void;
   onSelectSessions: () => void;
   onOpenWorkspace: () => void;
+  /** Open a folder the switcher already knows, without the system dialog. */
+  onOpenWorkspacePath?: (path: string) => void;
   onAddWorkspaceFolder?: () => void;
   /** Outline row click: reveal the symbol in the editor. */
   onRevealSymbol?: RevealDocumentSymbol;
@@ -2108,15 +2327,17 @@ export function WorkspaceSidebarContent({
             >
               {workspacePath ? (
                 <>
+                  <ExplorerFolderSwitcher
+                    onAddFolder={onAddWorkspaceFolder}
+                    onOpenFolder={onOpenWorkspace}
+                    onOpenPath={onOpenWorkspacePath}
+                    onSelectRoot={onSelectWorkspaceFolder}
+                    projects={projects}
+                    roots={explorerSwitcherRoots(files, workspacePath)}
+                    savedFolders={savedProjects}
+                    workspacePath={workspacePath}
+                  />
                   <WorkspaceRootIssues model={workspaceRootIssues} />
-                  {files.some((file) => file.isWorkspaceRoot) ? null : (
-                    <SidebarProjectRow
-                      icon={Folder}
-                      label={workspaceName(workspacePath)}
-                      meta="workspace"
-                      onClick={onOpenWorkspace}
-                    />
-                  )}
                   {visibleFiles.length > 0 || explorerDraft ? (
                     <div
                       aria-label="Workspace files"
@@ -4663,7 +4884,19 @@ export function SessionSidebarRow({
     session.worktreeName ?? (isAgentWorkspace ? "Isolated" : undefined);
   const summary = session.summary?.trim();
   // The meta line exists for a branch or workspace mark; project and summary ride along.
-  const hasMetaLine = Boolean(session.branch || worktreeLabel || isCliOrigin);
+  // A chat on the default branch says nothing new, so its row stays one line.
+  // shortcut: guesses the default by name, upgrade if the sidebar learns each repo's default branch.
+  const badgeBranch =
+    session.branch && !["main", "master"].includes(session.branch)
+      ? session.branch
+      : undefined;
+  const hasMetaBadge = Boolean(
+    projectName || badgeBranch || worktreeLabel || isCliOrigin,
+  );
+  // A chat on the default branch still keeps its summary line, so every row reads alike.
+  const hasMetaLine = Boolean(
+    badgeBranch || worktreeLabel || isCliOrigin || summary,
+  );
   const ariaTitle = [
     session.title,
     hasMetaLine && projectName ? `Project ${projectName}` : undefined,
@@ -4728,9 +4961,9 @@ export function SessionSidebarRow({
                   {projectName}
                 </span>
               ) : null}
-              {session.branch ? (
-                <span className="gyro-session-badge" title={session.branch}>
-                  {session.branch}
+              {badgeBranch ? (
+                <span className="gyro-session-badge" title={badgeBranch}>
+                  {badgeBranch}
                 </span>
               ) : null}
               {worktreeLabel ? (
@@ -4753,7 +4986,9 @@ export function SessionSidebarRow({
               ) : null}
               {summary ? (
                 <>
-                  <span className="gyro-session-meta-separator">·</span>
+                  {hasMetaBadge ? (
+                    <span className="gyro-session-meta-separator">·</span>
+                  ) : null}
                   <span className="gyro-session-summary">{summary}</span>
                 </>
               ) : null}

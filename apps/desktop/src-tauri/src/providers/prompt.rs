@@ -140,6 +140,9 @@ pub(crate) fn provider_context_sections(
     (sections.stable, sections.dynamic)
 }
 
+pub(crate) const AGENTS_FILE_HEADING: &str =
+    "Project instructions from AGENTS.md (the lean-code and reply-length rules above still apply):";
+
 pub(crate) fn owned_context_sections(
     request: &ProviderChatRequest,
     conversation_history: Option<&str>,
@@ -157,6 +160,14 @@ pub(crate) fn owned_context_sections(
         workspace_root_count,
         focused_read_only,
     );
+    // CLI agents read AGENTS.md themselves; only Gyro's own runners get it here,
+    // after the standing rules so the cacheable prefix keeps its order.
+    let agents = request
+        .project_memory
+        .as_ref()
+        .and_then(|memory| memory.agents_file.as_deref())
+        .map(|text| format!("\n\n{AGENTS_FILE_HEADING}\n{}", text.trim_end()))
+        .unwrap_or_default();
     let mut dynamic = context.join("\n");
     if !dynamic.is_empty() {
         dynamic.push_str("\n\n");
@@ -164,9 +175,9 @@ pub(crate) fn owned_context_sections(
     dynamic.push_str("User message:\n");
     dynamic.push_str(&request.message);
     OwnedContextSections {
-        stable: stable.full.join("\n"),
+        stable: stable.full.join("\n") + &agents,
         dynamic,
-        focused_read_only: stable.focused.map(|parts| parts.join("\n")),
+        focused_read_only: stable.focused.map(|parts| parts.join("\n") + &agents),
     }
 }
 

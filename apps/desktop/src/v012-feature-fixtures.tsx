@@ -62,7 +62,7 @@ let snapshot: MemorySnapshot = {
         ],
   total: 2,
   diagnostics: [],
-  settings: { enabled: true, suggestions: true, maxBytes: 768, maxEntries: 4 },
+  settings: { enabled: true, suggestions: true, maxBytes: 768, maxEntries: 4, agentsFile: false },
 };
 if (params.get("root") === "single")
   snapshot.roots = snapshot.roots.slice(0, 1);
@@ -86,6 +86,11 @@ let candidates: MemoryCandidate[] =
       }))
     : [];
 let listeners = new Set<() => void>();
+let instructions = {
+  exists: true,
+  content: "# Fixture project\n\nRun the tests before committing.\n",
+  hash: "fixture-agents-1" as string | null,
+};
 const runtime: ProjectMemoryRuntime = {
   key: "fixture-memory",
   list: async (rootId, query) => {
@@ -207,6 +212,27 @@ const runtime: ProjectMemoryRuntime = {
       },
     },
   ],
+  instructions: async () => instructions,
+  saveInstructions: async (_root, expectedHash, content) => {
+    if (expectedHash !== instructions.hash)
+      throw Error("file changed on disk; reload before proposing an edit");
+    instructions = { exists: true, content, hash: `fixture-agents-${++revision}` };
+    listeners.forEach((callback) => callback());
+  },
+  deleteInstructions: async (_root, expectedHash) => {
+    if (expectedHash !== instructions.hash)
+      throw Error("file changed on disk; reload before deleting");
+    instructions = { exists: false, content: "", hash: null };
+    listeners.forEach((callback) => callback());
+  },
+  scanInstructions: async () => [
+    { path: "CLAUDE.md", bytes: 42 },
+    { path: ".cursor/rules/style.mdc", bytes: 30 },
+  ],
+  instructionSource: async (_root, path) => ({
+    path,
+    content: `# From ${path}\n\nPrefer small diffs.\n`,
+  }),
   subscribe: (callback) => {
     listeners.add(callback);
     return () => {

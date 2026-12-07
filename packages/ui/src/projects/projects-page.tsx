@@ -68,6 +68,12 @@ function plural(count: number, noun: string) {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
+/** Only the counts that say something: "0 files" is noise on a card. */
+function cardCounts(chats: number, files: number) {
+  const parts = [chats && plural(chats, "chat"), files && plural(files, "file")];
+  return parts.filter(Boolean).join(" · ") || "No chats yet";
+}
+
 /** Every project surface reads its color from this one variable. */
 function colorStyle(project: GyroProject) {
   return {
@@ -174,7 +180,8 @@ export function ProjectsPage({
                 <h1 className="gyro-projects-hero-title">Projects</h1>
                 {projects.length ? (
                   <p className="gyro-projects-hero-sub">
-                    {plural(projects.length, "project")}
+                    Folders, instructions and files that every chat in a
+                    project shares.
                   </p>
                 ) : null}
               </div>
@@ -183,7 +190,7 @@ export function ProjectsPage({
                   leading={<Plus aria-hidden="true" />}
                   onClick={() => void createProject()}
                   size="sm"
-                  variant="secondary"
+                  variant="outline"
                 >
                   New project
                 </Button>
@@ -231,14 +238,16 @@ export function ProjectsPage({
                               {project.name}
                             </span>
                           </span>
+                          {project.instructions ? (
+                            <span className="gyro-project-card-desc">
+                              {project.instructions}
+                            </span>
+                          ) : null}
                           <span className="gyro-project-card-chips">
                             <FolderChips folders={project.folders} />
                           </span>
                           <span className="gyro-project-card-meta">
-                            <span>
-                              {plural(chats, "chat")} ·{" "}
-                              {plural(project.files.length, "file")}
-                            </span>
+                            <span>{cardCounts(chats, project.files.length)}</span>
                             <time dateTime={project.updatedAt}>
                               {shortDate(project.updatedAt)}
                             </time>
@@ -247,6 +256,16 @@ export function ProjectsPage({
                       </li>
                     );
                   })}
+                <li>
+                  <button
+                    className="gyro-project-card is-new"
+                    onClick={() => void createProject()}
+                    type="button"
+                  >
+                    <Plus aria-hidden="true" size={16} />
+                    <span>New project</span>
+                  </button>
+                </li>
               </ul>
             )}
           </div>

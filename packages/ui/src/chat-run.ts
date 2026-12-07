@@ -323,10 +323,20 @@ export function partitionSegmentCalls(
 ) {
   const summarized: typeof calls = [];
   const visible: typeof calls = [];
-  for (const call of calls) {
+  // A "running" call with a settled call after it lost its finish event in
+  // the live merge; the model had moved on, so it folds into the summary.
+  // shortcut: a truly parallel call that outlives a later sibling folds early, fine while providers call tools in sequence.
+  const lastSettled = calls.findLastIndex(
+    (call) => call.item.status === "done" || call.item.status === "failed",
+  );
+  calls.forEach((call, index) => {
     const { status } = call.item;
-    (status === "done" || status === "failed" ? summarized : visible).push(call);
-  }
+    const settled =
+      status === "done" ||
+      status === "failed" ||
+      (status === "running" && index < lastSettled);
+    (settled ? summarized : visible).push(call);
+  });
   return { summarized, visible };
 }
 
@@ -1991,7 +2001,13 @@ function workItemFromCapabilityCall(
   if (text(payload, "groupId")) return undefined;
   const id = event.id;
   const status = capabilityWorkStatus(text(payload, "status"));
-  const summary = text(payload, "summary");
+  // "Running workspace.run_command" is the host's in-flight placeholder, not
+  // something to show: it would read as "Running command Running workspace…".
+  const rawSummary = text(payload, "summary");
+  const summary =
+    status === "running" && rawSummary && /^Running [\w-]+(\.[\w-]+)+$/.test(rawSummary)
+      ? undefined
+      : rawSummary;
   const resource = record(payload?.resource);
   const resourceLabel = text(resource, "label");
   const inspection = record(payload?.inspection);
@@ -2039,7 +2055,7 @@ function workItemFromCapabilityCall(
     // Terminal-shaped work → command row (matches "Ran command").
     case "command":
       return classifyCommandActivity({
-        command: status === "failed" ? resourceLabel ?? label : summary ?? resourceLabel ?? label,
+        command: status === "failed" ? resourceLabel ?? label : summary ?? resourceLabel ?? "",
         id,
         intent: status === "failed" ? undefined : summary,
         error: status === "failed" ? summary : undefined,

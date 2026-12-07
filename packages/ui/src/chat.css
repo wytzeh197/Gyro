@@ -6022,6 +6022,12 @@
   transform: translateX(-50%) translateY(1px);
 }
 
+/* The usage popover opens over the arrow's spot; the arrow would sit on top of it. */
+.gyro-chat-composer-dock:has(.gyro-composer-context-meter:is(:hover, :focus-within)) .gyro-chat-jump-to-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .gyro-chat-jump-to-bottom:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--gyro-accent) 58%, transparent);
   outline-offset: 3px;
@@ -6582,6 +6588,25 @@
   width: calc(13px * var(--gyro-ui-scale, 1));
 }
 
+/* A canvas link opens the right panel, so it is a button that borrows the
+   reply-link treatment instead of an anchor the Browser would take. */
+.gyro-response-canvas-link {
+  align-items: center;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: calc(var(--gyro-chat-space-1) * 1.25);
+  line-height: inherit;
+  padding: 0;
+  text-align: left;
+}
+
+.gyro-response-canvas-link svg {
+  flex: none;
+}
+
 .gyro-response-code-block {
   color: var(--gyro-code-text);
   font-family: var(--gyro-font-mono);
@@ -6759,8 +6784,8 @@
   color: var(--gyro-text);
 }
 
-/* Copy waits for the pointer or the keyboard. Alone, it hangs in the gap that
-   already follows a reply, so the row takes 8px instead of a full line. */
+/* Copy waits for the pointer or the keyboard. Alone, it gets its own 24px row
+   with a small gap above and below, so it never touches the reply or a card. */
 @media (hover: hover) {
   .gyro-response-actions:not(.gyro-council-actions) .gyro-message-copy {
     opacity: 0;
@@ -6774,9 +6799,9 @@
       .gyro-council-actions,
       :has(.gyro-message-token-count)
     ) {
-    align-items: flex-start;
-    height: var(--gyro-chat-space-2);
-    margin-top: 0;
+    align-items: center;
+    height: 24px;
+    margin-block: var(--gyro-chat-space-1);
     min-height: 0;
   }
   .gyro-response-actions:not(
@@ -6785,7 +6810,6 @@
     )
     > .gyro-message-copy {
     height: 24px;
-    margin-top: calc(-1 * var(--gyro-chat-space-1));
   }
 }
 

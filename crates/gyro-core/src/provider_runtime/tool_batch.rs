@@ -1549,6 +1549,9 @@ struct Unresolved {
     line: String,
     exit_code: Option<i64>,
     cite: Option<String>,
+    /// A later success of the same kind settles it: an edit names its file, a test fails as a test.
+    edit: bool,
+    test: bool,
 }
 
 impl TurnLedger {
@@ -1570,6 +1573,8 @@ impl TurnLedger {
                     line: format!("{} failed: {message}", id.provider_tool_name()),
                     exit_code: None,
                     cite,
+                    edit: true,
+                    test: false,
                 });
             }
             return;
@@ -1577,6 +1582,16 @@ impl TurnLedger {
         let Some(result) = response.result.as_ref() else {
             return;
         };
+        // A retried edit or a re-run test that now passes is no longer unresolved;
+        // keeping it makes the finish check reopen a turn the model already closed.
+        if is_workspace_edit(id) {
+            if let Some(path) = result.data["path"].as_str().filter(|path| !path.is_empty()) {
+                self.items.retain(|item| !(item.edit && item.line.contains(path)));
+            }
+        }
+        if test_command && execution_is_failing(&result.data).is_none() && result.data["exitCode"] == 0 {
+            self.items.retain(|item| !item.test);
+        }
         if test_command
             && (result.data["exitCode"].is_i64()
                 || result.data["status"] == "done"
@@ -1612,6 +1627,8 @@ impl TurnLedger {
             line,
             exit_code: exit,
             cite,
+            edit: false,
+            test: test_command,
         });
     }
 }
@@ -2568,6 +2585,34 @@ mod output_quality_tests {
         assert!(finish_repair(check(&ledger, "exit code 101", false, false, false)).is_none());
         assert!(finish_repair(check(&ledger, "The tests passed.", false, false, true)).is_none());
         assert!(finish_repair(check(&ledger, "The tests passed.", false, true, false)).is_none());
+    }
+
+    #[test]
+    fn a_retried_edit_or_passing_rerun_settles_the_earlier_failure() {
+        let mut ledger = failed_test_ledger();
+        ledger.note(
+            CapabilityId::WorkspaceEdit,
+            false,
+            &CapabilityResponse::failed(
+                "test",
+                Uuid::new_v4(),
+                "invalid-arguments",
+                "oldString was not found in src/a.rs; re-read the file",
+            ),
+        );
+        let edit = |path: &str| {
+            response(CapabilityId::WorkspaceEdit, "applied", json!({"path": path, "status": "applied"}))
+        };
+        ledger.note(CapabilityId::WorkspaceEdit, false, &edit("src/b.rs"));
+        assert_eq!(ledger.items.len(), 2, "another file's edit settles nothing");
+        ledger.note(CapabilityId::WorkspaceEdit, false, &edit("src/a.rs"));
+        let passing = response(
+            CapabilityId::WorkspaceRunTest,
+            "cargo test",
+            json!({"status":"done","exitCode":0}),
+        );
+        ledger.note(CapabilityId::WorkspaceRunTest, true, &passing);
+        assert!(finish_repair(check(&ledger, "Fixed; the tests pass.", true, false, false)).is_none());
     }
 
     #[test]

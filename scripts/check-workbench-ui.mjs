@@ -4906,6 +4906,11 @@ expect(
     sourceIncludes(surfaceSource, "isHiddenTranscriptEvent") &&
     sourceIncludes(surfaceSource, 'payload?.surface === "desktop-ide"') &&
     sourceIncludes(surfaceSource, '"provider-diagnostics"') &&
+    // App bookkeeping never replays as a bare "system event" card: workspace
+    // identity sync, verification receipts, and project-import migration.
+    sourceIncludes(surfaceSource, "payload?.workspaceIdentity !== undefined") &&
+    sourceIncludes(surfaceSource, '"task-check-recorded"') &&
+    sourceIncludes(surfaceSource, '"project-import-metadata"') &&
     styleSource.includes(".gyro-response-actions .gyro-message-token-count") &&
     // Copy is quiet until hover or focus; touch screens always show it.
     /@media \(hover: hover\) \{\s*\.gyro-response-actions:not\(\.gyro-council-actions\) \.gyro-message-copy \{\s*opacity: 0;/.test(

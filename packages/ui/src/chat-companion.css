@@ -35,6 +35,51 @@
   .gyro-chat-file-placeholder-note {
   display: none;
 }
+/* A screenshot the agent took, as a small tile at the end of its run line. */
+.gyro-run-segment-head {
+  align-items: center;
+  display: flex;
+  gap: var(--gyro-chat-space-3, 12px);
+  min-width: 0;
+}
+.gyro-run-image {
+  display: inline-flex;
+  flex: none;
+}
+/* Keep the tile beside its words rather than at the far end of the row. */
+:root[data-theme] .gyro-chat-surface .gyro-run.is-segments .gyro-run-call:has(> .gyro-run-image) > .gyro-run-call-text {
+  flex: 0 1 auto;
+}
+.gyro-run-image .gyro-chat-file-card.is-tile {
+  border: 1px solid var(--gyro-chat-hairline);
+  border-radius: 4px;
+  height: calc(20px * var(--gyro-ui-scale, 1));
+  margin: 0;
+  overflow: hidden;
+  padding: 0;
+  width: calc(30px * var(--gyro-ui-scale, 1));
+}
+.gyro-run-image .gyro-chat-file-card.is-tile:is(:hover, :focus-visible) {
+  border-color: var(--gyro-border-strong);
+}
+.gyro-run-image .gyro-chat-file-thumbnail {
+  aspect-ratio: auto;
+  height: 100%;
+  padding: 0;
+}
+.gyro-run-image .gyro-chat-file-thumbnail > img {
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  width: 100%;
+}
+.gyro-run-image :is(.gyro-chat-file-caption, .gyro-chat-file-placeholder-note) {
+  display: none;
+}
+.gyro-run-image .gyro-chat-file-thumbnail.is-placeholder svg {
+  height: 12px;
+  width: 12px;
+}
 @media (prefers-reduced-motion: reduce) {
   .gyro-reply-images .gyro-chat-file-card.is-tile .gyro-chat-file-caption {
     transition: none;
@@ -558,4 +603,36 @@
 .gyro-council-scope-dock .gyro-question-dock-head > svg {
   flex: none;
   color: var(--gyro-muted);
+}
+
+/* A running call is plain text, no spinner: a glow sweeps across its words, rests, repeats. */
+:root[data-theme] .gyro-chat-surface .gyro-run.is-segments.is-minimal .gyro-run-call.is-running .gyro-run-row-icon {
+  display: none;
+}
+:root[data-theme] .gyro-chat-surface .gyro-run.is-segments.is-minimal .gyro-run-call.is-running .gyro-run-call-text {
+  --gyro-run-glow-rest: color-mix(in srgb, var(--gyro-muted) 55%, transparent);
+  animation: gyro-run-glow calc(2.4s * var(--gyro-motion-factor, 1)) ease-in-out infinite;
+  -webkit-background-clip: text;
+  background-clip: text;
+  background-image: linear-gradient(90deg, var(--gyro-run-glow-rest) 42%, var(--gyro-text) 50%, var(--gyro-run-glow-rest) 58%);
+  background-repeat: no-repeat;
+  background-size: 300% 100%;
+  flex: 0 1 auto; /* sweep the words only, not the empty row */
+}
+:root[data-theme] .gyro-chat-surface .gyro-run.is-segments.is-minimal .gyro-run-call.is-running .gyro-run-call-text * {
+  color: transparent;
+}
+/* 300% wide gradient: 100% parks the glow left of the text, 0% right of it; the last 40% is the rest. */
+@keyframes gyro-run-glow {
+  0% { background-position: 100% 0; }
+  60%, 100% { background-position: 0% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] .gyro-chat-surface .gyro-run.is-segments.is-minimal .gyro-run-call.is-running .gyro-run-call-text {
+    animation: none;
+    background: none;
+  }
+  :root[data-theme] .gyro-chat-surface .gyro-run.is-segments.is-minimal .gyro-run-call.is-running .gyro-run-call-text * {
+    color: var(--gyro-text);
+  }
 }

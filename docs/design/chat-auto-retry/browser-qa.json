@@ -7,15 +7,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 378,
-        "y": 137.984375,
-        "width": 684,
-        "height": 67.6875
+        "x": 340,
+        "y": 159.28125,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -41,15 +41,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 378,
-        "y": 138.1875,
-        "width": 684,
-        "height": 67.6875
+        "x": 340,
+        "y": 160,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -69,15 +69,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 378,
-        "y": 138.1875,
-        "width": 684,
-        "height": 67.6875
+        "x": 340,
+        "y": 159.28125,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(38, 38, 38)",
-        "border": "rgb(44, 44, 44)",
-        "color": "rgb(237, 237, 237)",
+        "background": "rgb(34, 34, 36)",
+        "border": "color(srgb 1 1 1 / 0.1)",
+        "color": "rgb(247, 247, 248)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -113,15 +113,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 88,
-        "y": 137.53125,
-        "width": 684,
-        "height": 67.6875
+        "x": 50,
+        "y": 153.65625,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -148,27 +148,27 @@
       "bodyOverflow": false,
       "notice": {
         "x": 250,
-        "y": 184.390625,
+        "y": 178.359375,
         "width": 360,
-        "height": 113.34375
+        "height": 137.34375
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
         {
           "label": "Retry now",
           "fontSize": "14.95px",
-          "height": 28,
+          "height": 29,
           "inside": true
         },
         {
           "label": "Cancel",
           "fontSize": "14.95px",
-          "height": 28,
+          "height": 29,
           "inside": true
         }
       ],
@@ -181,15 +181,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 88,
-        "y": 137.53125,
-        "width": 684,
-        "height": 67.6875
+        "x": 50,
+        "y": 153.703125,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(38, 38, 38)",
-        "border": "rgb(44, 44, 44)",
-        "color": "rgb(237, 237, 237)",
+        "background": "rgb(34, 34, 36)",
+        "border": "color(srgb 1 1 1 / 0.1)",
+        "color": "rgb(247, 247, 248)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -216,27 +216,27 @@
       "bodyOverflow": false,
       "notice": {
         "x": 250,
-        "y": 184.390625,
+        "y": 222.921875,
         "width": 360,
-        "height": 113.34375
+        "height": 137.34375
       },
       "styles": {
-        "background": "rgb(38, 38, 38)",
-        "border": "rgb(44, 44, 44)",
-        "color": "rgb(237, 237, 237)",
+        "background": "rgb(34, 34, 36)",
+        "border": "color(srgb 1 1 1 / 0.1)",
+        "color": "rgb(247, 247, 248)",
         "paddingLeft": "12px"
       },
       "buttons": [
         {
           "label": "Retry now",
           "fontSize": "14.95px",
-          "height": 28,
+          "height": 29,
           "inside": true
         },
         {
           "label": "Cancel",
           "fontSize": "14.95px",
-          "height": 28,
+          "height": 29,
           "inside": true
         }
       ],
@@ -249,15 +249,15 @@
       "density": "compact",
       "bodyOverflow": false,
       "notice": {
-        "x": 88,
-        "y": 132.921875,
-        "width": 684,
-        "height": 63.9375
+        "x": 50,
+        "y": 154.140625,
+        "width": 760,
+        "height": 82.9375
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -283,15 +283,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 378,
-        "y": 137.84375,
-        "width": 684,
-        "height": 86.53125
+        "x": 340,
+        "y": 158.421875,
+        "width": 760,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(38, 38, 38)",
-        "border": "rgb(44, 44, 44)",
-        "color": "rgb(237, 237, 237)",
+        "background": "rgb(34, 34, 36)",
+        "border": "color(srgb 1 1 1 / 0.1)",
+        "color": "rgb(247, 247, 248)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -311,15 +311,15 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 88,
-        "y": 137.84375,
-        "width": 684,
+        "x": 50,
+        "y": 153.671875,
+        "width": 760,
         "height": 67.6875
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
@@ -338,26 +338,8 @@
       "interfaceSize": "default",
       "density": "comfortable",
       "bodyOverflow": false,
-      "notice": {
-        "x": 378,
-        "y": 340.734375,
-        "width": 684,
-        "height": 67.6875
-      },
-      "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
-        "paddingLeft": "12px"
-      },
-      "buttons": [
-        {
-          "label": "Cancel",
-          "fontSize": "13px",
-          "height": 28,
-          "inside": true
-        }
-      ],
+      "styles": null,
+      "buttons": [],
       "overflows": []
     },
     {
@@ -376,26 +358,8 @@
       "interfaceSize": "large",
       "density": "compact",
       "bodyOverflow": false,
-      "notice": {
-        "x": 270,
-        "y": 426.078125,
-        "width": 320,
-        "height": 135.015625
-      },
-      "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
-        "paddingLeft": "12px"
-      },
-      "buttons": [
-        {
-          "label": "Cancel",
-          "fontSize": "14.95px",
-          "height": 28,
-          "inside": true
-        }
-      ],
+      "styles": null,
+      "buttons": [],
       "overflows": []
     },
     {
@@ -404,26 +368,8 @@
       "interfaceSize": "large",
       "density": "compact",
       "bodyOverflow": false,
-      "notice": {
-        "x": 270,
-        "y": 238.515625,
-        "width": 320,
-        "height": 135.015625
-      },
-      "styles": {
-        "background": "rgb(38, 38, 38)",
-        "border": "rgb(44, 44, 44)",
-        "color": "rgb(237, 237, 237)",
-        "paddingLeft": "12px"
-      },
-      "buttons": [
-        {
-          "label": "Cancel",
-          "fontSize": "14.95px",
-          "height": 28,
-          "inside": true
-        }
-      ],
+      "styles": null,
+      "buttons": [],
       "overflows": []
     },
     {
@@ -453,20 +399,48 @@
       "density": "comfortable",
       "bodyOverflow": false,
       "notice": {
-        "x": 378,
-        "y": 363.609375,
-        "width": 684,
-        "height": 86.53125
+        "x": 354,
+        "y": 368.6875,
+        "width": 732,
+        "height": 88.6875
       },
       "styles": {
-        "background": "rgb(243, 243, 243)",
-        "border": "rgb(232, 232, 232)",
-        "color": "rgb(37, 37, 37)",
+        "background": "rgb(238, 237, 235)",
+        "border": "rgba(19, 19, 22, 0.08)",
+        "color": "rgb(14, 14, 17)",
         "paddingLeft": "12px"
       },
       "buttons": [
         {
-          "label": "Retry",
+          "label": "Resume",
+          "fontSize": "13px",
+          "height": 28,
+          "inside": true
+        }
+      ],
+      "overflows": []
+    },
+    {
+      "name": "rate-limit-wait-dark",
+      "theme": "dark",
+      "interfaceSize": "default",
+      "density": "comfortable",
+      "bodyOverflow": false,
+      "notice": {
+        "x": 354,
+        "y": 411.546875,
+        "width": 732,
+        "height": 67.6875
+      },
+      "styles": {
+        "background": "rgb(34, 34, 36)",
+        "border": "color(srgb 1 1 1 / 0.1)",
+        "color": "rgb(247, 247, 248)",
+        "paddingLeft": "12px"
+      },
+      "buttons": [
+        {
+          "label": "Cancel",
           "fontSize": "13px",
           "height": 28,
           "inside": true

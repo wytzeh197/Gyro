@@ -166,7 +166,13 @@ import {
   BrowserViewportControls,
   FittedBrowserFrame,
 } from "./browser-viewport-controls";
+import { resolveCanvasReveal } from "./canvas-reveal";
 import { capabilityLabel } from "./capability-ui.ts";
+import {
+  CHAT_CANVAS_LINK_SCHEME,
+  chatCanvasLinkId,
+  chatCanvasLinkPattern,
+} from "./chat-canvas-links";
 import {
   ChatFileCard,
   ChatImageHintContext,
@@ -364,6 +370,7 @@ import {
 } from "./terminal-layout";
 import type { WorkbenchPreferences } from "./types";
 import { useChatTranscriptScroll } from "./use-chat-transcript-scroll";
+import { useSmoothStreamText } from "./use-smooth-stream-text";
 import {
   CompanionMotionContext,
   useCompanionMotion,
@@ -1035,6 +1042,7 @@ type AppChromeProps = {
   onCreateCliSession: (profileId: string, workspacePath: string) => void;
   onSelectSessions: () => void;
   onOpenWorkspace: () => void;
+  onOpenWorkspacePath?: (path: string) => void;
   onAddWorkspaceFolder?: () => void;
   onRevealSymbol?: RevealDocumentSymbol;
   onRemoveWorkspaceFolder?: (path: string) => void;
@@ -2234,6 +2242,7 @@ export function AppChrome({
   onCreateCliSession: createLocalCliSession,
   onSelectSessions: selectLocalSessions,
   onOpenWorkspace: openLocalWorkspace,
+  onOpenWorkspacePath: openLocalWorkspacePath,
   onAddWorkspaceFolder,
   onRevealSymbol,
   onRemoveWorkspaceFolder,
@@ -2365,6 +2374,10 @@ export function AppChrome({
   const onOpenWorkspace = () => {
     remote.selectLocal?.();
     openLocalWorkspace();
+  };
+  const onOpenWorkspacePath = (path: string) => {
+    remote.selectLocal?.();
+    openLocalWorkspacePath?.(path);
   };
   const onOpenSettingsSection: typeof openLocalSettingsSection =
     openLocalSettingsSection
@@ -3254,6 +3267,7 @@ export function AppChrome({
               onAskWorkspacePath={onAskWorkspacePath}
               onOpenToolPanel={remote.openProjectTool ? tab => remote.openProjectTool?.(tab === "diff" ? "git" : tab) : onOpenToolPanel}
               onOpenWorkspace={onOpenWorkspace}
+              onOpenWorkspacePath={onOpenWorkspacePath}
               onAddWorkspaceFolder={onAddWorkspaceFolder}
               onRevealSymbol={onRevealSymbol}
               onRemoveWorkspaceFolder={onRemoveWorkspaceFolder}
@@ -5642,12 +5656,29 @@ export function ChatSurface({
     }>
   >();
   const visibleModelFocus = modelFollow === "off" ? undefined : modelFocus;
+  // The parent's copy may trail typing (it can update at low priority). Its
+  // echo of a value this composer sent must not rewind newer keystrokes.
+  const sentDraftsRef = useRef(new Set<string>());
+  const lastSentDraftRef = useRef<string>();
+  const syncedResetTokenRef = useRef(draftResetToken);
   useEffect(() => {
+    const echo =
+      syncedResetTokenRef.current === draftResetToken &&
+      sentDraftsRef.current.has(draft);
+    syncedResetTokenRef.current = draftResetToken;
+    if (echo) {
+      // Caught up with the latest keystroke: older echoes can no longer arrive.
+      if (draft === lastSentDraftRef.current) sentDraftsRef.current.clear();
+      return;
+    }
+    sentDraftsRef.current.clear();
     setLocalDraft(draft);
   }, [draft, draftResetToken]);
   const handleDraftChange = useCallback(
     (value: string, reviewer?: ComposerReviewer) => {
       setLocalDraft(value);
+      sentDraftsRef.current.add(value);
+      lastSentDraftRef.current = value;
       onDraftChange?.(value, reviewer);
     },
     [onDraftChange],
@@ -6049,6 +6080,7 @@ export function ChatSurface({
   const [canvasDraftsBySession, setCanvasDraftsBySession] = useState<
     Record<string, CanvasDrafts>
   >({});
+  // A reader opened a canvas: a reply link, an artifact card, a companion tab.
   const openCanvas = useCallback(
     (id: string) => {
       setSelectedCanvasId(id);
@@ -6056,17 +6088,33 @@ export function ChatSurface({
     },
     [onSelectChatPanel],
   );
+  // An agent wrote a canvas. Select it so the panel is right whenever the
+  // reader gets there, then let `resolveCanvasReveal` decide whether taking the
+  // right panel is what they asked for: in a split layout it is not.
+  const revealCanvasFromModel = useCallback(
+    (id?: string) => {
+      if (id) setSelectedCanvasId(id);
+      const decision = resolveCanvasReveal({
+        isUserInitiated: false,
+        isSplitView: isTiled,
+        isCanvasVisible: activeChatPanel === "canvas",
+      });
+      if (decision.reveal) onSelectChatPanel?.("canvas");
+    },
+    [activeChatPanel, isTiled, onSelectChatPanel],
+  );
   useEffect(() => {
     return registerCanvasAgentPrepare((sessionId, artifactId) => {
       if (transcriptSessionId && sessionId !== transcriptSessionId) return;
-      if (artifactId) openCanvas(artifactId);
-      else onSelectChatPanel?.("canvas");
+      revealCanvasFromModel(artifactId);
     });
-  }, [onSelectChatPanel, openCanvas, transcriptSessionId]);
+  }, [revealCanvasFromModel, transcriptSessionId]);
   const storedSessionArtifacts = useSessionArtifacts({
     runtime: artifactsRuntime,
     sessionId: transcriptSessionId,
-    onModelOpenArtifact: openCanvas,
+    // `openPanel` is true for every stored canvas, so it is not a request to
+    // take the surface; the reveal rule above decides that.
+    onModelOpenArtifact: revealCanvasFromModel,
   });
   const canvasArtifacts = useMemo(
     () =>
@@ -6083,9 +6131,9 @@ export function ChatSurface({
     const previous = previousCanvasRevision.current;
     previousCanvasRevision.current = {sessionId: transcriptSessionId, revision: canvasRevision};
     if (latestCanvas && previous.sessionId === transcriptSessionId && previous.revision !== canvasRevision) {
-      openCanvas(latestCanvas.id);
+      revealCanvasFromModel(latestCanvas.id);
     }
-  }, [latestCanvas, canvasRevision, openCanvas, transcriptSessionId]);
+  }, [latestCanvas, canvasRevision, revealCanvasFromModel, transcriptSessionId]);
   const {
     transcriptRef,
     isTranscriptAwayFromBottom,
@@ -9896,7 +9944,8 @@ function ChatContextSection({
             ],
             [
               "workspace-mode",
-              FolderOpen,
+              // Same icon as the chosen item in the mode menu.
+              workspaceMode === "worktree" ? GitBranch : FolderOpen,
               modeChipLabel,
               "Workspace mode",
               modeChipLabel,
@@ -23085,6 +23134,12 @@ function Composer({
   const completionCaret = useRef<number>();
   const mirrorRef = useRef<HTMLDivElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    // The textarea is uncontrolled (no value or defaultValue): React rewrites its text
+    // node each keystroke, and in a long chat that restyles the whole page.
+    const textarea = composerTextareaRef.current;
+    if (textarea && textarea.value !== draft) textarea.value = draft;
+  }, [draft]);
   useEffect(() => {
     // Reclaim the caret after a branch swap removed the focused textarea.
     const textarea = composerTextareaRef.current;
@@ -23332,28 +23387,37 @@ function Composer({
     window.addEventListener("gyro-focus-composer", focus);
     return () => window.removeEventListener("gyro-focus-composer", focus);
   }, []);
+  const measuredDraftRef = useRef("");
   useLayoutEffect(() => {
     const textarea = composerTextareaRef.current;
     if (!textarea) return;
 
-    const updateHeight = () => {
+    const updateHeight = (full = true) => {
       // Measure wrapped text and the empty-field placeholder. At narrow pane
       // widths the placeholder may need more than the one-line minimum.
-      textarea.style.height = "0px";
+      // Collapsing to 0px re-lays out the whole chat, so text that only grew
+      // is measured in place: it can't need less height than it has.
+      const previous = measuredDraftRef.current;
+      measuredDraftRef.current = draft;
+      if (full || !draft.startsWith(previous) || !previous) {
+        textarea.style.height = "0px";
+      }
       const contentHeight = textarea.scrollHeight;
       const style = getComputedStyle(textarea);
       const minimum = parseFloat(style.minHeight) || 52;
       const maximum = parseFloat(style.maxHeight) || 148;
       const nextHeight = Math.min(Math.max(contentHeight, minimum), maximum);
-      textarea.style.height = `${nextHeight}px`;
-      textarea.style.overflowY =
-        draft.length > 0 && contentHeight > maximum ? "auto" : "hidden";
+      // Unchanged writes still invalidate style across the page, so skip them.
+      if (textarea.style.height !== `${nextHeight}px`) textarea.style.height = `${nextHeight}px`;
+      const overflowY = draft.length > 0 && contentHeight > maximum ? "auto" : "hidden";
+      if (textarea.style.overflowY !== overflowY) textarea.style.overflowY = overflowY;
       if (mirrorRef.current) {
-        mirrorRef.current.style.width = `${textarea.clientWidth}px`;
+        const mirrorWidth = `${textarea.clientWidth}px`;
+        if (mirrorRef.current.style.width !== mirrorWidth) mirrorRef.current.style.width = mirrorWidth;
         mirrorRef.current.scrollTop = textarea.scrollTop;
       }
     };
-    updateHeight();
+    updateHeight(false);
 
     let frame = 0;
     let disposed = false;
@@ -23361,7 +23425,7 @@ function Composer({
     const scheduleHeightUpdate = () => {
       if (disposed) return;
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(updateHeight);
+      frame = requestAnimationFrame(() => updateHeight(true));
     };
     const observer = new ResizeObserver(() => {
       const nextWidth = textarea.clientWidth;
@@ -23372,7 +23436,8 @@ function Composer({
       }
     });
     observer.observe(textarea);
-    void document.fonts.ready.then(scheduleHeightUpdate);
+    // Remeasure once fonts land, not after every keystroke once they have.
+    if (document.fonts.status !== "loaded") void document.fonts.ready.then(scheduleHeightUpdate);
 
     return () => {
       disposed = true;
@@ -24942,7 +25007,6 @@ function Composer({
                         ? "Describe a task or attach images"
                         : "Ask for follow-up changes or attach images"
           }
-          value={draft}
         />
         </div>
         {showSetupNotice ? (
@@ -25252,6 +25316,8 @@ function Composer({
               staleTitle={providerUsage?.error}
               usageLoading={providerUsage?.status === "loading"}
               usageProviderId={usageProviderId}
+              spend={sessionUsage?.spend}
+              monthSpend={providerLedger?.month?.spend}
             />
           </div>
         ) : null}
@@ -26033,6 +26099,7 @@ function CapabilityActivityCard({
   onAction?: (action: string, event: SessionEvent) => void;
 }) {
   const isBusy = ["requested", "waiting", "running"].includes(activity.status);
+  const title = capabilityLabel(activity.capabilityId);
   const icon =
     activity.resource?.kind === "terminal" ? (
       <Terminal size={15} />
@@ -26046,15 +26113,11 @@ function CapabilityActivityCard({
   return (
     <article
       className={`gyro-capability-activity is-${activity.status}`}
-      aria-label={`${activity.capabilityId.replaceAll("-", " ")} ${activity.status}`}
+      aria-label={`${title} ${activity.status}`}
     >
       <span className="gyro-capability-activity-icon">{icon}</span>
       <div>
-        <strong>
-          {activity.capabilityId === "code-mode-discover"
-            ? "Finding available workspace actions"
-            : activity.capabilityId.replaceAll("-", " ")}
-        </strong>
+        <strong>{title}</strong>
         <span>{activity.summary}</span>
         {activity.resource ? <small>{activity.resource.label}</small> : null}
       </div>
@@ -27335,7 +27398,7 @@ function SessionGoalStrip({
       : runStatus === "paused"
         ? "Goal paused"
         : runStatus === "waiting-approval"
-          ? "Waiting for approval"
+          ? "Goal needs approval"
           : runStatus === "queued"
             ? "Goal queued"
             : isRunning
@@ -27525,12 +27588,14 @@ export function AssistantResponse({
     [event],
   );
   const isStreaming = isStreamingAssistantEvent(event);
+  // Streamed text is revealed every frame and formatted as it arrives, so the
+  // reply neither lurches in bursts nor reflows when it finishes.
+  const shownMessage = useSmoothStreamText(visibleMessage, isStreaming);
   const shouldUsePlainText =
-    isStreaming ||
-    visibleMessage.length > ASSISTANT_RESPONSE_RICH_PARSE_MAX_CHARS;
+    shownMessage.length > ASSISTANT_RESPONSE_RICH_PARSE_MAX_CHARS;
   const blocks = useMemo(
-    () => (shouldUsePlainText ? [] : assistantResponseBlocks(visibleMessage)),
-    [shouldUsePlainText, visibleMessage],
+    () => (shouldUsePlainText ? [] : assistantResponseBlocks(shownMessage)),
+    [shouldUsePlainText, shownMessage],
   );
   const imageHint = useMemo(
     () => ({ ...chatImageHint(event, visibleMessage), imagesBelow: true }),
@@ -27552,13 +27617,14 @@ export function AssistantResponse({
     );
   }
   const body = shouldUsePlainText ? (
-    <p className="gyro-response-streaming-text">{visibleMessage}</p>
+    <p className="gyro-response-streaming-text">{shownMessage}</p>
   ) : (
     blocks.map((block, index) => (
       <AssistantResponseBlockView
         block={block}
         key={`${block.kind}-${index}`}
         onOpenBrowserUrl={onOpenBrowserUrl}
+        onOpenCanvas={actions?.onOpenCanvas}
       />
     ))
   );
@@ -27919,14 +27985,22 @@ export function ReadOnlyChatMessage({
 function AssistantResponseBlockView({
   block,
   onOpenBrowserUrl,
+  onOpenCanvas,
   renderLink,
 }: {
   block: AssistantResponseBlock;
   renderLink?: InlineLinkRenderer;
   onOpenBrowserUrl?: (url: string) => void;
+  onOpenCanvas?: (id: string) => void;
 }) {
   const imageHint = useContext(ChatImageHintContext);
-  const inline = (text: string) => renderAssistantInlineContent(text, onOpenBrowserUrl, renderLink);
+  const inline = (text: string) =>
+    renderAssistantInlineContent(
+      text,
+      onOpenBrowserUrl,
+      renderLink,
+      onOpenCanvas,
+    );
   if (block.kind === "heading") {
     const Heading = `h${block.level}` as
       "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
@@ -28365,6 +28439,7 @@ function renderAssistantInlineContent(
   value: string,
   onOpenBrowserUrl?: (url: string) => void,
   renderLink?: InlineLinkRenderer,
+  onOpenCanvas?: (id: string) => void,
 ): ReactNode[] {
   return value
     .split(chatInlineTokenPattern)
@@ -28400,11 +28475,24 @@ function renderAssistantInlineContent(
               emphasis.content,
               onOpenBrowserUrl,
               renderLink,
+              onOpenCanvas,
             )}
           </Tag>
         );
       }
       const link = parseChatMarkdownLink(part);
+      const canvasId =
+        link && !link.image ? chatCanvasLinkId(link.target) : undefined;
+      // A `gyro-canvas:` target names a surface inside Gyro, so it becomes a
+      // button instead of a URL the Browser would refuse.
+      if (link && canvasId && onOpenCanvas) {
+        return canvasLinkNode(
+          canvasId,
+          link.label,
+          `${part}-${index}`,
+          onOpenCanvas,
+        );
+      }
       if (link && !link.image && renderLink) {
         const rendered = renderLink(link.label, link.target);
         if (rendered !== undefined) return <span key={index}>{rendered}</span>;
@@ -28463,10 +28551,64 @@ function renderAssistantInlineContent(
       }
       return (
         <span key={`${part}-${index}`}>
-          {renderBareReplyUrls(part, onOpenBrowserUrl)}
+          {renderBareReplyLinks(part, onOpenBrowserUrl, onOpenCanvas)}
         </span>
       );
     });
+}
+
+/**
+ * A canvas link in a reply. It is a button, not an anchor, because it opens a
+ * panel inside Gyro instead of navigating anywhere; the panel glyph keeps it
+ * from reading as a web link the Browser would take.
+ */
+function canvasLinkNode(
+  id: string,
+  label: ReactNode,
+  key: string,
+  onOpenCanvas: (id: string) => void,
+) {
+  return (
+    <button
+      className="gyro-response-link gyro-response-canvas-link"
+      key={key}
+      onClick={() => onOpenCanvas(id)}
+      title="Open this canvas in the side panel"
+      type="button"
+    >
+      <PanelRight aria-hidden size={13} />
+      {label ?? "Open canvas"}
+    </button>
+  );
+}
+
+/**
+ * Bare tokens the model wrote without brackets still become usable reply
+ * links: a `https://…` opens in Browser, and a `gyro-canvas:<id>` opens that
+ * canvas in the right panel. Canvas runs first so its colon-bearing token is
+ * never handed to the URL splitter.
+ */
+function renderBareReplyLinks(
+  value: string,
+  onOpenBrowserUrl?: (url: string) => void,
+  onOpenCanvas?: (id: string) => void,
+): ReactNode[] {
+  if (!value.includes("://") && !value.includes(CHAT_CANVAS_LINK_SCHEME)) {
+    return [value];
+  }
+  const nodes: ReactNode[] = [];
+  for (const [index, piece] of value.split(chatCanvasLinkPattern).entries()) {
+    if (!piece) continue;
+    const canvasId = chatCanvasLinkId(piece);
+    if (canvasId && onOpenCanvas) {
+      nodes.push(
+        canvasLinkNode(canvasId, undefined, `${piece}-${index}`, onOpenCanvas),
+      );
+      continue;
+    }
+    nodes.push(...renderBareReplyUrls(piece, onOpenBrowserUrl));
+  }
+  return nodes;
 }
 
 /**
@@ -28769,6 +28911,25 @@ function isHiddenTranscriptEvent(event: SessionEvent) {
   // these durable editor events for session context without replaying them as
   // loose "system event" rows in the transcript.
   if (event.kind === "system-event" && payload?.surface === "desktop-ide") {
+    return true;
+  }
+  // Attaching a project's folders to a chat persists a roots-changed event
+  // before the first turn. The workspace rail already names those roots, so
+  // the card only pushed the first real message down.
+  if (
+    event.kind === "system-event" &&
+    payload?.workspaceIdentity !== undefined
+  ) {
+    return true;
+  }
+  // Verification and project-migration receipts record internal state for the
+  // checks panel and the importer. They narrate nothing, so as loose rows they
+  // only printed a bare "system event" card above the first turn.
+  if (
+    event.kind === "system-event" &&
+    (payloadKind === "task-check-recorded" ||
+      payloadKind === "project-import-metadata")
+  ) {
     return true;
   }
   if (

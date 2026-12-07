@@ -211,3 +211,22 @@
   font-size: var(--gyro-font-micro);
   font-weight: 600;
 }
+.gyro-memory-found {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gyro-memory-found li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gyro-memory-found li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--gyro-font-mono, monospace);
+  font-size: var(--gyro-font-micro);
+}
