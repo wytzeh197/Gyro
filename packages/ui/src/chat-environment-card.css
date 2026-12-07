@@ -852,3 +852,9 @@
     transition: none;
   }
 }
+
+/* Other running chats' branches: context, not a control. */
+.gyro-env-panel-row.is-static:hover {
+  background: transparent;
+  color: var(--gyro-muted);
+}

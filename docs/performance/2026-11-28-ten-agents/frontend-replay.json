@@ -1,0 +1,82 @@
+{
+  "before": {
+    "jobs": [
+      {
+        "wallMs": 149.24895799999996,
+        "cpuMs": 152.234,
+        "submissions": 240,
+        "submittedBytes": 10514400
+      },
+      {
+        "wallMs": 144.3265,
+        "cpuMs": 147.697,
+        "submissions": 240,
+        "submittedBytes": 10514400
+      },
+      {
+        "wallMs": 339.10625000000005,
+        "cpuMs": 202.973,
+        "submissions": 240,
+        "submittedBytes": 10514400
+      },
+      {
+        "wallMs": 222.49570800000004,
+        "cpuMs": 173.102,
+        "submissions": 240,
+        "submittedBytes": 10514400
+      },
+      {
+        "wallMs": 224.03408400000012,
+        "cpuMs": 193.653,
+        "submissions": 240,
+        "submittedBytes": 10514400
+      }
+    ],
+    "heap": {
+      "retainedHeapBytes": 3017136,
+      "serializedHistoryBytes": 8213741,
+      "sessions": 10,
+      "eventsPerSession": 400
+    }
+  },
+  "after": {
+    "jobs": [
+      {
+        "wallMs": 29.158125000000013,
+        "cpuMs": 27.502,
+        "submissions": 8,
+        "submittedBytes": 34680
+      },
+      {
+        "wallMs": 30.116083000000003,
+        "cpuMs": 22.936,
+        "submissions": 8,
+        "submittedBytes": 34680
+      },
+      {
+        "wallMs": 36.614417,
+        "cpuMs": 45.779,
+        "submissions": 8,
+        "submittedBytes": 34680
+      },
+      {
+        "wallMs": 24.433583999999996,
+        "cpuMs": 27.058,
+        "submissions": 8,
+        "submittedBytes": 34680
+      },
+      {
+        "wallMs": 28.215791000000024,
+        "cpuMs": 43.298,
+        "submissions": 8,
+        "submittedBytes": 34680
+      }
+    ],
+    "heap": {
+      "retainedHeapBytes": 1067336,
+      "serializedHistoryBytes": 918141,
+      "sessions": 10,
+      "eventsPerSession": 400
+    }
+  }
+}

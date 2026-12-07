@@ -123,6 +123,7 @@ mod image_tests {
             "opencode",
             "mistral",
             "openrouter",
+            "minimax",
             "custom:gateway",
             "xai",
             "anthropic",

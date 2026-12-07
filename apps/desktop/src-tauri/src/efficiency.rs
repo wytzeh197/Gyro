@@ -45,20 +45,21 @@ pub async fn set_efficiency_config(
 ) -> Result<gyro_core::efficiency::Config, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let paths = GyroPaths::for_current_user().map_err(to_string)?;
+        // Bundled list rates are always present, so a payload from a client
+        // that never rendered them cannot strip pricing out of the file.
+        let mut next = value;
+        next.adopt_bundled_prices();
         GyroConfig::update(&paths, |current| {
             gyro_core::efficiency::pricing::validate_append(
                 &current.efficiency.prices,
-                &value.prices,
+                &next.prices,
             )?;
-            anyhow::ensure!(
-                value.routing.routes.len() <= 8,
-                "At most eight phase routes"
-            );
-            current.efficiency = value.clone();
+            anyhow::ensure!(next.routing.routes.len() <= 8, "At most eight phase routes");
+            current.efficiency = next.clone();
             Ok(())
         })
         .map_err(to_string)?;
-        Ok(value)
+        Ok(next)
     })
     .await
     .map_err(to_string)?
@@ -144,9 +145,15 @@ pub(super) fn profile(request: &ProviderChatRequest) -> ProviderChatRequest {
     if !cfg.enabled || next.reasoning_effort.is_some() {
         return next;
     }
-    let efforts =
+    let catalog =
         model_catalog::catalog_reasoning_efforts(&next.provider_id, next.model_id.as_deref())
             .unwrap_or_default();
+    // Grok has no catalog rows yet; its built-in menu keeps Routine/Deep working.
+    let efforts = crate::agent_session_worker::published_efforts(
+        &next.provider_id,
+        next.model_id.as_deref().unwrap_or(""),
+        &catalog,
+    );
     let references = efforts.iter().map(String::as_str).collect::<Vec<_>>();
     next.reasoning_effort = cfg.profile.effort(None, &references).map(str::to_owned);
     next

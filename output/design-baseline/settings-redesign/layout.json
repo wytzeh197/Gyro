@@ -1,0 +1,1014 @@
+{
+  "results": [
+    {
+      "section": "general",
+      "variant": "dark",
+      "title": "General",
+      "headings": [
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0,
+      "highlights": {
+        "accent": "#ffffff",
+        "track": "rgb(255, 255, 255)",
+        "thumb": "rgb(16, 23, 36)"
+      }
+    },
+    {
+      "section": "appearance",
+      "variant": "dark",
+      "title": "Appearance",
+      "headings": [
+        "Theme",
+        "Text & spacing",
+        "Motion",
+        "Accent colors"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "keyboard",
+      "variant": "dark",
+      "title": "Keyboard Shortcuts",
+      "headings": [
+        "App shortcuts",
+        "Workspace shortcuts",
+        "Conflicts & reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "providers",
+      "variant": "dark",
+      "title": "Models & accounts",
+      "headings": [
+        "Connected providers",
+        "Per-provider model defaults"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "efficiency",
+      "variant": "dark",
+      "title": "Chat & agents",
+      "headings": [
+        "New-chat defaults",
+        "Context",
+        "Run behavior",
+        "Check reminders"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "usage-limits",
+      "variant": "dark",
+      "title": "Usage & limits",
+      "headings": [
+        "Provider-reported allowances",
+        "Warnings & run controls",
+        "Recorded tokens",
+        "Local usage windows",
+        "Token budget"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cli-profiles",
+      "variant": "dark",
+      "title": "CLI Profiles",
+      "headings": [
+        "Launch preset",
+        "Saved profiles",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "permissions",
+      "variant": "dark",
+      "title": "Permissions",
+      "headings": [
+        "Agent approvals",
+        "Workspace protection",
+        "macOS access"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "editor-workspace",
+      "variant": "dark",
+      "title": "Workspace",
+      "headings": [
+        "Files & search",
+        "Editor"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "import-projects",
+      "variant": "dark",
+      "title": "Import projects",
+      "headings": [
+        "Import sources",
+        "Projects"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "tools-contributions",
+      "variant": "dark",
+      "title": "Tools",
+      "headings": [
+        "Language services",
+        "Local contributions"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cloud",
+      "variant": "dark",
+      "title": "Gyro Cloud",
+      "headings": [
+        "Chat backup"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "billing",
+      "variant": "dark",
+      "title": "Plan & billing",
+      "headings": [
+        "Subscription",
+        "Provider billing"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "advanced",
+      "variant": "dark",
+      "title": "Data & privacy",
+      "headings": [
+        "Local data",
+        "Settings export/import",
+        "Diagnostics",
+        "Reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "updates",
+      "variant": "dark",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "about",
+      "variant": "dark",
+      "title": "Help",
+      "headings": [],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "dark",
+      "title": "Account",
+      "headings": [
+        "Profile",
+        "Sign-in"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "general",
+      "variant": "light",
+      "title": "General",
+      "headings": [
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0,
+      "highlights": {
+        "accent": "#000000",
+        "track": "rgb(0, 0, 0)",
+        "thumb": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "section": "appearance",
+      "variant": "light",
+      "title": "Appearance",
+      "headings": [
+        "Theme",
+        "Text & spacing",
+        "Motion",
+        "Accent colors"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "keyboard",
+      "variant": "light",
+      "title": "Keyboard Shortcuts",
+      "headings": [
+        "App shortcuts",
+        "Workspace shortcuts",
+        "Conflicts & reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "providers",
+      "variant": "light",
+      "title": "Models & accounts",
+      "headings": [
+        "Connected providers",
+        "Per-provider model defaults"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "efficiency",
+      "variant": "light",
+      "title": "Chat & agents",
+      "headings": [
+        "New-chat defaults",
+        "Context",
+        "Run behavior",
+        "Check reminders"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "usage-limits",
+      "variant": "light",
+      "title": "Usage & limits",
+      "headings": [
+        "Provider-reported allowances",
+        "Warnings & run controls",
+        "Recorded tokens",
+        "Local usage windows",
+        "Token budget"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cli-profiles",
+      "variant": "light",
+      "title": "CLI Profiles",
+      "headings": [
+        "Launch preset",
+        "Saved profiles",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "permissions",
+      "variant": "light",
+      "title": "Permissions",
+      "headings": [
+        "Agent approvals",
+        "Workspace protection",
+        "macOS access"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "editor-workspace",
+      "variant": "light",
+      "title": "Workspace",
+      "headings": [
+        "Files & search",
+        "Editor"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "import-projects",
+      "variant": "light",
+      "title": "Import projects",
+      "headings": [
+        "Import sources",
+        "Projects"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "tools-contributions",
+      "variant": "light",
+      "title": "Tools",
+      "headings": [
+        "Language services",
+        "Local contributions"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cloud",
+      "variant": "light",
+      "title": "Gyro Cloud",
+      "headings": [
+        "Chat backup"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "billing",
+      "variant": "light",
+      "title": "Plan & billing",
+      "headings": [
+        "Subscription",
+        "Provider billing"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "advanced",
+      "variant": "light",
+      "title": "Data & privacy",
+      "headings": [
+        "Local data",
+        "Settings export/import",
+        "Diagnostics",
+        "Reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "updates",
+      "variant": "light",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "about",
+      "variant": "light",
+      "title": "Help",
+      "headings": [],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "light",
+      "title": "Account",
+      "headings": [
+        "Profile",
+        "Sign-in"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "31.9px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "general",
+      "variant": "narrow-dark",
+      "title": "General",
+      "headings": [
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0,
+      "highlights": {
+        "accent": "#ffffff",
+        "track": "rgb(255, 255, 255)",
+        "thumb": "rgb(16, 23, 36)"
+      }
+    },
+    {
+      "section": "appearance",
+      "variant": "narrow-dark",
+      "title": "Appearance",
+      "headings": [
+        "Theme",
+        "Text & spacing",
+        "Motion",
+        "Accent colors"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "keyboard",
+      "variant": "narrow-dark",
+      "title": "Keyboard Shortcuts",
+      "headings": [
+        "App shortcuts",
+        "Workspace shortcuts",
+        "Conflicts & reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "providers",
+      "variant": "narrow-dark",
+      "title": "Models & accounts",
+      "headings": [
+        "Connected providers",
+        "Per-provider model defaults"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "efficiency",
+      "variant": "narrow-dark",
+      "title": "Chat & agents",
+      "headings": [
+        "New-chat defaults",
+        "Context",
+        "Run behavior",
+        "Check reminders"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "usage-limits",
+      "variant": "narrow-dark",
+      "title": "Usage & limits",
+      "headings": [
+        "Provider-reported allowances",
+        "Warnings & run controls",
+        "Recorded tokens",
+        "Local usage windows",
+        "Token budget"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cli-profiles",
+      "variant": "narrow-dark",
+      "title": "CLI Profiles",
+      "headings": [
+        "Launch preset",
+        "Saved profiles",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "permissions",
+      "variant": "narrow-dark",
+      "title": "Permissions",
+      "headings": [
+        "Agent approvals",
+        "Workspace protection",
+        "macOS access"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "editor-workspace",
+      "variant": "narrow-dark",
+      "title": "Workspace",
+      "headings": [
+        "Files & search",
+        "Editor"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "import-projects",
+      "variant": "narrow-dark",
+      "title": "Import projects",
+      "headings": [
+        "Import sources",
+        "Projects"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "tools-contributions",
+      "variant": "narrow-dark",
+      "title": "Tools",
+      "headings": [
+        "Language services",
+        "Local contributions"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cloud",
+      "variant": "narrow-dark",
+      "title": "Gyro Cloud",
+      "headings": [
+        "Chat backup"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "billing",
+      "variant": "narrow-dark",
+      "title": "Plan & billing",
+      "headings": [
+        "Subscription",
+        "Provider billing"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "advanced",
+      "variant": "narrow-dark",
+      "title": "Data & privacy",
+      "headings": [
+        "Local data",
+        "Settings export/import",
+        "Diagnostics",
+        "Reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "updates",
+      "variant": "narrow-dark",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "about",
+      "variant": "narrow-dark",
+      "title": "Help",
+      "headings": [],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "narrow-dark",
+      "title": "Account",
+      "headings": [
+        "Profile",
+        "Sign-in"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "general",
+      "variant": "narrow-light",
+      "title": "General",
+      "headings": [
+        "Startup",
+        "Model activity",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0,
+      "highlights": {
+        "accent": "#000000",
+        "track": "rgb(0, 0, 0)",
+        "thumb": "rgb(255, 255, 255)"
+      }
+    },
+    {
+      "section": "appearance",
+      "variant": "narrow-light",
+      "title": "Appearance",
+      "headings": [
+        "Theme",
+        "Text & spacing",
+        "Motion",
+        "Accent colors"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "keyboard",
+      "variant": "narrow-light",
+      "title": "Keyboard Shortcuts",
+      "headings": [
+        "App shortcuts",
+        "Workspace shortcuts",
+        "Conflicts & reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "providers",
+      "variant": "narrow-light",
+      "title": "Models & accounts",
+      "headings": [
+        "Connected providers",
+        "Per-provider model defaults"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "efficiency",
+      "variant": "narrow-light",
+      "title": "Chat & agents",
+      "headings": [
+        "New-chat defaults",
+        "Context",
+        "Run behavior",
+        "Check reminders"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "usage-limits",
+      "variant": "narrow-light",
+      "title": "Usage & limits",
+      "headings": [
+        "Provider-reported allowances",
+        "Warnings & run controls",
+        "Recorded tokens",
+        "Local usage windows",
+        "Token budget"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cli-profiles",
+      "variant": "narrow-light",
+      "title": "CLI Profiles",
+      "headings": [
+        "Launch preset",
+        "Saved profiles",
+        "Notifications"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "permissions",
+      "variant": "narrow-light",
+      "title": "Permissions",
+      "headings": [
+        "Agent approvals",
+        "Workspace protection",
+        "macOS access"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "editor-workspace",
+      "variant": "narrow-light",
+      "title": "Workspace",
+      "headings": [
+        "Files & search",
+        "Editor"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "import-projects",
+      "variant": "narrow-light",
+      "title": "Import projects",
+      "headings": [
+        "Import sources",
+        "Projects"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "tools-contributions",
+      "variant": "narrow-light",
+      "title": "Tools",
+      "headings": [
+        "Language services",
+        "Local contributions"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cloud",
+      "variant": "narrow-light",
+      "title": "Gyro Cloud",
+      "headings": [
+        "Chat backup"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "billing",
+      "variant": "narrow-light",
+      "title": "Plan & billing",
+      "headings": [
+        "Subscription",
+        "Provider billing"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "advanced",
+      "variant": "narrow-light",
+      "title": "Data & privacy",
+      "headings": [
+        "Local data",
+        "Settings export/import",
+        "Diagnostics",
+        "Reset"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "updates",
+      "variant": "narrow-light",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "about",
+      "variant": "narrow-light",
+      "title": "Help",
+      "headings": [],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "narrow-light",
+      "title": "Account",
+      "headings": [
+        "Profile",
+        "Sign-in"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "account-native-unavailable",
+      "title": "Account",
+      "headings": [
+        "Gyro account"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "cloud",
+      "variant": "cloud-connected",
+      "title": "Gyro Cloud",
+      "headings": [
+        "Cloud chats",
+        "Recovery code"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    },
+    {
+      "section": "account",
+      "variant": "account-signed-out",
+      "title": "Account",
+      "headings": [],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "updates",
+      "variant": "updates-failed",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 1
+    },
+    {
+      "section": "updates",
+      "variant": "updates-downloading",
+      "title": "Updates",
+      "headings": [
+        "Preferences"
+      ],
+      "overflow": [],
+      "pageOverflow": false,
+      "titleSize": "36.685px",
+      "primaryButtons": 0
+    }
+  ],
+  "interactions": [
+    "the first group starts open and switches update",
+    "automatic updates require opt-in and respect automatic checks",
+    "appearance theme changes and save failures remain visible",
+    "shortcut search filters app and editable workspace shortcuts",
+    "Add provider reveals its form and moves focus",
+    "advanced settings reveal on search and keep their controls mounted",
+    "import scan moves from empty to review without importing",
+    "Help search opens matching answers and handles no results",
+    "workspace scope preserves inherited controls",
+    "reset opens confirmation and Escape cancels it",
+    "keyboard navigation has a visible focus ring"
+  ],
+  "exceptions": [],
+  "failures": []
+}

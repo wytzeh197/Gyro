@@ -35,6 +35,37 @@ pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                 "id": {
                     "type": "string",
                     "description": "Canvas item id to read. Omit it to read the item open in the Canvas panel."
+                },
+                "sinceRevision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Design canvas: return only what changed since this revision, with the new values, and not the scene. The cheapest read, and the right one after your own apply."
+                },
+                "view": {
+                    "type": "string",
+                    "enum": ["ids", "tree", "full"],
+                    "description": "Design canvas detail. ids: node ids and types, about four tokens a node. tree: the nested scene, default. full: every field set accepts, for the nodes you name. Read tree once when authoring; use ids or full for a targeted question."
+                },
+                "nodes": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Design canvas: read only these node ids and their children."
+                },
+                "maxBytes": {
+                    "type": "integer",
+                    "minimum": 256,
+                    "maximum": 24000,
+                    "description": "Design canvas: byte budget for the node list, 6000 by default. What does not fit is reported as omitted."
+                },
+                "layout": {
+                    "type": "boolean",
+                    "description": "Design canvas: also return where each node landed in the Canvas panel, as [x, y, width, height] from the design's top-left, and layout issues: outside-parent, clipped, text-overflow, text-clipped, empty. Cheap text; read it after an apply instead of a picture.",
+                    "default": false
+                },
+                "screenshot": {
+                    "type": "boolean",
+                    "description": "Attach a PNG of the preview, HTML or design; a design read also gets the layout. Off by default: a picture costs tokens and time, so ask for one only when text cannot settle the question.",
+                    "default": false
                 }
             }),
             vec![],
@@ -138,7 +169,95 @@ pub(crate) fn execute<R: Runtime>(
         arguments,
         Duration::from_secs(12),
     )?;
-    let (summary, data) = observation(op, &reply)?;
+    from_reply(op, &reply)
+}
+
+/// One read for every canvas. A named design reads from the store with no
+/// panel. Otherwise the panel names the item it has open, and only the panel
+/// can lay a design out. With the panel closed a design still reads.
+pub(crate) fn read<R: Runtime>(
+    app: &AppHandle<R>,
+    bound: &BoundProviderCapabilityContext,
+    request: &CapabilityRequest,
+) -> Result<(String, Value, Option<CapabilityResourceRef>)> {
+    let arguments = &request.arguments;
+    let named = ["id", "artifactId"]
+        .iter()
+        .any(|key| arguments.get(*key).and_then(Value::as_str).is_some());
+    let measure = ["layout", "screenshot"]
+        .iter()
+        .any(|key| arguments.get(*key).and_then(Value::as_bool) == Some(true));
+    if named && !measure {
+        if let Some(result) = crate::canvas_design::read_design(bound, arguments)? {
+            return Ok(result);
+        }
+    }
+    let reply = request_canvas_agent(
+        app,
+        &bound.session_id,
+        "read",
+        arguments,
+        Duration::from_secs(12),
+    );
+    let answered = reply
+        .as_ref()
+        .ok()
+        .filter(|reply| reply.get("ok").and_then(Value::as_bool) == Some(true));
+    let Some(reply) = answered else {
+        if let Some((summary, mut data, resource)) =
+            crate::canvas_design::read_design(bound, arguments)?
+        {
+            if measure {
+                data["layoutNote"] = json!("Open the Canvas panel to lay the design out.");
+            }
+            return Ok((summary, data, resource));
+        }
+        return from_reply("read", &reply?);
+    };
+    let open_design = reply
+        .get("artifact")
+        .filter(|artifact| artifact.get("format").and_then(Value::as_str) == Some("design"))
+        .and_then(|artifact| artifact.get("id"))
+        .and_then(Value::as_str);
+    let Some(open_design) = open_design else {
+        return from_reply("read", reply);
+    };
+    let mut arguments = arguments.clone();
+    arguments["artifactId"] = json!(open_design);
+    let Some((mut summary, mut data, resource)) =
+        crate::canvas_design::read_design(bound, &arguments)?
+    else {
+        return from_reply("read", reply);
+    };
+    if let Some(layout) = reply.get("layout").and_then(Value::as_object) {
+        let layout = sanitize_layout(layout);
+        let issues = layout["issues"].as_array().map(Vec::len).unwrap_or(0);
+        summary.push_str(&format!(
+            " · laid out at {} px · {issues} issues",
+            layout["width"]
+        ));
+        data["layout"] = layout;
+    }
+    for (key, max) in [("layoutNote", 300), ("screenshotNote", 200)] {
+        if let Some(note) = reply.get(key).and_then(Value::as_str) {
+            data[key] = json!(bounded(note, max));
+        }
+    }
+    if let Some(shot) = reply
+        .get("screenshot")
+        .and_then(Value::as_object)
+        .and_then(screenshot_meta)
+    {
+        data["screenshot"] = shot;
+        if let Some(data) = data.as_object_mut() {
+            data.remove("screenshotNote");
+        }
+    }
+    Ok((summary, data, resource))
+}
+
+fn from_reply(op: &str, reply: &Value) -> Result<(String, Value, Option<CapabilityResourceRef>)> {
+    let (summary, data) = observation(op, reply)?;
     let resource = data
         .get("artifactId")
         .and_then(Value::as_str)
@@ -478,6 +597,11 @@ fn observation(op: &str, reply: &Value) -> Result<(String, Value)> {
             data.insert("text".into(), json!(bounded(text, 4_000)));
         }
     }
+    if let Some(design) = reply.get("design").and_then(Value::as_object) {
+        // The pane builds this from a parsed scene: ids, types, text, counts.
+        // It is bounded before it reaches here, so copy it as structured data.
+        data.insert("design".into(), Value::Object(design.clone()));
+    }
     if let Some(shot) = reply.get("screenshot").and_then(Value::as_object) {
         if let Some(shot) = screenshot_meta(shot) {
             data.insert("screenshot".into(), shot);
@@ -502,6 +626,76 @@ fn observation(op: &str, reply: &Value) -> Result<(String, Value)> {
         _ => format!("Read the live preview of {title}"),
     };
     Ok((summary, Value::Object(data)))
+}
+
+/// The runtime measured this inside a page a model wrote, so keep only the
+/// shapes it promises, bounded, before a model reads it.
+fn sanitize_layout(layout: &Map<String, Value>) -> Value {
+    let number = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|n| n.is_finite());
+    let mut boxes = Map::new();
+    if let Some(found) = layout.get("boxes").and_then(Value::as_object) {
+        for (id, rect) in found.iter().take(120) {
+            let Some(rect) = rect.as_array().filter(|rect| rect.len() == 4) else {
+                continue;
+            };
+            let rect: Option<Vec<i64>> = rect
+                .iter()
+                .map(|n| number(Some(n)).map(|n| n.round() as i64))
+                .collect();
+            if let (Some(rect), false) = (rect, id.is_empty() || id.len() > 80) {
+                boxes.insert(id.clone(), json!(rect));
+            }
+        }
+    }
+    let issues: Vec<Value> = layout
+        .get("issues")
+        .and_then(Value::as_array)
+        .map(|issues| {
+            issues
+                .iter()
+                .filter_map(Value::as_object)
+                .filter_map(|issue| {
+                    let id = issue.get("id").and_then(Value::as_str)?;
+                    let kind = issue.get("issue").and_then(Value::as_str)?;
+                    if !matches!(
+                        kind,
+                        "outside-parent" | "clipped" | "text-overflow" | "text-clipped" | "empty"
+                    ) {
+                        return None;
+                    }
+                    let mut clean = json!({ "id": bounded(id, 80), "issue": kind });
+                    if let Some(by) = issue.get("by").and_then(Value::as_array) {
+                        let by: Vec<i64> = by
+                            .iter()
+                            .take(2)
+                            .filter_map(|n| number(Some(n)))
+                            .map(|n| n.round() as i64)
+                            .collect();
+                        clean["by"] = json!(by);
+                    }
+                    Some(clean)
+                })
+                .take(40)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut clean = json!({
+        "width": number(layout.get("width")).map(|n| n.round() as i64).unwrap_or(0),
+        "height": number(layout.get("height")).map(|n| n.round() as i64).unwrap_or(0),
+        "boxes": boxes,
+        "issues": issues,
+    });
+    if let Some(revision) = layout.get("revision").and_then(Value::as_u64) {
+        clean["revision"] = json!(revision);
+    }
+    if let Some(omitted) = layout
+        .get("omitted")
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+    {
+        clean["omitted"] = json!(omitted);
+    }
+    clean
 }
 
 fn sanitize_snapshot(snapshot: &Map<String, Value>) -> Value {
@@ -703,6 +897,41 @@ mod tests {
         assert!(data["screenshot"].get("bytes").is_none());
         assert!(data.get("previewBox").is_none());
         assert!(data.get("screenshotNote").is_none());
+    }
+
+    #[test]
+    fn layout_keeps_boxes_and_known_issues_only() {
+        let layout = json!({
+            "revision": 3,
+            "width": 640.4,
+            "height": 900,
+            "boxes": {
+                "hero": [0, 0, 640.4, 320],
+                "title": [24, 24, 700, 40],
+                "bad": [1, 2, 3],
+                "": [0, 0, 1, 1]
+            },
+            "omitted": 0,
+            "issues": [
+                { "id": "title", "issue": "outside-parent", "by": [84, 0, 9] },
+                { "id": "x", "issue": "<script>" },
+                { "issue": "empty" }
+            ],
+            "html": "<p>stray</p>"
+        });
+        let clean = sanitize_layout(layout.as_object().unwrap());
+        assert_eq!(clean["width"], 640);
+        assert_eq!(clean["revision"], 3);
+        assert_eq!(clean["boxes"]["hero"], json!([0, 0, 640, 320]));
+        assert_eq!(clean["boxes"]["title"], json!([24, 24, 700, 40]));
+        assert!(clean["boxes"].get("bad").is_none());
+        assert!(clean["boxes"].get("").is_none());
+        assert_eq!(
+            clean["issues"],
+            json!([{ "id": "title", "issue": "outside-parent", "by": [84, 0] }])
+        );
+        assert!(clean.get("omitted").is_none());
+        assert!(clean.get("html").is_none());
     }
 
     #[test]

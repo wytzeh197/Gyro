@@ -5,6 +5,7 @@ import {
   type ArtifactDetailResponse,
   type ArtifactListPage,
   type ArtifactsRuntime,
+  type ArtifactUpdatedEvent,
   type Session,
   type StoredArtifact,
 } from "@gyro-dev/ui";
@@ -14,6 +15,7 @@ import {
   type AppPreviewRuntime,
 } from "../../../../packages/ui/src/app-preview-panel";
 import type { RemoteHostClient } from "./client";
+import { REMOTE_ARTIFACTS_EVENT } from "./use-workspace";
 
 type Props = { client: RemoteHostClient; session: Session };
 type Capture = {
@@ -128,7 +130,14 @@ export function ProjectArtifacts({
           relativePath: string;
           bytes: number;
         }>(session.id, "artifacts", "export_to_workspace", input),
-      subscribe: () => () => {},
+      subscribe: (listener) => {
+        const relay = (event: Event) => {
+          const { hostId, update } = (event as CustomEvent).detail ?? {};
+          if (hostId === client.hostId && update) listener(update as ArtifactUpdatedEvent);
+        };
+        window.addEventListener(REMOTE_ARTIFACTS_EVENT, relay);
+        return () => window.removeEventListener(REMOTE_ARTIFACTS_EVENT, relay);
+      },
     }),
     [client, session.id],
   );
@@ -552,6 +561,15 @@ export function ProjectBrowser({ client, session }: Props) {
           />
           <Button type="submit" size="sm" disabled={busy || !text}>
             Type
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={busy || !text}
+            onClick={() => void update("type", { captureId: frame.filename, text, submit: true })}
+          >
+            Type + Enter
           </Button>
           {[-1, 1].map((direction) => (
             <Button

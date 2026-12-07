@@ -2270,7 +2270,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2288,8 +2288,9 @@ dependencies = [
 
 [[package]]
 name = "gyro-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "bytes",
@@ -2307,6 +2308,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
+ "security-framework 3.7.0",
  "semver",
  "serde",
  "serde_json",
@@ -2322,7 +2324,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2364,7 +2366,7 @@ dependencies = [
 
 [[package]]
 name = "gyro-remote"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -411,6 +411,7 @@ pub fn run_kimi_acp_chat(
                 PromptTurn {
                     resumed,
                     approvals_sent_separately: false,
+                    standing_rules_sent_separately: false,
                 },
             );
             // A successful resume already holds this conversation. Read the

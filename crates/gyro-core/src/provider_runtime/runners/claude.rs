@@ -42,6 +42,7 @@ pub fn run_anthropic_claude_chat(
         PromptTurn {
             resumed: can_resume,
             approvals_sent_separately: false,
+            standing_rules_sent_separately: true,
         },
     );
     let prompt = claude_chat_prompt(
@@ -96,6 +97,7 @@ pub fn run_anthropic_claude_chat(
         host.reasoning_efforts("anthropic", request.model_id.as_deref())
             .as_deref(),
     );
+    append_standing_rules(&mut args, &request.mode);
     if host.use_desktop_workspace_permissions() && !request.full_access {
         let before_prompt = args.len() - 2;
         args.splice(
@@ -360,6 +362,55 @@ fn claude_review_result(stream: &str) -> anyhow::Result<String> {
     }
     anyhow::ensure!(initialized, "Claude did not confirm tool-free review");
     result.ok_or_else(|| anyhow::anyhow!("Claude did not finish the second opinion"))
+}
+
+/// System text survives Claude's own compaction; the prompt prefix does not.
+/// It goes before `-- <prompt>`, which `claude_chat_args` always ends with.
+fn append_standing_rules(args: &mut Vec<String>, mode: &ChatMode) {
+    let before_prompt = args.len() - 2;
+    args.splice(
+        before_prompt..before_prompt,
+        [
+            "--append-system-prompt".to_string(),
+            crate::provider_runtime::prompts::standing_rules(mode),
+        ],
+    );
+}
+
+#[cfg(test)]
+mod standing_rules_tests {
+    use super::ChatMode;
+    use crate::provider_runtime::native_args::claude_chat_args;
+
+    #[test]
+    fn standing_rules_reach_claude_as_system_text_before_the_prompt() {
+        for mode in [ChatMode::Normal, ChatMode::Plan] {
+            let mut args = claude_chat_args(
+                Some("s"),
+                "s",
+                None,
+                None,
+                &mode,
+                false,
+                false,
+                false,
+                None,
+                "do it",
+                String::new(),
+                None,
+            );
+            super::append_standing_rules(&mut args, &mode);
+            let flag = args
+                .iter()
+                .position(|arg| arg == "--append-system-prompt")
+                .unwrap();
+            assert_eq!(
+                args[flag + 1],
+                crate::provider_runtime::prompts::standing_rules(&mode)
+            );
+            assert_eq!(&args[args.len() - 2..], ["--", "do it"], "{mode:?}");
+        }
+    }
 }
 
 #[cfg(test)]

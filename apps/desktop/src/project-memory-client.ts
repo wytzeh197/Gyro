@@ -6,6 +6,7 @@ import type {
   MemorySettings,
   MemoryReceipt,
   MemoryCandidate,
+  ProjectInstructions,
 } from "@gyro-dev/ui";
 
 const clients = new Map<string, ProjectMemoryRuntime>();
@@ -59,6 +60,18 @@ export function createProjectMemoryClient(
       request("dismiss", rootId, {
         candidateId: candidate.id,
         revision: candidate.revision,
+      }),
+    instructions: (rootId) =>
+      request<ProjectInstructions>("instructions", rootId),
+    saveInstructions: (rootId, expectedHash, content) =>
+      request("instructions-save", rootId, { expectedHash, content }),
+    deleteInstructions: (rootId, expectedHash) =>
+      request("instructions-delete", rootId, { expectedHash }),
+    scanInstructions: (rootId) =>
+      request<{ path: string; bytes: number }[]>("instructions-scan", rootId),
+    instructionSource: (rootId, path) =>
+      request<{ path: string; content: string }>("instructions-source", rootId, {
+        path,
       }),
     subscribe,
   };

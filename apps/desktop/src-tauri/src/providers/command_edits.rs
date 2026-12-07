@@ -31,7 +31,9 @@ const GIT_BUDGET: Duration = Duration::from_secs(5);
 /// Activity frames and file timestamps are recorded by different clocks.
 const CLOCK_SLACK: Duration = Duration::from_secs(1);
 const MAX_CHANGED_FILES: usize = 200;
-const MAX_MEASURED_FILE_BYTES: u64 = 512 * 1024;
+const MAX_MEASURED_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Above this, Git counts the lines: its diff can be stopped at the deadline.
+const MAX_IN_PROCESS_DIFF_BYTES: usize = 512 * 1024;
 const MAX_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_HASHED_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OBSERVED_COMMANDS: usize = 2_000;
@@ -40,7 +42,7 @@ const MAX_OBSERVED_COMMANDS: usize = 2_000;
 #[derive(Clone, Debug)]
 enum Content {
     Missing,
-    /// `bytes` is kept only while it is small enough to measure lines from.
+    /// `bytes` is kept only for text small enough to measure lines from.
     Present {
         hash: [u8; 32],
         bytes: Option<Vec<u8>>,
@@ -134,6 +136,13 @@ impl TurnScope {
             .spawn(move || read_baseline(&root))
             .ok();
         Some(Self { tracker, baseline })
+    }
+
+    /// Whether another chat ran here, or another chat or the editor wrote
+    /// `path` (workspace-relative), while this turn ran.
+    pub(crate) fn others_may_have_written(&self, path: &str) -> bool {
+        let observed = self.tracker.observed();
+        observed.shared || observed.foreign.contains(path)
     }
 
     /// Save the turn's command edits. Call once, when the provider has stopped.
@@ -475,7 +484,7 @@ fn changed_files(tracker: &Tracker, baseline: &Baseline) -> Vec<serde_json::Valu
             (_, Content::Unknown) => continue,
             // It was dirty before and its content then is not known.
             (Content::Unknown, _) if baseline.dirty.contains_key(&path) => continue,
-            _ => line_counts(&before, &after),
+            _ => line_counts(&before, &after, deadline),
         };
         files.push(serde_json::json!({
             "path": path,
@@ -487,19 +496,47 @@ fn changed_files(tracker: &Tracker, baseline: &Baseline) -> Vec<serde_json::Valu
 }
 
 /// Missing measurements stay unknown; they are never reported as zero.
-fn line_counts(before: &Content, after: &Content) -> Option<(usize, usize)> {
+fn line_counts(before: &Content, after: &Content, deadline: Instant) -> Option<(usize, usize)> {
     fn text(content: &Content) -> Option<&[u8]> {
         match content {
             Content::Missing => Some(&[]),
-            Content::Present {
-                bytes: Some(bytes), ..
-            } if !bytes.contains(&0) => Some(bytes),
-            _ => None,
+            Content::Present { bytes, .. } => bytes.as_deref(),
+            Content::Unknown => None,
         }
     }
-    Some(gyro_core::diff::changed_line_counts(
-        text(before)?,
-        text(after)?,
+    let (before, after) = (text(before)?, text(after)?);
+    if before.len().max(after.len()) > MAX_IN_PROCESS_DIFF_BYTES {
+        return git_line_counts(before, after, deadline);
+    }
+    Some(gyro_core::diff::changed_line_counts(before, after))
+}
+
+/// Compare two large texts with Git, outside the repository so that its
+/// attributes and line-ending settings cannot change either side.
+fn git_line_counts(before: &[u8], after: &[u8], deadline: Instant) -> Option<(usize, usize)> {
+    let folder = tempfile::tempdir().ok()?;
+    fs::write(folder.path().join("before"), before).ok()?;
+    fs::write(folder.path().join("after"), after).ok()?;
+    let mut command = git_command();
+    command.current_dir(folder.path()).args([
+        "-c",
+        "core.autocrlf=false",
+        "diff",
+        "--no-index",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--numstat",
+        "--",
+        "before",
+        "after",
+    ]);
+    // Git exits with 1 when the files differ, so the output decides. A stopped
+    // diff prints nothing and stays unknown.
+    let output = git_read::run(&command, deadline, 4 * 1024).ok()?;
+    let mut fields = output.stdout.split('\t');
+    Some((
+        fields.next()?.trim().parse().ok()?,
+        fields.next()?.trim().parse().ok()?,
     ))
 }
 
@@ -529,7 +566,8 @@ fn read_baseline(root: &Path) -> Option<Baseline> {
 fn present(bytes: Vec<u8>) -> Content {
     Content::Present {
         hash: Sha256::digest(&bytes).into(),
-        bytes: Some(bytes),
+        // Binary content has no lines, so keeping it would only use up memory.
+        bytes: (!bytes.contains(&0)).then_some(bytes),
     }
 }
 

@@ -231,6 +231,8 @@ export function resolveTourAnchor(
     if (!node.isConnected) continue;
     const pane = node.closest(".gyro-chat-grid-slot");
     if (focusedPane && pane && pane !== focusedPane) continue;
+    // A split chat's own actions sit in its share of the top bar.
+    if (node.closest(".gyro-titlebar-pane:not(.is-current)")) continue;
     const rect = popoverViewportRect(node);
     if (rect.width < 2 || rect.height < 2) continue;
     const view = doc.defaultView;

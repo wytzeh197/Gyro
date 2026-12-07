@@ -4,6 +4,7 @@ mod app;
 mod automation;
 mod browser;
 mod canvas_agent;
+mod canvas_design;
 mod canvas_preview;
 mod capabilities;
 mod chat_images;

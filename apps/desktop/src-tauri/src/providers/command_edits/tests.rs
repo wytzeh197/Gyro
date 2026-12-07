@@ -82,6 +82,51 @@ fn a_script_edit_lists_only_what_this_turn_changed() {
 }
 
 #[test]
+fn large_text_files_keep_their_line_counts() {
+    let line = "a line of a large stylesheet\n";
+    let large = line.repeat(700 * 1024 / line.len());
+    let repo = fixture(&[("clean.css", &large), ("dirty.css", &large)]);
+    let dirty = format!("user\n{large}");
+    fs::write(repo.root.join("dirty.css"), &dirty).unwrap();
+    let id = session();
+    let (scope, baseline) = start(&id, &repo.root);
+    command_seen(&id, "c", "python3 /tmp/edit.py", false);
+    fs::write(repo.root.join("clean.css"), format!("{large}one\ntwo\n")).unwrap();
+    fs::write(
+        repo.root.join("dirty.css"),
+        dirty.replacen("user\n", "agent\n", 1),
+    )
+    .unwrap();
+    fs::write(repo.root.join("new.css"), &large).unwrap();
+    let lines = large.lines().count() as u64;
+    assert_eq!(
+        changed(&scope, &baseline),
+        vec![
+            ("clean.css".into(), Some(2), Some(0)),
+            ("dirty.css".into(), Some(1), Some(1)),
+            ("new.css".into(), Some(lines), Some(0)),
+        ]
+    );
+}
+
+#[test]
+fn a_large_diff_past_its_deadline_stays_unknown() {
+    let large = "x\n".repeat(MAX_IN_PROCESS_DIFF_BYTES);
+    assert_eq!(
+        git_line_counts(large.as_bytes(), b"y\n", Instant::now()),
+        None
+    );
+}
+
+#[test]
+fn binary_content_is_not_kept_in_the_snapshot() {
+    let Content::Present { bytes, .. } = present(vec![0, 1, 2]) else {
+        panic!("binary content is present");
+    };
+    assert!(bytes.is_none());
+}
+
+#[test]
 fn an_edit_put_back_before_the_reply_is_not_a_change() {
     let repo = fixture(&[("a.css", "54px\n")]);
     let id = session();

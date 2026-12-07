@@ -395,6 +395,7 @@ pub fn run() {
             crate::context_compaction::set_auto_compact_percent,
             crate::git::commands::git_commit,
             crate::git::commands::git_branches,
+            crate::git::commands::git_project_folder_heads,
             crate::git::commands::git_checkout_branch,
             crate::git::commands::git_rename_branch,
             crate::git::commands::git_create_branch,

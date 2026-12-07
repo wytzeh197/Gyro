@@ -8,6 +8,7 @@ pub(crate) mod codex_app_server;
 pub(crate) mod command_edits;
 pub(crate) mod commands;
 pub(crate) mod compaction;
+pub(crate) mod dependency_notice;
 pub(crate) mod events;
 pub(crate) mod health;
 pub(crate) mod markers;

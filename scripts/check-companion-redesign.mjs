@@ -159,6 +159,7 @@ try {
       const bubble = document.querySelector('.gyro-chat-grid .gyro-user-message-bubble');
       return {
         pageOverflow: document.documentElement.scrollWidth-innerWidth,
+        titleInBar:Boolean(document.querySelector('.gyro-titlebar-title strong')?.getClientRects().length),
         chat:rect(chatHeader), header:rect(header), grid:rect(grid), host:rect(host),
         slot:rect(slot), surface:rect(surface),
         hostHidden:host?.hidden, overlay:host?.classList.contains('is-overlay'),
@@ -199,8 +200,10 @@ try {
     );
     if (metrics.header && !metrics.hostHidden) {
       assert.ok(
-        Math.abs(metrics.header.height - metrics.chat.height) <= 1,
-        `${name}: companion header height ${metrics.header.height} (chat ${metrics.chat?.height})`,
+        metrics.chat.height === 0
+          ? metrics.titleInBar
+          : Math.abs(metrics.header.height - metrics.chat.height) <= 1,
+        `${name}: the title sits in the window bar, or both headers match: companion header height ${metrics.header.height} (chat ${metrics.chat?.height})`,
       );
       assert.ok(
         Math.abs(metrics.header.y - metrics.chat.y) <= 1,
@@ -286,7 +289,7 @@ try {
   await inspect("environment-closed", env);
   const narrow = await load("review", {
     split: true,
-    width: 1024,
+    width: 960,
     height: 760,
   });
   await inspect("split-review-narrow", narrow);
@@ -303,10 +306,25 @@ try {
   );
   assert.equal(
     await evaluate("document.activeElement?.getAttribute('aria-label')"),
-    "Show companion",
-    "hide restores opener focus",
+    "More chat surfaces",
+    "hide restores focus to the menu holding the opener",
   );
-  await click("Show companion");
+  // A narrow pane's share of the top bar folds the opener into its menu.
+  const showFromMenu = async () => {
+    await click(
+      "More chat surfaces",
+      "document.querySelector('.gyro-titlebar-pane.is-current')",
+    );
+    assert.equal(
+      await evaluate(
+        "(() => { const item = [...document.querySelectorAll('[role=menuitem]')].find(n => n.getClientRects().length && n.textContent.trim() === 'Show companion'); item?.click(); return Boolean(item); })()",
+      ),
+      true,
+      "narrow pane menu offers Show companion",
+    );
+    await pause(300);
+  };
+  await showFromMenu();
   await click("Add companion tab");
   await click(
     "Files",
@@ -317,7 +335,7 @@ try {
     "document.querySelector('.gyro-chat-companion-host-pane.is-active')",
   );
   await click("Hide companion");
-  await click("Show companion");
+  await showFromMenu();
   assert.equal(
     await evaluate(
       "document.querySelector('.gyro-chat-companion-host-pane.is-active [role=tab][aria-selected=true]')?.textContent.trim()",

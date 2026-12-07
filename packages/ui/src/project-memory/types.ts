@@ -30,6 +30,7 @@ export type MemorySettings = {
   suggestions: boolean;
   maxBytes: number;
   maxEntries: number;
+  agentsFile: boolean;
 };
 export type MemorySnapshot = {
   rootId: string;
@@ -89,6 +90,20 @@ export type ProjectMemoryRuntime = {
     draft: MemoryDraft,
   ) => Promise<unknown>;
   dismiss: (rootId: string, candidate: MemoryCandidate) => Promise<unknown>;
+  instructions: (rootId: string) => Promise<ProjectInstructions>;
+  saveInstructions: (
+    rootId: string,
+    expectedHash: string | null,
+    content: string,
+  ) => Promise<unknown>;
+  deleteInstructions: (rootId: string, expectedHash: string) => Promise<unknown>;
+  scanInstructions: (
+    rootId: string,
+  ) => Promise<{ path: string; bytes: number }[]>;
+  instructionSource: (
+    rootId: string,
+    path: string,
+  ) => Promise<{ path: string; content: string }>;
   subscribe: (callback: () => void) => () => void;
 };
 export type MemoryCandidate = {
@@ -100,4 +115,11 @@ export type MemoryCandidate = {
   sourceSessionId: string;
   sourceTurnId: string;
   sourceEventId: string;
+};
+
+/** The project's AGENTS.md as read from disk; hash guards against overwriting outside edits. */
+export type ProjectInstructions = {
+  exists: boolean;
+  content: string;
+  hash: string | null;
 };

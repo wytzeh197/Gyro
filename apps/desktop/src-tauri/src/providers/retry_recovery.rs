@@ -364,6 +364,35 @@ mod tests {
     }
 
     #[test]
+    fn network_drop_after_work_resumes_the_saved_session() {
+        let (_temp, store, request) = setup("anthropic");
+        let mut calls = 0;
+        let result = run_provider_chat_with_retry_using_with_wait(
+            &store,
+            &request,
+            None,
+            |cursor, attempt| {
+                calls += 1;
+                if calls == 1 {
+                    attempt.published_output = true;
+                    attempt.resume_cursor = Some(ProviderResumeCursor {
+                        kind: "claude-session".into(),
+                        session_id: "mid-task".into(),
+                    });
+                    anyhow::bail!("API Error: Connection error.");
+                }
+                assert!(attempt.continuing_work);
+                assert_eq!(cursor.unwrap().session_id, "mid-task");
+                Ok(output(Vec::new()))
+            },
+            || None,
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap();
+        assert_eq!((calls, result.retry_count), (2, 1));
+    }
+
+    #[test]
     fn missing_cursor_after_work_cannot_start_a_fresh_task() {
         let (_temp, store, request) = setup("openai");
         let mut calls = 0;

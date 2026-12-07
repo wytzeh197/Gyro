@@ -885,6 +885,15 @@
   margin-bottom: var(--gyro-space-compact);
 }
 
+/* A project's glyph carries the color picked on its page, also on hover. */
+:root[data-theme]
+  .gyro-sidebar
+  .gyro-sidebar-project-group.has-project-color
+  .gyro-sidebar-project-toggle
+  > svg:not(.gyro-project-chevron) {
+  color: var(--gyro-project-color);
+}
+
 :root[data-theme] .gyro-sidebar-project-children {
   margin-left: 12px;
   padding-left: 12px;
@@ -1015,6 +1024,7 @@
 
 :root[data-theme] .is-workspace-chrome-active .gyro-sidebar :is(
   .gyro-sidebar-explorer-row,
+  .gyro-explorer-folder-switcher,
   .gyro-workspace-search-file-heading > button
 ) {
   border-radius: var(--gyro-radius-sm);
@@ -1034,8 +1044,13 @@
 
 :root[data-theme] .is-workspace-chrome-active .gyro-sidebar :is(
   .gyro-sidebar-explorer-row,
+  .gyro-explorer-folder-switcher,
   .gyro-workspace-search-file-heading > button
-):hover {
+):hover,
+:root[data-theme]
+  .is-workspace-chrome-active
+  .gyro-sidebar
+  .gyro-explorer-folder-switcher[data-popup-open] {
   background: var(--gyro-shell-row-hover);
 }
 

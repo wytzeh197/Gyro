@@ -8,7 +8,9 @@ use crate::{
     git::{
         commands::{git_command, sort_branch_catalog_entries},
         read as git_read, status_cache as git_status_cache,
-        types::{GitBranchCatalog, GitBranchTip, GitLinkedWorktree},
+        types::{
+            GitBranchCatalog, GitBranchTip, GitFolderHead, GitLinkedWorktree, GitProjectBranchHeads,
+        },
     },
     ide::task_discovery::content_hash,
     workspace::files::workspace_root,
@@ -550,14 +552,147 @@ pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     }), vec![]))
 }
 
+const MAX_PROJECT_FOLDERS: usize = 20;
+
+/// Heads for every folder in a project. One `worktree list` per folder, not a
+/// full ref walk: the composer chip only needs the checked-out branch.
+pub(crate) fn git_project_folder_heads_impl(
+    folders: &[String],
+    open_path: Option<&str>,
+) -> anyhow::Result<GitProjectBranchHeads> {
+    anyhow::ensure!(
+        folders.len() <= MAX_PROJECT_FOLDERS,
+        "a project can include at most {MAX_PROJECT_FOLDERS} folders"
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let heads = folders
+        .iter()
+        .map(|folder| read_folder_head(folder, deadline))
+        .collect::<Vec<_>>();
+    let (chip_branch, other_branch_count) = project_branch_chip(&heads, open_path);
+    Ok(GitProjectBranchHeads {
+        folders: heads,
+        chip_branch,
+        other_branch_count,
+    })
+}
+
+pub(crate) fn read_folder_head(workspace: &str, deadline: Instant) -> GitFolderHead {
+    let unavailable = |read_state, error: Option<String>| GitFolderHead {
+        path: workspace.to_owned(),
+        available: false,
+        current: None,
+        worktrees: Vec::new(),
+        read_state,
+        error,
+    };
+    if Instant::now() >= deadline {
+        return unavailable(
+            GitReadState::TimedOut,
+            Some("Git branch inspection timed out".into()),
+        );
+    }
+    let root = match workspace_root(workspace) {
+        Ok(root) => root,
+        Err(error) => return unavailable(GitReadState::Failed, Some(error.to_string())),
+    };
+    match git_read::repo_root(&root, deadline) {
+        Ok(None) => unavailable(GitReadState::NotRepository, None),
+        Ok(Some(repo)) => match read_worktrees(&repo, deadline) {
+            Ok(catalog) => GitFolderHead {
+                path: workspace.to_owned(),
+                available: true,
+                current: catalog.current,
+                worktrees: catalog.others,
+                read_state: GitReadState::Ready,
+                error: None,
+            },
+            Err(error) => {
+                let state = if Instant::now() >= deadline {
+                    GitReadState::TimedOut
+                } else {
+                    git_command_error_state(&error)
+                };
+                unavailable(state, Some(error.to_string()))
+            }
+        },
+        Err(error) => unavailable(GitReadState::Failed, Some(error.to_string())),
+    }
+}
+
+/// The chip names the open folder's checked-out branch. `other_branch_count`
+/// is how many *different* branches the other folders are checked out on.
+/// Two folders on the same other branch count once. A linked worktree of the
+/// open folder keeps that folder's own checkout in the count when it differs.
+pub(crate) fn project_branch_chip(
+    folders: &[GitFolderHead],
+    open_path: Option<&str>,
+) -> (Option<String>, u32) {
+    let open = open_path.map(normalize_folder);
+    let owner = open
+        .as_deref()
+        .and_then(|open| folders.iter().find(|folder| folder_holds(folder, open)));
+    let chip = owner
+        .and_then(|folder| checked_out_branch(folder, open.as_deref()))
+        .or_else(|| {
+            folders
+                .iter()
+                .find_map(|folder| folder.available.then(|| folder.current.clone()).flatten())
+        });
+    let Some(chip) = chip else {
+        return (None, 0);
+    };
+    let mut others = Vec::new();
+    for folder in folders {
+        let Some(current) = folder.current.as_deref() else {
+            continue;
+        };
+        if !folder.available || current == chip || others.iter().any(|name| name == current) {
+            continue;
+        }
+        others.push(current.to_owned());
+    }
+    (Some(chip), others.len() as u32)
+}
+
+fn normalize_folder(path: &str) -> String {
+    path.trim().trim_end_matches(['/', '\\']).to_owned()
+}
+
+fn folder_holds(folder: &GitFolderHead, open: &str) -> bool {
+    let own = normalize_folder(&folder.path);
+    open == own
+        || open.starts_with(&format!("{own}/"))
+        || folder
+            .worktrees
+            .iter()
+            .any(|tree| normalize_folder(&tree.path) == open)
+}
+
+fn checked_out_branch(folder: &GitFolderHead, open: Option<&str>) -> Option<String> {
+    if let Some(open) = open {
+        if let Some(tree) = folder
+            .worktrees
+            .iter()
+            .find(|tree| normalize_folder(&tree.path) == open)
+        {
+            return Some(tree.branch.clone());
+        }
+    }
+    folder.current.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         capabilities::mcp_server::desktop_capability_tool_schema,
-        git::{commands::git_rename_branch_impl, types::GitCheckoutBranchRequest},
+        git::{
+            commands::git_rename_branch_impl,
+            types::{GitCheckoutBranchRequest, GitFolderHead, GitLinkedWorktree},
+        },
     };
-    use gyro_core::CapabilityClass;
+    use gyro_core::{workspace_check::GitReadState, CapabilityClass};
     use std::process::Command;
 
     fn git(root: &Path, args: &[&str]) -> String {
@@ -1090,5 +1225,87 @@ mod tests {
             "branch discovery median: previous {:?}; shared {:?}; agent {:?} (includes remote tips)",
             old[7], shared[7], model[7]
         );
+    }
+
+    fn folder_head(
+        path: &str,
+        current: Option<&str>,
+        worktree: Option<(&str, &str)>,
+    ) -> GitFolderHead {
+        GitFolderHead {
+            path: path.into(),
+            available: current.is_some(),
+            current: current.map(str::to_owned),
+            worktrees: worktree
+                .map(|(branch, path)| {
+                    vec![GitLinkedWorktree {
+                        branch: branch.into(),
+                        path: path.into(),
+                    }]
+                })
+                .unwrap_or_default(),
+            read_state: if current.is_some() {
+                GitReadState::Ready
+            } else {
+                GitReadState::NotRepository
+            },
+            error: None,
+        }
+    }
+
+    #[test]
+    fn project_branch_chip_counts_distinct_other_branches() {
+        let folders = vec![
+            folder_head(
+                "/Users/me/Gyro",
+                Some("v0.2.2"),
+                Some(("feature", "/w/gyro-wt")),
+            ),
+            folder_head("/Users/me/Documents/gyro-website", Some("main"), None),
+            folder_head("/Users/me/notes", None, None),
+        ];
+        let (chip, count) = project_branch_chip(&folders, Some("/Users/me/Gyro/"));
+        assert_eq!(chip.as_deref(), Some("v0.2.2"));
+        assert_eq!(count, 1);
+        // The open worktree's own branch is the chip. Gyro's checkout and the
+        // website are the two other branches.
+        let (chip, count) = project_branch_chip(&folders, Some("/w/gyro-wt"));
+        assert_eq!(chip.as_deref(), Some("feature"));
+        assert_eq!(count, 2);
+        let doubled = vec![
+            folder_head("/a", Some("v0.2.2"), None),
+            folder_head("/b", Some("main"), None),
+            folder_head("/c", Some("main"), None),
+        ];
+        let (_, count) = project_branch_chip(&doubled, Some("/a"));
+        assert_eq!(count, 1);
+        let (chip, count) = project_branch_chip(&doubled, Some("/b"));
+        assert_eq!(chip.as_deref(), Some("main"));
+        assert_eq!(count, 1);
+        let (chip, count) = project_branch_chip(&doubled, None);
+        assert_eq!(chip.as_deref(), Some("v0.2.2"));
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn project_folder_heads_read_checked_out_branches() {
+        let gyro = repo();
+        commit(gyro.path(), "2025-01-01T00:00:00Z");
+        git(gyro.path(), &["checkout", "-b", "v0.2.2"]);
+        let website = repo();
+        commit(website.path(), "2025-01-02T00:00:00Z");
+        let notes = tempfile::tempdir().unwrap();
+        let folders = vec![
+            gyro.path().to_string_lossy().to_string(),
+            website.path().to_string_lossy().to_string(),
+            notes.path().to_string_lossy().to_string(),
+        ];
+        let summary =
+            git_project_folder_heads_impl(&folders, Some(gyro.path().to_str().unwrap())).unwrap();
+        assert_eq!(summary.chip_branch.as_deref(), Some("v0.2.2"));
+        assert_eq!(summary.other_branch_count, 1);
+        assert_eq!(summary.folders[1].current.as_deref(), Some("main"));
+        assert!(!summary.folders[2].available);
+        assert_eq!(summary.folders[0].path, folders[0]);
     }
 }

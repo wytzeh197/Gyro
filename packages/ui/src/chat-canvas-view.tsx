@@ -21,7 +21,18 @@ function visiblePreviewBox(frame: HTMLIFrameElement) {
   if (width < 8 || height < 8) return undefined;
   return { x, y, width, height, viewportWidth, viewportHeight };
 }
+
+async function visibleBox(frame: HTMLIFrameElement) {
+  let box = visiblePreviewBox(frame);
+  for (let wait = 0; !box && wait < 8; wait += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    box = visiblePreviewBox(frame);
+  }
+  return box;
+}
 import { ArtifactContentRenderer } from "./artifacts/artifact-renderer";
+import { DesignCanvas } from "./canvas-design-view";
+import { parseDesignDoc, designSnapshot } from "./canvas-design";
 import {
   askCanvasFrame,
   registerCanvasAgentHost,
@@ -158,12 +169,25 @@ export function ChatCanvas({
     return () => {
       cancelled = true;
     };
-  }, [artifact?.id, artifact?.revision, artifact?.stored, artifactsRuntime, historyOpen, sessionId]);
+  }, [
+    artifact?.id,
+    artifact?.revision,
+    artifact?.stored,
+    artifactsRuntime,
+    historyOpen,
+    sessionId,
+  ]);
 
   const canMutateDurable = Boolean(artifactsRuntime && sessionId);
 
   const handleSaveDraft = async () => {
-    if (!artifactsRuntime || !sessionId || !artifact || artifact.kind !== "canvas" || content === undefined) {
+    if (
+      !artifactsRuntime ||
+      !sessionId ||
+      !artifact ||
+      artifact.kind !== "canvas" ||
+      content === undefined
+    ) {
       return;
     }
     setSaving(true);
@@ -228,7 +252,10 @@ export function ChatCanvas({
   const handleUndoDelete = async () => {
     if (!artifactsRuntime || !undoDelete) return;
     try {
-      await artifactsRuntime.restore(undoDelete.sessionId, undoDelete.artifactId);
+      await artifactsRuntime.restore(
+        undoDelete.sessionId,
+        undoDelete.artifactId,
+      );
       onSelect(undoDelete.artifactId);
       setUndoDelete(undefined);
     } catch (err) {
@@ -240,7 +267,12 @@ export function ChatCanvas({
 
   const handleCreateManual = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!artifactsRuntime || !sessionId || !newTitle.trim() || !newContent.trim()) {
+    if (
+      !artifactsRuntime ||
+      !sessionId ||
+      !newTitle.trim() ||
+      !newContent.trim()
+    ) {
       return;
     }
     setSaving(true);
@@ -269,7 +301,9 @@ export function ChatCanvas({
 
   const supportsPreviewToggle =
     artifact?.kind === "canvas" &&
-    (artifact.format === "html" || artifact.format === "markdown");
+    (artifact.format === "html" ||
+      artifact.format === "markdown" ||
+      artifact.format === "design");
   const showZoom =
     artifact?.kind === "canvas" &&
     (artifact.format === "markdown" || artifact.format === "html") &&
@@ -288,11 +322,14 @@ export function ChatCanvas({
         const state = agentState.current;
         const item = artifactId
           ? state.artifacts.find((entry) => entry.id === artifactId)
-          : state.artifacts.find((entry) => entry.id === state.selectedId) ??
-            state.artifacts.at(-1);
+          : (state.artifacts.find((entry) => entry.id === state.selectedId) ??
+            state.artifacts.at(-1));
         if (!item) return;
         state.onSelect(item.id);
-        if (item.kind === "canvas" && item.format === "html") {
+        if (
+          item.kind === "canvas" &&
+          (item.format === "html" || item.format === "design")
+        ) {
           setCodeIds((current) => ({ ...current, [item.id]: false }));
         }
       },
@@ -300,12 +337,22 @@ export function ChatCanvas({
     });
   }, []);
 
-  const runCanvasAgent = async (op: CanvasAgentOp): Promise<CanvasAgentReply> => {
+  const openFrame = async () => {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const frame = frameRef.current;
+      if (frame?.contentWindow) return frame;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return null;
+  };
+  const runCanvasAgent = async (
+    op: CanvasAgentOp,
+  ): Promise<CanvasAgentReply> => {
     const state = agentState.current;
     const item = op.artifactId
       ? state.artifacts.find((entry) => entry.id === op.artifactId)
-      : state.artifacts.find((entry) => entry.id === state.selectedId) ??
-        state.artifacts.at(-1);
+      : (state.artifacts.find((entry) => entry.id === state.selectedId) ??
+        state.artifacts.at(-1));
     if (!item) {
       return {
         ok: false,
@@ -321,31 +368,84 @@ export function ChatCanvas({
       kind: item.kind,
       format: item.kind === "canvas" ? item.format : item.kind,
       ...(item.revision ? { revision: item.revision } : {}),
-      draft: Boolean(draft && item.kind === "canvas" && draft.content !== item.content),
+      draft: Boolean(
+        draft && item.kind === "canvas" && draft.content !== item.content,
+      ),
     };
+    if (item.kind === "canvas" && item.format === "design") {
+      // The scene is already in the pane, so a read costs no panel round trip
+      // and no picture: return the bounded snapshot the model can edit against.
+      const parsed = parseDesignDoc(draft?.content ?? item.content);
+      if (!("doc" in parsed)) {
+        return {
+          ok: false,
+          error: `Design canvas ${item.id} is not a valid gyro.design.v1 document: ${parsed.error}`,
+        };
+      }
+      const reply: CanvasAgentReply = {
+        ok: true,
+        artifact: meta,
+        source: "design",
+        design: designSnapshot(parsed.doc),
+      };
+      if (op.op !== "read" || !(op.layout || op.screenshot)) return reply;
+      // Only the pane knows where nodes landed, so measure the painted scene.
+      const frame = await openFrame();
+      if (!frame) {
+        return {
+          ...reply,
+          screenshotNote: "The design preview is not open yet, so there is no layout.",
+        };
+      }
+      let layout: unknown;
+      let layoutError = "The design preview did not respond.";
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          const result = await askCanvasFrame(frame, { op: "layout" });
+          if (result.ok) layout = result.snapshot;
+          else layoutError = result.error ?? layoutError;
+        } catch (error) {
+          layoutError = error instanceof Error ? error.message : String(error);
+        }
+        // Right after an apply the patch may still be on its way: wait for it.
+        const painted = (layout as { revision?: number } | undefined)?.revision;
+        if (layout && (!item.revision || painted === item.revision)) break;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+      }
+      const previewBox = await visibleBox(frame);
+      return {
+        ...reply,
+        ...(layout ? { layout } : { layoutNote: layoutError }),
+        ...(previewBox
+          ? { previewBox }
+          : {
+              screenshotNote:
+                "The design preview is not visible, so there is no picture.",
+            }),
+      };
+    }
     if (item.kind === "canvas" && item.format === "html") {
       setCodeIds((current) => ({ ...current, [item.id]: false }));
-      let frame: HTMLIFrameElement | null = null;
-      for (let attempt = 0; attempt < 40; attempt += 1) {
-        frame = frameRef.current;
-        if (frame?.contentWindow) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      if (!frame?.contentWindow) {
-        return { ok: false, error: "The HTML preview is not open yet.", artifact: meta };
+      const frame = await openFrame();
+      if (!frame) {
+        return {
+          ok: false,
+          error: "The HTML preview is not open yet.",
+          artifact: meta,
+        };
       }
       let lastError = "Canvas preview did not respond.";
       for (let attempt = 0; attempt < 4; attempt += 1) {
         try {
           const result = await askCanvasFrame(frame, op);
           if (!result.ok) {
-            return { ok: false, error: result.error ?? lastError, artifact: meta };
+            return {
+              ok: false,
+              error: result.error ?? lastError,
+              artifact: meta,
+            };
           }
-          let previewBox = visiblePreviewBox(frame);
-          for (let wait = 0; !previewBox && wait < 8; wait += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            previewBox = visiblePreviewBox(frame);
-          }
+          const previewBox = await visibleBox(frame);
           return {
             ok: true,
             artifact: meta,
@@ -368,7 +468,8 @@ export function ChatCanvas({
     if (op.op !== "read") {
       return {
         ok: false,
-        error: "Pointer and typing work on an HTML preview. This item is source.",
+        error:
+          "Pointer and typing work on an HTML preview. This item is source.",
         artifact: meta,
       };
     }
@@ -534,7 +635,12 @@ export function ChatCanvas({
                   { value: "preview", label: "Preview" },
                   {
                     value: "code",
-                    label: artifact.format === "html" ? "Code" : "Edit",
+                    label:
+                      artifact.format === "design"
+                        ? "JSON"
+                        : artifact.format === "html"
+                          ? "Code"
+                          : "Edit",
                   },
                 ]}
                 size="sm"
@@ -542,7 +648,11 @@ export function ChatCanvas({
               />
             ) : null}
             {showZoom ? (
-              <div className="gyro-canvas-zoom" role="group" aria-label="Canvas zoom">
+              <div
+                className="gyro-canvas-zoom"
+                role="group"
+                aria-label="Canvas zoom"
+              >
                 <IconButton
                   label="Zoom out"
                   onClick={() => changeZoom(zoom / 1.25)}
@@ -598,7 +708,13 @@ export function ChatCanvas({
             ) : null}
             {content !== undefined ? (
               <Button
-                leading={copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+                leading={
+                  copied ? (
+                    <Check aria-hidden="true" />
+                  ) : (
+                    <Copy aria-hidden="true" />
+                  )
+                }
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(content);
@@ -648,7 +764,11 @@ export function ChatCanvas({
                   const rev = Number(event.target.value);
                   if (!rev || !artifactsRuntime || !sessionId) return;
                   try {
-                    await artifactsRuntime.restoreRevision(sessionId, artifact.id, rev);
+                    await artifactsRuntime.restoreRevision(
+                      sessionId,
+                      artifact.id,
+                      rev,
+                    );
                     setHistoryOpen(false);
                   } catch (err) {
                     setStatusError(
@@ -705,53 +825,67 @@ export function ChatCanvas({
 
           <div
             ref={bodyRef}
-            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown") && !codeIds[artifact.id] ? " is-preview" : ""}${artifact.kind === "diagram" ? " is-diagram" : ""}${showZoom ? " is-zoomable" : ""}`}
+            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown" || artifact.format === "design") && !codeIds[artifact.id] ? " is-preview" : ""}${artifact.kind === "diagram" ? " is-diagram" : ""}${showZoom ? " is-zoomable" : ""}`}
           >
             <div
               className="gyro-canvas-scale"
               style={showZoom ? { zoom } : undefined}
             >
-            {artifact.kind === "canvas" &&
-            (artifact.format === "html" || artifact.format === "markdown") &&
-            !codeIds[artifact.id] ? (
-              <ArtifactContentRenderer
-                content={content ?? artifact.content}
-                format={artifact.format}
-                frameRef={artifact.format === "html" ? frameRef : undefined}
-                kind="canvas"
-                language={artifact.language}
-                title={artifact.title}
-                viewMode="preview"
-              />
-            ) : artifact.kind === "canvas" ? (
-              <textarea
-                aria-label={`${artifact.title} content`}
-                className={`gyro-canvas-editor is-${artifact.format === "text" || artifact.format === "markdown" ? "text" : "code"}`}
-                spellCheck={
-                  artifact.format === "text" || artifact.format === "markdown"
-                }
-                value={content}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setCopied(false);
-                  setDrafts((current) => ({
-                    ...current,
-                    [artifact.id]: {
-                      content: value,
-                      original:
-                        current[artifact.id]?.original ?? artifact.content,
-                    },
-                  }));
-                }}
-              />
-            ) : (
-              <ArtifactContentRenderer
-                content={JSON.stringify(artifact)}
-                kind={artifact.kind}
-                title={artifact.title}
-                viewMode="preview"
-              />
-            )}
+              {artifact.kind === "canvas" &&
+              artifact.format === "design" &&
+              !codeIds[artifact.id] ? (
+                <DesignCanvas
+                  artifactId={artifact.id}
+                  artifactsRuntime={artifactsRuntime}
+                  content={content ?? artifact.content}
+                  frameRef={frameRef}
+                  revision={artifact.revision}
+                  sessionId={sessionId}
+                  title={artifact.title}
+                />
+              ) : artifact.kind === "canvas" &&
+                (artifact.format === "html" ||
+                  artifact.format === "markdown") &&
+                !codeIds[artifact.id] ? (
+                <ArtifactContentRenderer
+                  artifactKey={artifact.id}
+                  content={content ?? artifact.content}
+                  format={artifact.format}
+                  frameRef={artifact.format === "html" ? frameRef : undefined}
+                  kind="canvas"
+                  language={artifact.language}
+                  title={artifact.title}
+                  viewMode="preview"
+                />
+              ) : artifact.kind === "canvas" ? (
+                <textarea
+                  aria-label={`${artifact.title} content`}
+                  className={`gyro-canvas-editor is-${artifact.format === "text" || artifact.format === "markdown" ? "text" : "code"}`}
+                  spellCheck={
+                    artifact.format === "text" || artifact.format === "markdown"
+                  }
+                  value={content}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCopied(false);
+                    setDrafts((current) => ({
+                      ...current,
+                      [artifact.id]: {
+                        content: value,
+                        original:
+                          current[artifact.id]?.original ?? artifact.content,
+                      },
+                    }));
+                  }}
+                />
+              ) : (
+                <ArtifactContentRenderer
+                  content={JSON.stringify(artifact)}
+                  kind={artifact.kind}
+                  title={artifact.title}
+                  viewMode="preview"
+                />
+              )}
             </div>
           </div>
 

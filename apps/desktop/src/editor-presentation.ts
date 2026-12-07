@@ -35,7 +35,8 @@ export function workspaceEditorOptions({
     fontSize,
     guides: {
       bracketPairs: !limited,
-      indentation: !limited,
+      // A full-height indent rule reads as a stray divider under the tab strip.
+      indentation: false,
     },
     lineHeight: Math.round(fontSize * (21 / 13.5)),
     minimap: {

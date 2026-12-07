@@ -66,7 +66,7 @@ try {
       composer:box(s.querySelector('.gyro-composer-shell')),
       panel:box(document.querySelector('.gyro-chat-companion')),
       overlay:box(s.querySelector('.gyro-chat-environment-popover')),
-      trigger:box(s.querySelector('.gyro-chat-thread-topbar button[aria-label="Environment"]')),
+      trigger:box(document.querySelector('.gyro-titlebar-title button[aria-label="Environment"]')),
       panelTriggers:document.querySelectorAll('.gyro-chat-companion button[aria-label="Environment"]').length,
       overlays:document.querySelectorAll('.gyro-chat-environment-popover').length,
     };
@@ -89,9 +89,9 @@ try {
     await until(() => evaluate("![...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Skip tour')"), "tour dismissed");
     await pause(600);
     const before = await evaluate(geometry);
-    assert.ok(before.trigger, "Environment stays in the chat header");
+    assert.ok(before.trigger, "Environment sits in the window top bar");
     assert.equal(before.panelTriggers, 0, "Environment does not migrate into the companion");
-    await evaluate("document.querySelector('.gyro-chat-surface.is-thread .gyro-chat-thread-topbar button[aria-label=\"Environment\"]').focus()");
+    await evaluate("document.querySelector('.gyro-titlebar-title button[aria-label=\"Environment\"]').focus()");
     await call("Input.dispatchKeyEvent", {type:"keyDown",key:" ",code:"Space",windowsVirtualKeyCode:32});
     await call("Input.dispatchKeyEvent", {type:"keyUp",key:" ",code:"Space",windowsVirtualKeyCode:32});
     await until(() => evaluate("Boolean(document.querySelector('.gyro-chat-environment-popover'))"), "Environment opens by keyboard");
@@ -110,14 +110,14 @@ try {
     await evaluate("document.querySelector('button[aria-label=\"Close environment\"]').click()");
     await until(() => evaluate("!document.querySelector('.gyro-chat-environment-popover')"), "Environment closes independently");
     sameBox(before.panel,(await evaluate(geometry)).panel,"Right panel after closing Environment");
-    await evaluate("document.querySelector('.gyro-chat-surface.is-thread .gyro-chat-thread-topbar button[aria-label=\"Environment\"]').click()");
+    await evaluate("document.querySelector('.gyro-titlebar-title button[aria-label=\"Environment\"]').click()");
     await until(() => evaluate("Boolean(document.querySelector('.gyro-chat-environment-popover'))"), "Environment opens by click");
     sameBox(before.panel,(await evaluate(geometry)).panel,"Right panel after clicking Environment");
-    await evaluate("document.querySelector('.gyro-chat-surface.is-thread .gyro-chat-thread-topbar button[aria-label=\"Environment\"]').click()");
+    await evaluate("document.querySelector('.gyro-titlebar-title button[aria-label=\"Environment\"]').click()");
     await until(() => evaluate("!document.querySelector('.gyro-chat-environment-popover')"), "header toggle closes Environment");
   }
   assert.deepEqual(errors, [], "no browser exceptions");
-  console.log("Environment overlay checks passed: header location, keyboard activation, unchanged chat/composer/panel geometry, pane bounds, independent close; wide, narrow and split layouts.");
+  console.log("Environment overlay checks passed: top bar location, keyboard activation, unchanged chat/composer/panel geometry, pane bounds, independent close; wide, narrow and split layouts.");
 } catch (error) {
   if (call && evaluate) {
     console.error(await evaluate("document.body.innerText").catch(() => ""));

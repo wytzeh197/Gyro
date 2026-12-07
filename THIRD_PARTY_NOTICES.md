@@ -49,3 +49,6 @@ respective owners.
 - OpenCode and OpenRouter use the artwork and theme colors published in their
   [OpenCode](https://opencode.ai/brand) and [OpenRouter](https://openrouter.ai/brand)
   brand guides.
+- MiniMax uses its waveform glyph in the brand gradient published in the
+  `logos` collection (gilbarbara/logos, CC0-1.0) via Iconify. The MiniMax
+  name and mark are trademarks of MiniMax.

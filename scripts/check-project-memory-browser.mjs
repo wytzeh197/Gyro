@@ -257,6 +257,62 @@ try {
   await click("Saved notes");
   assert.ok((await text()).includes("corrected durable fixture decision"));
   await screenshot("memory-suggestions-accepted");
+  await load();
+  const agentsToggle = `[...document.querySelectorAll('.gyro-memory-settings label')].find((l)=>l.textContent.includes('Send AGENTS.md'))?.querySelector('input')`;
+  await evaluate("document.querySelector('.gyro-memory-settings').open = true");
+  assert.equal(
+    await evaluate(`${agentsToggle}?.checked`),
+    false,
+    "AGENTS.md for Gyro's own models starts off",
+  );
+  await evaluate(`${agentsToggle}.click()`);
+  await until(
+    async () => (await evaluate(`${agentsToggle}?.checked`)) === true,
+    "AGENTS.md toggle turns on",
+  );
+  await click("AGENTS.md");
+  await until(
+    async () =>
+      (
+        await evaluate(
+          "document.querySelector('.gyro-memory-editor textarea')?.value ?? ''",
+        )
+      ).includes("Run the tests before committing"),
+    "AGENTS.md loaded",
+  );
+  await setText("# Fixture project\n\nUse pnpm.\n");
+  await click("Save AGENTS.md");
+  await until(
+    async () => (await text()).includes("AGENTS.md saved"),
+    "AGENTS.md saved",
+  );
+  await click("Scan project");
+  await until(
+    async () => (await text()).includes(".cursor/rules/style.mdc"),
+    "scan lists other agents' files",
+  );
+  await click("Load into editor");
+  await until(
+    async () =>
+      (
+        await evaluate(
+          "document.querySelector('.gyro-memory-editor textarea').value",
+        )
+      ).includes("# From CLAUDE.md"),
+    "scanned file loaded into the draft",
+  );
+  await evaluate(`(()=>{const input=document.querySelector('input[aria-label="Import instructions file"]');const data=new DataTransfer();data.items.add(new File(["# Imported\\n"],"local.md",{type:"text/markdown"}));input.files=data.files;input.dispatchEvent(new Event("change",{bubbles:true}));return true;})()`);
+  await until(
+    async () => (await text()).includes("Loaded local.md"),
+    "local file imported into the draft",
+  );
+  await screenshot("memory-agents-md");
+  await click("Delete AGENTS.md");
+  await click("Move to Trash");
+  await until(
+    async () => (await text()).includes("Saving creates it"),
+    "AGENTS.md trashed",
+  );
   await load("state=empty");
   assert.ok((await text()).includes("No project memory yet"));
   await screenshot("memory-empty");
@@ -301,7 +357,7 @@ try {
     "hover reveals project details",
   );
   await click(
-    "Edit project",
+    "Edit folder",
     "document.querySelector('.gyro-project-hover-card')",
   );
   await click(
@@ -408,7 +464,7 @@ try {
     "keyboard reveals project details",
   );
   await click(
-    "Edit project",
+    "Edit folder",
     "document.querySelector('.gyro-project-hover-card')",
   );
   await screenshot("project-settings-general-dark");
@@ -461,7 +517,7 @@ try {
   );
   assert.equal(
     layout.title,
-    "Edit project",
+    "Edit folder",
     "both tabs keep the same dialog title",
   );
   await screenshot("memory-project-settings-dark");

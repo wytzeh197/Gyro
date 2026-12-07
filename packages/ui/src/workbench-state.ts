@@ -109,6 +109,11 @@ import {
 } from "./workspace-project.ts";
 import { relocateWorkspaceFolderPreferences } from "./workspace-roots.ts";
 import {
+  MAX_PROJECTS,
+  normalizeProjects,
+  type GyroProject,
+} from "./projects/model.ts";
+import {
   defaultWorkspaceUserSettings,
   normalizedWorkspaceUserSettings,
   normalizedWorkspaceScopedSettings,
@@ -1681,6 +1686,9 @@ export type WorkbenchAction =
       allowNestedFolders?: boolean;
     }
   | { type: "set-workspace-folders"; workspacePath: string; paths: string[] }
+  | { type: "save-project"; project: GyroProject }
+  | { type: "delete-project"; id: string }
+  | { type: "link-project-session"; projectId: string; sessionId: string }
   | { type: "remove-workspace-folder"; workspacePath: string; path: string }
   | {
       type: "canonicalize-workspace-folders";
@@ -2456,6 +2464,49 @@ export function workbenchReducer(
                 : {}),
             },
           },
+        },
+      };
+    }
+    case "save-project": {
+      const [project] = normalizeProjects([action.project]);
+      if (!project) return state;
+      const current = state.preferences.projects ?? [];
+      const exists = current.some((item) => item.id === project.id);
+      if (!exists && current.length >= MAX_PROJECTS) return state;
+      return {
+        ...state,
+        preferences: {
+          ...state.preferences,
+          projects: exists
+            ? current.map((item) => (item.id === project.id ? project : item))
+            : [...current, project],
+        },
+      };
+    }
+    case "link-project-session": {
+      const current = state.preferences.projects ?? [];
+      const target = current.find((item) => item.id === action.projectId);
+      if (!target || target.sessionIds.includes(action.sessionId)) return state;
+      const [linked] = normalizeProjects([
+        { ...target, sessionIds: [...target.sessionIds, action.sessionId] },
+      ]);
+      if (!linked) return state;
+      return {
+        ...state,
+        preferences: {
+          ...state.preferences,
+          projects: current.map((item) => (item.id === linked.id ? linked : item)),
+        },
+      };
+    }
+    case "delete-project": {
+      return {
+        ...state,
+        preferences: {
+          ...state.preferences,
+          projects: (state.preferences.projects ?? []).filter(
+            (item) => item.id !== action.id,
+          ),
         },
       };
     }
@@ -5444,6 +5495,7 @@ function normalizeWorkbenchPreferences(
               ]),
           )
         : {},
+    projects: normalizeProjects(preferences?.projects),
     workspaceUserSettings: {
       ...defaultWorkspaceUserSettings,
       ...normalizedWorkspaceUserSettings(preferences?.workspaceUserSettings),

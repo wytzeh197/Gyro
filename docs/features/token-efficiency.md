@@ -259,9 +259,19 @@ Compare discovery, retries and cache behavior before enabling it.
 The context popover exposes numeric context categories, coverage, estimated API
 cost, task receipt totals, and checkpoint details. Unknown usage/prices remain
 unknown. Completion and independently verified success are different states.
-Price snapshots are immutable, user supplied, and selected by provider, model,
-and effective date. Corrections use the original snapshot with corrected counts.
+Gyro bundles list rates for the API-billed providers it configures, so a
+metered call has a number before anyone opens Settings; snapshots stay
+immutable, a user snapshot with a later effective date wins, and selection
+matches provider and model ids after trimming casing and a `custom:`/`models/`
+prefix. Corrections use the original snapshot with corrected counts.
 Reasoning is an output subset; cache reads/writes are input subsets.
+
+Spend is reported per window from the snapshot stored with each call: the chat's
+usage meter shows this chat and the provider's rolling 30 days, and the Settings
+usage panel adds spend to the measured windows. A call with no snapshot — every
+subscription call, and any metered call Gyro could not cover — is counted as
+unpriced instead of being costed at zero, and a provider that bills through a
+plan never shows dollars at all.
 
 Owned-runner receipts include bounded generation-attempt and validated tool-request
 class counts; a request may be denied or stopped before execution. These counts

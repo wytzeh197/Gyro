@@ -453,6 +453,7 @@ mod tests {
             "opencode",
             "mistral",
             "openrouter",
+            "minimax",
             "xai",
         ] {
             let resolved = resolve_cited_chat_image(

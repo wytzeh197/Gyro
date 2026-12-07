@@ -371,6 +371,126 @@ assert.deepEqual(
   "counts survive persisted-event reloads",
 );
 
+// A receipt that carries the turn's net for a path replaces the per-edit sums:
+// writing a file and then rewriting two of its lines is one change to the file,
+// not both edits added together.
+const turnCountedEvents = [
+  appliedEdit("turn-1", [
+    { path: "src/a.ts", additions: 300, deletions: 0, turnAdditions: 300, turnDeletions: 0 },
+  ]),
+  appliedEdit("turn-2", [
+    { path: "src/a.ts", additions: 2, deletions: 2, turnAdditions: 301, turnDeletions: 1 },
+  ]),
+  appliedEdit("turn-3", [
+    { path: "src/b.ts", additions: 4, deletions: 0, turnAdditions: 4, turnDeletions: 0 },
+  ]),
+];
+const turnCountedRun = buildRunModel(turnCountedEvents);
+assert.deepEqual(
+  turnCountedRun.files.map(({ path, additions, deletions }) => ({
+    path,
+    additions,
+    deletions,
+  })),
+  [
+    { path: "src/a.ts", additions: 301, deletions: 1 },
+    { path: "src/b.ts", additions: 4, deletions: 0 },
+  ],
+  "the turn's net, not the sum of every edit, is the file's reading",
+);
+assert.match(
+  renderCounts(totalFileChangeCounts(turnCountedRun.files)),
+  />\+305<.*>−1</,
+);
+
+// A proposal still waiting on the user adds nothing to a path whose turn net is
+// already known: the file has not changed yet, so its share would describe a
+// change that has not happened.
+const pendingAfterTurnNet = [
+  ...turnCountedEvents,
+  event("approval-requested", "Review changes to src/a.ts", {
+    kind: "mutation-approval",
+    status: "pending",
+    proposalId: "turn-pending",
+    fileChanges: [{ path: "src/a.ts", additions: 10, deletions: 3 }],
+  }),
+];
+assert.deepEqual(
+  buildRunModel(pendingAfterTurnNet)
+    .files.filter((file) => file.path === "src/a.ts")
+    .map(({ additions, deletions }) => ({ additions, deletions })),
+  [{ additions: 301, deletions: 1 }],
+  "a pending share never re-inflates a measured file",
+);
+
+// The same file can be spelled `./src/a.ts` in one receipt and `src/a.ts` in
+// the next. They are one row and one net, not a net beside a per-edit sum.
+const respelledPath = buildRunModel([
+  appliedEdit("turn-1", [{ path: "./src/a.ts", additions: 300, deletions: 0 }]),
+  appliedEdit("turn-2", [
+    { path: "src/a.ts", additions: 2, deletions: 2, turnAdditions: 301, turnDeletions: 1 },
+  ]),
+]);
+assert.deepEqual(
+  respelledPath.files.map(({ path, additions, deletions }) => ({
+    path,
+    additions,
+    deletions,
+  })),
+  [{ path: "src/a.ts", additions: 301, deletions: 1 }],
+  "a leading ./ names the same file as the backend's own key",
+);
+
+// The net is cumulative, so it replaces what the sums had reached before it —
+// but a change measured after it is its own. A command the turn ran after its
+// last edit of the file keeps its lines instead of vanishing behind the net.
+const commandAfterNet = buildRunModel([
+  appliedEdit("turn-1", [
+    { path: "src/a.ts", additions: 2, deletions: 2, turnAdditions: 301, turnDeletions: 1 },
+  ]),
+  event(
+    "system-event",
+    "Commands changed 1 file",
+    {
+      schema: "gyro.command-edits.v1",
+      kind: "command-edits",
+      status: "applied",
+      fileChanges: [{ path: "src/a.ts", additions: 3, deletions: 0 }],
+    },
+    "turn-1",
+    2,
+  ),
+]);
+assert.deepEqual(
+  commandAfterNet.files.map(({ path, additions, deletions }) => ({
+    path,
+    additions,
+    deletions,
+  })),
+  [{ path: "src/a.ts", additions: 304, deletions: 1 }],
+  "a command measured after the turn's net adds its own lines",
+);
+
+// A net the backend could not state — its base was lost to a restart, the
+// ledger's ceiling, or another process — must not be added to a net already
+// stated for the path: that edit's numbers are measured against the content the
+// net left behind, so summing reads high where the net is a lower bound.
+const netLostAfterRestart = buildRunModel([
+  appliedEdit("turn-1", [
+    { path: "src/a.ts", additions: 300, deletions: 0, turnAdditions: 300, turnDeletions: 0 },
+  ]),
+  appliedEdit("turn-2", [{ path: "src/a.ts", additions: 2, deletions: 2 }]),
+]);
+assert.deepEqual(
+  netLostAfterRestart.files.map(({ path, additions, deletions }) => ({
+    path,
+    additions,
+    deletions,
+  })),
+  [{ path: "src/a.ts", additions: 300, deletions: 0 }],
+  "an unmeasured edit does not re-inflate a path whose net is already known",
+);
+
 // --- The inline diff ---------------------------------------------------------
 
 for (const activityKind of ["edit", "delete", "move"]) {

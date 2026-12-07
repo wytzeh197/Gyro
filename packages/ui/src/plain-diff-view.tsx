@@ -1,6 +1,10 @@
-import { WrapText } from "./icons";
-import { useMemo, useState, type ReactNode } from "react";
+import { ArrowUpRight, RefreshCw, WrapText } from "./icons";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { syntaxColors } from "./chat-code-block";
+import { hunkLabel, lineEmphasis, type TextRange } from "./diff-line-emphasis";
 import { diffHunks, type DiffHunk } from "./file-review.ts";
+import type { CodeToken } from "./theme/highlight-code";
+import { diffLanguage, useDiffHighlight } from "./use-diff-highlight";
 
 const HUNKS_PER_PAGE = 8;
 
@@ -14,6 +18,7 @@ export function PlainDiffView({
   diff,
   lead,
   notice,
+  path,
   renderHunkAction,
   onRetry,
   onOpenFile,
@@ -24,11 +29,14 @@ export function PlainDiffView({
   /** Names the comparison ahead of the section count, e.g. "Recorded turn". */
   lead?: ReactNode;
   notice?: string;
+  /** Picks the syntax colours when the diff carries no file header. */
+  path?: string;
   renderHunkAction?: (index: number) => ReactNode;
   onRetry?: () => void;
   onOpenFile?: () => void;
 }) {
   const hunks = useMemo(() => diffHunks(diff), [diff]);
+  const language = useMemo(() => diffLanguage(diff, path), [diff, path]);
   const [page, setPage] = useState(0);
   const [wrapLines, setWrapLines] = useState(true);
   const pageCount = Math.max(1, Math.ceil(hunks.length / HUNKS_PER_PAGE));
@@ -74,16 +82,38 @@ export function PlainDiffView({
           {pageCount > 1 ? ` · ${safePage + 1} of ${pageCount}` : ""}
         </span>
         {actions}
-        <button
-          aria-label="Wrap lines"
-          aria-pressed={wrapLines}
-          className="gyro-review-wrap-toggle"
-          onClick={() => setWrapLines((value) => !value)}
-          title={wrapLines ? "Wrapping long lines" : "Wrap long lines"}
-          type="button"
-        >
-          <WrapText aria-hidden="true" size={14} />
-        </button>
+        <span className="gyro-plain-diff-tools">
+          <button
+            aria-label="Wrap lines"
+            aria-pressed={wrapLines}
+            className="gyro-review-wrap-toggle"
+            onClick={() => setWrapLines((value) => !value)}
+            title={wrapLines ? "Wrapping long lines" : "Wrap long lines"}
+            type="button"
+          >
+            <WrapText aria-hidden="true" size={14} />
+          </button>
+          {onRetry ? (
+            <button
+              aria-label="Refresh diff"
+              onClick={onRetry}
+              title="Refresh diff"
+              type="button"
+            >
+              <RefreshCw aria-hidden="true" size={14} />
+            </button>
+          ) : null}
+          {onOpenFile ? (
+            <button
+              aria-label="Open file"
+              onClick={onOpenFile}
+              title="Open file"
+              type="button"
+            >
+              <ArrowUpRight aria-hidden="true" size={14} />
+            </button>
+          ) : null}
+        </span>
         {pageCount > 1 ? (
           <span className="gyro-plain-diff-pager">
             <button
@@ -109,23 +139,86 @@ export function PlainDiffView({
         {visible.map((hunk, index) => (
           <PlainDiffHunk
             hunk={hunk}
+            language={language}
             action={renderHunkAction?.(safePage * HUNKS_PER_PAGE + index)}
             key={`${hunk.header}:${index}`}
           />
         ))}
       </div>
-      <PlainDiffActions onOpenFile={onOpenFile} onRetry={onRetry} />
     </div>
   );
 }
 
-function PlainDiffHunk({ hunk, action }: { hunk: DiffHunk; action?: ReactNode }) {
+/** One line of code, with its syntax colours and the words that changed. */
+function DiffCode({
+  text,
+  tokens,
+  emphasis,
+}: {
+  text: string;
+  tokens?: CodeToken[];
+  emphasis?: TextRange;
+}) {
+  const parts =
+    tokens && tokens.map((token) => token.content).join("") === text
+      ? tokens
+      : [{ content: text } as CodeToken];
+  let offset = 0;
+  return (
+    <>
+      {parts.map((token, index) => {
+        const from = offset;
+        offset += token.content.length;
+        const start = Math.max(0, (emphasis?.start ?? 0) - from);
+        const end = Math.min(token.content.length, (emphasis?.end ?? 0) - from);
+        const content =
+          start < end ? (
+            <>
+              {token.content.slice(0, start)}
+              <span className="gyro-diff-word">
+                {token.content.slice(start, end)}
+              </span>
+              {token.content.slice(end)}
+            </>
+          ) : (
+            token.content
+          );
+        return token.role ? (
+          <span key={index} style={{ color: syntaxColors[token.role] }}>
+            {content}
+          </span>
+        ) : (
+          <Fragment key={index}>{content}</Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+function PlainDiffHunk({
+  hunk,
+  language,
+  action,
+}: {
+  hunk: DiffHunk;
+  language?: string;
+  action?: ReactNode;
+}) {
+  const tokens = useDiffHighlight(hunk.lines, language);
+  const emphasis = useMemo(() => lineEmphasis(hunk.lines), [hunk.lines]);
+  const label = hunkLabel(hunk.header);
   const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(hunk.header);
   let oldLine = range ? Number(range[1]) : undefined;
   let newLine = range ? Number(range[2]) : undefined;
   return (
     <section className="gyro-plain-diff-hunk">
-      <header>{action ? <span>{hunk.header}</span> : hunk.header}{action}</header>
+      <header title={hunk.header}>
+        <span className="gyro-plain-diff-hunk-label">
+          <strong>{label.lines}</strong>
+          {label.context ? <code>{label.context}</code> : null}
+        </span>
+        {action}
+      </header>
       {hunk.lines.map((line, index) => {
         const marker = line.text.startsWith("\\");
         const before = !marker && line.kind !== "added" ? oldLine : undefined;
@@ -155,7 +248,19 @@ function PlainDiffHunk({ hunk, action }: { hunk: DiffHunk; action?: ReactNode })
                   ? "−"
                   : " "}
             </span>
-            <code>{(marker ? line.text : line.text.slice(1)) || " "}</code>
+            <code>
+              {marker ? (
+                line.text
+              ) : line.text.length > 1 ? (
+                <DiffCode
+                  text={line.text.slice(1)}
+                  tokens={tokens?.[index]}
+                  emphasis={emphasis.get(index)}
+                />
+              ) : (
+                " "
+              )}
+            </code>
           </div>
         );
       })}

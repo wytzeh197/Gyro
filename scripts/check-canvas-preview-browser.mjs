@@ -53,8 +53,13 @@ async function until(check) {
 let ws;
 try {
   const page = await until(async () => {
-    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    return pages.find((candidate) => candidate.type === "page" && candidate.webSocketDebuggerUrl);
+    const pages = await (
+      await fetch(`http://127.0.0.1:${port}/json/list`)
+    ).json();
+    return pages.find(
+      (candidate) =>
+        candidate.type === "page" && candidate.webSocketDebuggerUrl,
+    );
   });
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
@@ -147,7 +152,9 @@ try {
   })`);
   assert.equal(read.ok, true);
   assert.match(read.snapshot.text, /0 of 3 complete/);
-  const finish = read.snapshot.elements.find((item) => item.name === "Mark all complete");
+  const finish = read.snapshot.elements.find(
+    (item) => item.name === "Mark all complete",
+  );
   assert.ok(finish, "canvas readout names the finish button");
   const clicked = await evaluate(`new Promise((resolve, reject) => {
     const frame = document.querySelector('.gyro-canvas iframe');
@@ -278,8 +285,39 @@ try {
     await evaluate("document.querySelector('.gyro-canvas iframe').style.width"),
     "375px",
   );
+
+  // A design canvas is patched, not remounted: the iframe element and its
+  // document survive a revision, and only the changed text is new.
+  await click("Create design");
+  context = await waitForFrame(
+    "document.querySelector('[data-gyro-node=\"heading\"]')?.textContent === 'Patched, not reloaded'",
+  );
+  await evaluate(
+    "window.__designFrame = document.querySelector('.gyro-canvas iframe'); true",
+  );
+  await evaluate(
+    "document.documentElement.dataset.gyroProbe = 'kept'",
+    context,
+  );
+  await click("Revise design");
+  context = await waitForFrame(
+    "document.querySelector('[data-gyro-node=\"heading\"]')?.textContent === 'Patched in one op'",
+  );
+  assert.equal(
+    await evaluate(
+      "document.querySelector('.gyro-canvas iframe') === window.__designFrame",
+    ),
+    true,
+    "A design revision keeps the same iframe element",
+  );
+  assert.equal(
+    await evaluate("document.documentElement.dataset.gyroProbe", context),
+    "kept",
+    "A design revision does not reload the frame document",
+  );
+
   console.log(
-    "Canvas browser checks passed: interaction, revision, draft preservation/restore, responsive sizing, request handoff, parent/storage isolation, blocked network.",
+    "Canvas browser checks passed: interaction, revision, draft preservation/restore, responsive sizing, request handoff, parent/storage isolation, blocked network, design patch without a reload.",
   );
 } finally {
   ws?.close();

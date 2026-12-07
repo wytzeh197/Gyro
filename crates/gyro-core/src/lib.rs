@@ -20,6 +20,7 @@ pub mod config;
 pub mod council;
 pub mod credentials;
 mod cursor_input;
+pub mod design;
 pub mod diff;
 pub mod doctor;
 pub mod efficiency;
@@ -59,6 +60,7 @@ pub mod sessions;
 pub mod sqlite;
 pub mod text_stream;
 pub mod timing;
+pub mod turn_changes;
 pub mod usage;
 pub mod usage_receipts;
 #[cfg(test)]
@@ -173,9 +175,10 @@ pub use model_roles::{
 };
 pub use mutations::{
     apply_provider_mutation_transaction, apply_provider_mutation_transaction_with_cancellation,
-    begin_provider_mutation_transaction, begin_provider_mutation_transaction_with_cancellation,
-    decide_mutation_proposal, decide_mutation_proposal_with_cancellation,
-    measure_proposal_line_counts, mutation_approval_payload, mutation_decision_was_cancelled,
+    begin_provider_mutation_transaction, begin_provider_mutation_transaction_for_turn,
+    begin_provider_mutation_transaction_with_cancellation, decide_mutation_proposal,
+    decide_mutation_proposal_with_cancellation, measure_proposal_line_counts,
+    mutation_approval_payload, mutation_decision_was_cancelled,
     prepare_claude_provider_mutation_transaction, prepare_provider_mutation_transaction,
     prepare_provider_text_replacement_transaction, recover_provider_mutation_transactions,
     review_mutation_proposal, MutationDecision, MutationDecisionResult, MutationReview,

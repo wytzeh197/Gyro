@@ -57,7 +57,11 @@ function CapturedReviewFile({
       ) : diff === undefined ? (
         <p role="status">Loading captured diff…</p>
       ) : (
-        <PlainDiffView diff={diff} lead={`Captured revision · ${path}`} />
+        <PlainDiffView
+          diff={diff}
+          path={path}
+          lead={`Captured revision · ${path}`}
+        />
       )}
     </div>
   );

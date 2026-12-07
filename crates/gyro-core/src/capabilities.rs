@@ -108,6 +108,7 @@ pub enum CapabilityId {
     CanvasRead,
     CanvasPointer,
     CanvasType,
+    CanvasApply,
     ToolCatalog,
 }
 
@@ -204,6 +205,7 @@ impl CapabilityId {
             Self::CanvasRead => "canvas.read",
             Self::CanvasPointer => "canvas.pointer",
             Self::CanvasType => "canvas.type",
+            Self::CanvasApply => "canvas.apply",
             Self::ToolCatalog => "tool.catalog",
         }
     }
@@ -300,6 +302,7 @@ impl CapabilityId {
             Self::CanvasRead => "gyro_canvas_read",
             Self::CanvasPointer => "gyro_canvas_pointer",
             Self::CanvasType => "gyro_canvas_type",
+            Self::CanvasApply => "gyro_canvas_apply",
             Self::ToolCatalog => "gyro_tool_catalog",
         }
     }
@@ -1210,17 +1213,22 @@ pub const CAPABILITY_DESCRIPTORS: &[CapabilityDescriptor] = &[
     CapabilityDescriptor {
         id: CapabilityId::CanvasRead,
         class: CapabilityClass::WorkspaceInspect,
-        description: "Read the rendered HTML canvas in this chat with gyro_canvas_read, then click or drag with gyro_canvas_pointer or set a field with gyro_canvas_type. Returns visible text, control refs and boxes, viewport size, colors, and script errors. The preview is untrusted and can misreport itself. A missing HTML preview returns the item text and changes nothing. When the HTML preview is visible, image-capable models also receive a PNG of that preview.",
+        description: "Read this chat's canvas: a gyro_canvas_apply design scene, or an HTML prototype's text, refs, boxes, colors and script errors for gyro_canvas_pointer and gyro_canvas_type. Design reads are budgeted: sinceRevision gives only what changed, view ids lists ids, view full with nodes shows one node. Screenshot only when an image settles it. A missing preview changes nothing.",
     },
     CapabilityDescriptor {
         id: CapabilityId::CanvasPointer,
         class: CapabilityClass::WorkspaceInspect,
-        description: "Click, move, drag, or scroll the HTML canvas with gyro_canvas_pointer after gyro_canvas_read, and set fields with gyro_canvas_type. Pass action move, hover, click, secondary-click, drag, or scroll. Use a ref from the latest readout, or x and y in preview CSS pixels. Drag requires toX and toY. A stale ref changes nothing, so read again. The result is a fresh readout. When the preview is visible, image-capable models also receive a PNG of the result.",
+        description: "Click, move, drag, or scroll an HTML canvas with gyro_canvas_pointer after gyro_canvas_read, or set a field with gyro_canvas_type; designs use gyro_canvas_apply. Pass action move, hover, click, secondary-click, drag, or scroll. Use a ref from the latest readout, or x and y in preview CSS pixels. Drag requires toX and toY. A stale ref changes nothing, so read again. The result is a fresh readout, with a screenshot only if asked.",
     },
     CapabilityDescriptor {
         id: CapabilityId::CanvasType,
         class: CapabilityClass::WorkspaceInspect,
-        description: "Replace a field in the HTML canvas with gyro_canvas_type using a ref from gyro_canvas_read, or click it with gyro_canvas_pointer. Pass the exact text, including an empty string to clear the field. Set submit to press Enter. A missing or stale ref changes nothing. The result is a fresh readout. When the preview is visible, image-capable models also receive a PNG of the result.",
+        description: "Replace a field in an HTML canvas with gyro_canvas_type using a gyro_canvas_read ref, or click it with gyro_canvas_pointer; designs use gyro_canvas_apply. Pass the exact text; an empty string clears the field. Set submit to press Enter. A missing or stale ref changes nothing. The result is a fresh readout, with a screenshot only if asked.",
+    },
+    CapabilityDescriptor {
+        id: CapabilityId::CanvasApply,
+        class: CapabilityClass::WorkspaceInspect,
+        description: "Author a design canvas with gyro_canvas_apply: one batch of add, set, move, remove, theme, component or doc ops on node ids, read with gyro_canvas_read; HTML uses gyro_canvas_pointer and gyro_canvas_type. One add may nest a whole section. A new id creates the canvas, one revision is committed per turn, and the reply is a compact diff.",
     },
     CapabilityDescriptor {
         id: CapabilityId::ToolCatalog,
@@ -1362,6 +1370,7 @@ pub fn capability_advertised_for_mode(id: CapabilityId, mode: CapabilityRunMode)
                     | CapabilityId::ArtifactDelete
                     | CapabilityId::CanvasPointer
                     | CapabilityId::CanvasType
+                    | CapabilityId::CanvasApply
             ) && matches!(
                 capability_descriptor(id).class,
                 CapabilityClass::WorkspaceInspect
@@ -1495,6 +1504,7 @@ mod tests {
         assert!(provider_capability_support("opencode").supports_images);
         assert!(provider_capability_support("mistral").supports_images);
         assert!(provider_capability_support("openrouter").supports_images);
+        assert!(provider_capability_support("minimax").supports_images);
         assert!(provider_capability_support("custom:gateway").supports_images);
         assert!(!provider_capability_support("ollama").supports_images);
     }
@@ -1567,6 +1577,7 @@ mod tests {
                 CapabilityId::CanvasRead,
                 CapabilityId::CanvasPointer,
                 CapabilityId::CanvasType,
+                CapabilityId::CanvasApply,
             ],
             &[
                 CapabilityId::BrowserReadPage,
@@ -1757,6 +1768,7 @@ mod tests {
             "deepseek",
             "mistral",
             "openrouter",
+            "minimax",
             "custom:local-gateway",
         ] {
             let support = provider_capability_support(provider_id);
@@ -1880,6 +1892,8 @@ mod tests {
         assert!(plan.contains(&CapabilityId::CanvasRead));
         assert!(!plan.contains(&CapabilityId::CanvasPointer));
         assert!(!plan.contains(&CapabilityId::CanvasType));
+        // Authoring a scene is a write, so Plan never advertises it either.
+        assert!(!plan.contains(&CapabilityId::CanvasApply));
         assert!(plan.contains(&CapabilityId::ToolCatalog));
         // Plan advertises delegation; the broker enforces read-only child runs.
         assert!(plan.contains(&CapabilityId::ResearchRun));

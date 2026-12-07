@@ -74,18 +74,6 @@
   border-color: transparent;
 }
 
-:root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout) .gyro-sidebar-project-row {
-  background: var(--gyro-chat-surround);
-}
-
-:root[data-theme]
-  .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
-  .gyro-sidebar
-  .gyro-sidebar-small-title {
-  /* Sticky labels still need an opaque backing when chats scroll below. */
-  background: var(--gyro-chat-surround);
-}
-
 :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-workspace-chrome-active, .is-terminal-grid-layout) > .gyro-main {
   background: transparent;
   clip-path: none;

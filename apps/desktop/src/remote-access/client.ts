@@ -137,6 +137,7 @@ export class RemoteHostClient implements HostClient {
       );
     };
     let result: T;
+    try {
     if (
       operation.op === "terminal" &&
       operation.action === "input" &&
@@ -153,6 +154,11 @@ export class RemoteHostClient implements HostClient {
           this.terminalInputs.delete(paneId);
       }
     } else result = await send();
+    } catch (error) {
+      // A lease the host stopped honouring is claimed again by the next write.
+      if (session && /Control changed|Take control/.test(String(error))) this.forgetControl(session);
+      throw error;
+    }
     if (this.disposed)
       throw new Error("Host changed while the request was running");
     if (operation.op === "hello") this.useHostInfo(result as HostInfo);
@@ -168,6 +174,7 @@ export class RemoteHostClient implements HostClient {
     if (operation.op === "createSession") {
       const created = result as { session: { id: string }; control: Control };
       this.leases.set(created.session.id, created.control.generation);
+      this.leaseTimes.set(created.session.id, performance.now());
     }
     return result;
   }
@@ -197,8 +204,7 @@ export class RemoteHostClient implements HostClient {
     const queue = this.inputBatches.get(key)!;
     const sessionId = queue[0]?.operation.sessionId;
     try {
-      if (sessionId && (!this.leases.has(sessionId) || performance.now() - (this.leaseTimes.get(sessionId) ?? 0) > 10_000))
-        await this.request({ op: "claim", sessionId });
+      if (sessionId) await this.ensureControl(sessionId);
       while (queue.length) {
         const first = queue[0]!.operation;
         const batch: InputBatch[] = [];
@@ -267,12 +273,17 @@ export class RemoteHostClient implements HostClient {
       artifacts: ["list", "list_session", "get"], browser: ["status", "capture"], appPreview: ["status", "capture", "targets", "schemes", "frame", "crop"],
       tasks: ["list", "result", "test-result"], automations: ["list"], agents: ["list"],
     };
-    if (!reads[tool].includes(action)) await this.request({op: "claim", sessionId});
+    if (!reads[tool].includes(action)) await this.ensureControl(sessionId);
     return this.request<T>({op: "projectTool", sessionId, tool, action, payload, rootId});
   }
   releasePreview(sessionId: string, path: string, url: string) {
     this.imagePreviews.delete(`${sessionId}:${path}`);
     if (this.imageUrls.delete(url)) URL.revokeObjectURL(url);
+  }
+  /** Claim only when the lease is unknown or ageing: the host holds it 30s and fences stale generations. */
+  async ensureControl(sessionId: string) {
+    if (!this.leases.has(sessionId) || performance.now() - (this.leaseTimes.get(sessionId) ?? 0) > 10_000)
+      await this.request({ op: "claim", sessionId });
   }
   hasControl(sessionId: string) {
     return this.leases.has(sessionId);

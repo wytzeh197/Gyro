@@ -3104,6 +3104,14 @@ fn read_workspace_text_file_with_hash(
     workspace: &Path,
     params: &Value,
 ) -> Result<(String, PathBuf, String)> {
+    read_text_file_allowing(workspace, params, &agent_markdown_read_roots())
+}
+
+fn read_text_file_allowing(
+    workspace: &Path,
+    params: &Value,
+    extra_markdown_roots: &[PathBuf],
+) -> Result<(String, PathBuf, String)> {
     let requested = params
         .get("path")
         .and_then(Value::as_str)
@@ -3121,10 +3129,11 @@ fn read_workspace_text_file_with_hash(
     if candidate_metadata.file_type().is_symlink() || !candidate_metadata.is_file() {
         anyhow::bail!("ACP reads require a regular non-symlink file");
     }
-    let path = resolve_existing_workspace_path(workspace, requested)?;
-    let relative = path.strip_prefix(&canonical_workspace)?;
-    if crate::capabilities::capability_path_is_sensitive(&relative.to_string_lossy()) {
-        anyhow::bail!("Sensitive files require the governed Gyro workspace-read tool and its access policy; direct ACP reads are disabled for this path");
+    let path = resolve_existing_read_path(workspace, requested, extra_markdown_roots)?;
+    if let Ok(relative) = path.strip_prefix(&canonical_workspace) {
+        if crate::capabilities::capability_path_is_sensitive(&relative.to_string_lossy()) {
+            anyhow::bail!("Sensitive files require the governed Gyro workspace-read tool and its access policy; direct ACP reads are disabled for this path");
+        }
     }
     let metadata = std::fs::symlink_metadata(&path)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -3184,7 +3193,35 @@ fn prepare_workspace_write(workspace: &Path, params: &Value) -> Result<(PathBuf,
     Ok((path, content.to_string()))
 }
 
-fn resolve_existing_workspace_path(workspace: &Path, requested: &str) -> Result<PathBuf> {
+/// Markdown the agent is told to read that does not live in a workspace root:
+/// memory notes and skill files. Writes stay inside the workspace.
+fn agent_markdown_read_roots() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir().and_then(|path| path.canonicalize().ok()) else {
+        return Vec::new();
+    };
+    [
+        ".grok/memory-v2",
+        ".grok/skills",
+        ".claude/skills",
+        ".agents/skills",
+    ]
+    .into_iter()
+    .filter_map(|suffix| {
+        let root = home.join(suffix);
+        let meta = std::fs::symlink_metadata(&root).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        root.canonicalize().ok()
+    })
+    .collect()
+}
+
+fn resolve_existing_read_path(
+    workspace: &Path,
+    requested: &str,
+    extra_markdown_roots: &[PathBuf],
+) -> Result<PathBuf> {
     let workspace = workspace.canonicalize()?;
     let requested = Path::new(requested);
     let candidate = if requested.is_absolute() {
@@ -3193,10 +3230,21 @@ fn resolve_existing_workspace_path(workspace: &Path, requested: &str) -> Result<
         workspace.join(requested)
     };
     let resolved = candidate.canonicalize()?;
-    if !resolved.starts_with(&workspace) {
-        anyhow::bail!("ACP file request escaped the selected workspace");
+    if resolved.starts_with(&workspace) {
+        return Ok(resolved);
     }
-    Ok(resolved)
+    let markdown = resolved
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+    if markdown
+        && extra_markdown_roots
+            .iter()
+            .any(|root| resolved.starts_with(root))
+    {
+        return Ok(resolved);
+    }
+    anyhow::bail!("ACP file request escaped the selected workspace");
 }
 
 fn resolve_workspace_write_path(workspace: &Path, requested: &str) -> Result<PathBuf> {
@@ -4436,6 +4484,42 @@ done
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn direct_acp_reads_allow_agent_markdown_outside_the_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let memory = home.path().join(".grok/memory-v2/topics");
+        std::fs::create_dir_all(&memory).unwrap();
+        let note = memory.join("gyro-product.md");
+        std::fs::write(&note, "branch chip\n").unwrap();
+        let roots = vec![home.path().join(".grok/memory-v2").canonicalize().unwrap()];
+        let read = super::read_text_file_allowing(workspace.path(), &json!({"path": note}), &roots)
+            .unwrap();
+        assert_eq!(read.0, "branch chip");
+        let text = home.path().join(".grok/memory-v2/token.txt");
+        std::fs::write(&text, "secret").unwrap();
+        assert!(
+            super::read_text_file_allowing(workspace.path(), &json!({"path": text}), &roots)
+                .unwrap_err()
+                .to_string()
+                .contains("escaped")
+        );
+        let outside = home.path().join("notes.md");
+        std::fs::write(&outside, "nope").unwrap();
+        assert!(super::read_text_file_allowing(
+            workspace.path(),
+            &json!({"path": outside}),
+            &roots,
+        )
+        .is_err());
+        let sneaky = memory.join("../../secret.md");
+        std::fs::write(home.path().join("secret.md"), "nope").unwrap();
+        assert!(
+            super::read_text_file_allowing(workspace.path(), &json!({"path": sneaky}), &roots,)
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -6930,20 +7014,16 @@ done
 
         let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
         let script = format!(
-            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null\nprintf '\\\"}}\\n'"
+            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nprintf '\\\"}}\\n'"
         );
         let (temp, program) = acp_fixture(&script);
-        // The reader refuses the frame at the limit, before it parses any of it.
-        let mut request = fixture_request(
-            program,
-            temp.path().to_path_buf(),
-            CancellationToken::default(),
-            None,
-        );
-        request.timeout = Duration::from_secs(6);
-        request.inactivity_timeout = Duration::from_secs(6);
         let oversized = run_kimi_acp(
-            request,
+            fixture_request(
+                program,
+                temp.path().to_path_buf(),
+                CancellationToken::default(),
+                None,
+            ),
             |_| {},
             |_| {},
             |_| Ok(KimiAcpApprovalDecision::RejectOnce),
@@ -6951,7 +7031,7 @@ done
         )
         .unwrap_err()
         .to_string();
-        assert!(oversized.contains("size limit"), "{oversized}");
+        assert!(oversized.contains("size limit"));
 
         let health = check_kimi_acp_health(
             OsString::from("/definitely/missing/gyro-kimi"),

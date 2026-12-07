@@ -110,6 +110,7 @@ and internal failure.
 | DeepSeek | Direct chat-completions API using a DeepSeek key. Gyro carries DeepSeek thinking state between tool rounds. | Gyro rebuilds the conversation from local history. |
 | Mistral | Direct chat-completions API using a Mistral key. Gyro reads both plain text and typed content chunks. | Gyro rebuilds the conversation from local history. |
 | OpenRouter | Direct chat-completions API using an OpenRouter key. Gyro can recover missing usage through the generation receipt. | Gyro rebuilds the conversation from local history. |
+| MiniMax | Direct chat-completions API using a MiniMax key. Thinking arrives in `reasoning_content`, which Gyro replays with the tool call inside the request's tool loop. | Gyro rebuilds the conversation from local history. |
 | Custom endpoints | OpenAI-compatible chat-completions API using the configured key or keyless loopback HTTP. | Gyro rebuilds the conversation from local history. |
 
 ACP adapters can open a new session with Gyro's local transcript when the
@@ -169,7 +170,7 @@ opens the transcript. Deleting the chat that started the research deletes it
 too, so a hidden run never outlives the conversation it belongs to.
 
 The OpenAI-compatible API runner is the third adapter family. Gyro ships
-DeepSeek, Mistral, and OpenRouter presets, and a user can add any other endpoint
+DeepSeek, Mistral, OpenRouter, and MiniMax presets, and a user can add any other endpoint
 as a `custom:<slug>` provider. All of them share one HTTPS client in `gyro-core`
 (`openai_compatible.rs`) that streams SSE deltas, accumulates tool calls which
 arrive as JSON-string fragments, and reads the streamed usage block. The key is
@@ -245,8 +246,13 @@ stale socket cannot be mistaken for a successful handoff.
 ## Security Boundaries
 
 - Gyro-saved API keys live in a private local `secrets.json` file (0700 directory,
-  0600 file on macOS), without encryption at rest. Provider CLI logins remain
-  provider-owned; optional Cloud refresh tokens use macOS Keychain.
+  0600 file on macOS) sealed with AES-256-GCM under this Mac's hardware UUID and
+  a per-install salt; the plaintext never reaches disk. Signed builds mirror the
+  same values into a data-protection Keychain item
+  (`kSecUseDataProtectionKeychain`), which is scoped by access group rather than
+  by the creating binary's code signature, so a rebuilt app keeps reading it
+  without a prompt. See [credential storage](credential-storage.md). Provider CLI
+  logins remain provider-owned; optional Cloud refresh tokens use macOS Keychain.
 - Logs redact common API key and token patterns.
 - File access must stay inside the selected workspace unless the user explicitly approves another path.
 - Terminal commands and file writes require approval by default.

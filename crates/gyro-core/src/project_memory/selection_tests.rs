@@ -17,6 +17,7 @@ fn context(source: &str, request: &str, budget: MemoryBudget) -> PreparedMemoryC
         )],
         previous: None,
         max_bytes: budget.max_bytes,
+        agents_file: None,
     }
 }
 

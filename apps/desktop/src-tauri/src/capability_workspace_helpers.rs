@@ -115,9 +115,19 @@ pub(super) fn workspace_result_byte_limit(arguments: &serde_json::Value) -> anyh
     ) as usize)
 }
 
-/// A search or read with several roots must name one. A single root is implied.
-pub(super) fn root_argument_required(root_count: usize, root_id_present: bool) -> bool {
-    !root_id_present && root_count != 1
+/// The root a call uses when it omits rootId. That is the chat's active root,
+/// or the only root. Several roots and no active one still have to be named.
+pub(super) fn implied_workspace_root_id(
+    identity: &gyro_core::sessions::WorkspaceIdentity,
+) -> Option<&str> {
+    let active = identity.active_root_id.as_str();
+    if identity.root(active).is_some() {
+        return Some(active);
+    }
+    if identity.roots.len() == 1 {
+        return Some(identity.roots[0].id.as_str());
+    }
+    None
 }
 
 #[derive(Debug)]
@@ -234,6 +244,8 @@ pub(super) fn capability_uses_workspace_root(id: CapabilityId) -> bool {
             | CapabilityId::WebSearch
             // The folder it opens is the argument, not one of this chat's roots.
             | CapabilityId::WorkspaceOpenFolder
+            // Same list for every root; it does not read a root's files.
+            | CapabilityId::ToolCatalog
     )
 }
 
@@ -321,10 +333,31 @@ mod tests {
     }
 
     #[test]
-    fn multiple_workspace_roots_require_an_explicit_root() {
-        assert!(root_argument_required(2, false));
-        assert!(!root_argument_required(1, false));
-        assert!(!root_argument_required(2, true));
-        assert!(root_argument_required(0, false));
+    fn omitted_root_id_uses_the_active_root() {
+        use gyro_core::sessions::{WorkspaceIdentity, WorkspaceRootIdentity};
+        use std::path::PathBuf;
+        let identity = |active: &str, ids: &[&str]| WorkspaceIdentity {
+            schema: WorkspaceIdentity::SCHEMA.into(),
+            revision: 1,
+            roots: ids
+                .iter()
+                .map(|id| WorkspaceRootIdentity {
+                    id: (*id).into(),
+                    path: PathBuf::from(format!("/{id}")),
+                })
+                .collect(),
+            active_root_id: active.into(),
+            worktree_root_id: None,
+        };
+        let two = identity("root-b", &["root-a", "root-b"]);
+        let only = identity("root-a", &["root-a"]);
+        let stale_only = identity("missing", &["root-a"]);
+        let stale_two = identity("missing", &["root-a", "root-b"]);
+        let none = identity("missing", &[]);
+        assert_eq!(implied_workspace_root_id(&two), Some("root-b"));
+        assert_eq!(implied_workspace_root_id(&only), Some("root-a"));
+        assert_eq!(implied_workspace_root_id(&stale_only), Some("root-a"));
+        assert_eq!(implied_workspace_root_id(&stale_two), None);
+        assert_eq!(implied_workspace_root_id(&none), None);
     }
 }

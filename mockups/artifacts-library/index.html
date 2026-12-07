@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Artifacts library</title>
+    <link rel="stylesheet" href="../../packages/ui/src/brand.css" />
+    <link rel="stylesheet" href="../../packages/ui/src/styles-foundation.css" />
+    <link rel="stylesheet" href="../../packages/ui/src/primitives/primitives.css" />
+    <link rel="stylesheet" href="./proposal.css?v=6" />
+  </head>
+  <body>
+    <div class="preview-bar">
+      <p>Design preview · not the shipped page</p>
+      <div class="preview-controls">
+        <div class="gyro-segmented" data-size="sm" id="scene" role="group" aria-label="Scene">
+          <button class="gyro-segmented__item" type="button" data-scene="library" data-pressed="true">Library</button>
+          <button class="gyro-segmented__item" type="button" data-scene="empty">Empty</button>
+          <button class="gyro-segmented__item" type="button" data-scene="loading">Loading</button>
+        </div>
+        <div class="gyro-segmented" data-size="sm" id="theme" role="group" aria-label="Theme">
+          <button class="gyro-segmented__item" type="button" data-theme="dark" data-pressed="true">Dark</button>
+          <button class="gyro-segmented__item" type="button" data-theme="light">Light</button>
+        </div>
+      </div>
+    </div>
+    <div class="app">
+      <aside class="side" aria-label="Sidebar">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="project">Gyro</div>
+        <div class="side-row is-active">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></svg>
+          Artifacts
+        </div>
+        <div class="side-row">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Tools
+        </div>
+        <div class="side-label">Recent</div>
+        <div class="side-row">Billing pass</div>
+        <div class="side-row">What's new</div>
+        <div class="side-row">First run</div>
+      </aside>
+      <main class="library" id="library" aria-label="Artifacts"></main>
+    </div>
+    <script>
+      const items = [
+        {
+          id: "checkout",
+          title: "Checkout",
+          kind: "mockup",
+          revision: 3,
+          revisions: [3, 2, 1],
+          updated: "Nov 26, 2:14 PM",
+          chat: "Billing pass",
+          model: "Grok 4.7",
+          excerpt: "Plan, price, and pay",
+        },
+        {
+          id: "pricing",
+          title: "Pricing comparison",
+          kind: "spreadsheet",
+          revision: 2,
+          revisions: [2, 1],
+          updated: "Nov 26, 1:02 PM",
+          chat: "Billing pass",
+          model: "Grok 4.7",
+          excerpt: "6 columns · 5 rows",
+          columns: ["Plan", "Monthly", "Yearly", "Seats", "Status", "Note"],
+          rows: [
+            ["Hobby", "$0", "$0", "1", "Live", "Local only"],
+            ["Pro", "$20", "$200", "5", "Live", "Shared projects"],
+            ["Team", "$40", "$400", "25", "Draft", "Admin roles"],
+            ["Enterprise", "Custom", "Custom", "Unlimited", "Talking", "SSO and audit"],
+            ["Education", "$0", "$0", "30", "Paused", "Verified domain"],
+          ],
+        },
+        {
+          id: "launch",
+          title: "Launch notes",
+          kind: "document",
+          revision: 4,
+          revisions: [4, 3, 2, 1],
+          updated: "Nov 25, 6:40 PM",
+          chat: "What's new",
+          model: "Grok 4.7",
+          excerpt: "0.2 gives every project a library.",
+          sections: [
+            {
+              heading: "What opened",
+              body: "0.2 gives every project a library. A chat can save a spreadsheet, a mockup, or a document, and the library keeps the revision it came from.",
+            },
+            {
+              heading: "How you read them",
+              body: "Mockups preview in place. Sheets copy out as CSV. Documents sit in a reading column instead of a raw dump.",
+            },
+            {
+              heading: "What stays in the chat",
+              body: "The chat that saved an item stays attached. Open chat jumps back to that thread.",
+            },
+          ],
+        },
+        {
+          id: "onboarding",
+          title: "Onboarding",
+          kind: "mockup",
+          revision: 1,
+          revisions: [1],
+          updated: "Nov 25, 11:18 AM",
+          chat: "First run",
+          model: "Grok 4.7",
+          excerpt: "Welcome, project, model",
+        },
+        {
+          id: "models",
+          title: "Model matrix",
+          kind: "spreadsheet",
+          revision: 1,
+          revisions: [1],
+          updated: "Nov 24, 4:05 PM",
+          chat: "Provider setup",
+          model: "Grok 4.7",
+          excerpt: "5 columns · 4 rows",
+          columns: ["Model", "Provider", "Context", "Tools", "Default"],
+          rows: [
+            ["Grok 4.7", "xAI", "256k", "Yes", "Yes"],
+            ["Grok 4", "xAI", "256k", "Yes", "No"],
+            ["Claude Opus", "Anthropic", "200k", "Yes", "No"],
+            ["GPT", "OpenAI", "128k", "Yes", "No"],
+          ],
+        },
+        {
+          id: "checklist",
+          title: "Release checklist",
+          kind: "document",
+          revision: 1,
+          revisions: [1],
+          updated: "Nov 24, 9:12 AM",
+          chat: "What's new",
+          model: "Grok 4.7",
+          excerpt: "Before the library ships.",
+          sections: [
+            {
+              heading: "Before the library ships",
+              body: "Confirm the empty, loading, and error states still use the shared patterns. Check light and dark, including the width where the list stacks above the viewer.",
+            },
+          ],
+          list: [
+            "Kind, source chat, and time stay on separate lines.",
+            "The newest item opens on its own.",
+            "Delete and rename wait until the library can do them.",
+          ],
+        },
+      ];
+
+      const kindLabel = { mockup: "Mockup", spreadsheet: "Sheet", document: "Doc" };
+      const kindTone = { mockup: "accent", spreadsheet: "info", document: "neutral" };
+      const filters = [
+        ["all", "All"],
+        ["mockup", "Mockups"],
+        ["spreadsheet", "Sheets"],
+        ["document", "Docs"],
+      ];
+
+      const state = {
+        scene: "library",
+        filter: "all",
+        query: "",
+        selected: "checkout",
+        revisions: {},
+        menu: false,
+        copied: false,
+        toast: "",
+        restoreSearch: false,
+      };
+
+      const library = document.querySelector("#library");
+      const icon = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z"/><rect x="3" y="14" width="7" height="7" rx="1"/><circle cx="17.5" cy="17.5" r="3.5"/></svg>`;
+      const searchIcon = `<svg class="gyro-search-field__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3-3"/></svg>`;
+
+      function visible() {
+        const q = state.query.trim().toLowerCase();
+        return items.filter((item) => {
+          if (state.filter !== "all" && item.kind !== state.filter) return false;
+          if (!q) return true;
+          return [item.title, item.chat, item.excerpt].join(" ").toLowerCase().includes(q);
+        });
+      }
+
+      function currentRevision(item) {
+        return state.revisions[item.id] || item.revision;
+      }
+
+      function header(countLabel) {
+        return `<header class="library-header">
+          <div class="library-title">
+            <span class="library-icon">${icon}</span>
+            <div>
+              <span class="eyebrow">Gyro</span>
+              <h1>Artifacts</h1>
+              <p>Spreadsheets, mockups, and documents saved from chat.</p>
+            </div>
+          </div>
+          <span class="count">${countLabel}</span>
+        </header>`;
+      }
+
+      function tools() {
+        const segments = filters
+          .map(([id, label]) => {
+            const pressed = state.filter === id ? "true" : "false";
+            return `<button class="gyro-segmented__item" type="button" data-filter="${id}" data-pressed="${pressed}">${label}</button>`;
+          })
+          .join("");
+        return `<div class="library-tools">
+          <label class="gyro-search-field" data-size="sm">
+            ${searchIcon}
+            <input class="gyro-search-field__input" id="find" type="search" placeholder="Search artifacts" value="${state.query.replaceAll('"', "&quot;")}" />
+          </label>
+          <div class="gyro-segmented" data-size="sm" role="group" aria-label="Kind">${segments}</div>
+        </div>`;
+      }
+
+      function thumb(item) {
+        if (item.kind !== "mockup") return "";
+        if (item.id === "onboarding") {
+          return `<span class="thumb is-onboarding" aria-hidden="true"><i></i><i></i><i></i></span>`;
+        }
+        return `<span class="thumb is-checkout" aria-hidden="true"><i></i><b></b><em></em></span>`;
+      }
+
+      function row(item) {
+        const current = item.id === state.selected ? "true" : "false";
+        return `<li><button class="row" type="button" data-id="${item.id}" aria-current="${current}">
+          <span class="row-top"><span class="gyro-chip" data-tone="${kindTone[item.kind]}">${kindLabel[item.kind]}</span><span class="when">${item.updated}</span></span>
+          <strong>${item.title}</strong>
+          <span class="excerpt">${item.chat}</span>
+          ${item.kind === "mockup" ? "" : `<span class="excerpt">${item.excerpt}</span>`}
+          ${thumb(item)}
+        </button></li>`;
+      }
+
+      function bodyFor(item) {
+        const revision = currentRevision(item);
+        if (item.kind === "mockup" && item.id === "onboarding") {
+          return `<div class="stage"><article class="frame">
+            <span class="eyebrow">First run · revision ${revision}</span>
+            <h3>Set up Gyro</h3>
+            <div class="steps">
+              <div class="step"><small>1</small><strong>Welcome</strong></div>
+              <div class="step is-current"><small>2</small><strong>Project</strong></div>
+              <div class="step"><small>3</small><strong>Model</strong></div>
+            </div>
+            <p class="features">Choose the folder this library belongs to.</p>
+            <button class="gyro-btn gyro-btn--default gyro-btn--sm" type="button">Continue</button>
+          </article></div>`;
+        }
+        if (item.kind === "mockup") {
+          return `<div class="stage"><article class="frame">
+            <span class="eyebrow">Checkout · revision ${revision}</span>
+            <h3>Gyro Pro</h3>
+            <p class="price"><strong>$20</strong><span>/ month</span></p>
+            <ul class="features">
+              <li>Shared projects</li>
+              <li>Five seats</li>
+              <li>Artifact library</li>
+            </ul>
+            <button class="gyro-btn gyro-btn--default" type="button">Continue</button>
+          </article></div>`;
+        }
+        if (item.kind === "spreadsheet") {
+          const head = item.columns.map((column) => `<th>${column}</th>`).join("");
+          const rows = item.rows
+            .map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`)
+            .join("");
+          return `<div class="sheet">
+            <p class="sheet-note">${item.columns.length} columns · ${item.rows.length} rows</p>
+            <div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>
+          </div>`;
+        }
+        const sections = (item.sections || [])
+          .map((section) => `<h3>${section.heading}</h3><p>${section.body}</p>`)
+          .join("");
+        const list = item.list ? `<ul>${item.list.map((line) => `<li>${line}</li>`).join("")}</ul>` : "";
+        return `<article class="doc">${sections}${list}</article>`;
+      }
+
+      function viewer(item) {
+        if (!item) {
+          return `<div class="empty"><h2>No matches</h2><p>Nothing in this project uses that name.</p></div>`;
+        }
+        const revision = currentRevision(item);
+        const menu = state.menu
+          ? `<div class="menu" role="menu">${item.revisions
+              .map((rev) => {
+                const current = rev === revision ? "true" : "false";
+                const mark = rev === item.revision ? "<small>Latest</small>" : "";
+                return `<button type="button" role="menuitem" data-revision="${rev}" aria-current="${current}">Revision ${rev}${mark}</button>`;
+              })
+              .join("")}</div>`
+          : "";
+        const copyLabel =
+          state.copied ? "Copied" : item.kind === "spreadsheet" ? "Copy CSV" : "Copy";
+        const revisions =
+          item.revisions.length > 1
+            ? `<div class="revision"><button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button" id="revision" aria-expanded="${state.menu ? "true" : "false"}">Revision ${revision}</button>${menu}</div>`
+            : "";
+        const toast = state.toast ? `<div class="toast" role="status">${state.toast}</div>` : "";
+        return `<div class="viewer" style="flex:1 1 auto;min-width:0;display:flex;flex-direction:column">
+          <div class="viewer-bar">
+            <div class="viewer-id">
+              <h2>${item.title}</h2>
+              <p class="meta"><span class="gyro-chip" data-tone="${kindTone[item.kind]}">${kindLabel[item.kind]}</span><button class="chat-link" type="button" data-chat="${item.chat}">${item.chat}</button><span>${item.model}</span><span>${item.updated}</span></p>
+            </div>
+            <div class="viewer-actions">
+              ${revisions}
+              <button class="gyro-btn gyro-btn--secondary gyro-btn--sm" type="button" id="copy">${copyLabel}</button>
+              <button class="gyro-btn gyro-btn--ghost gyro-btn--sm" type="button" data-chat="${item.chat}">Open chat</button>
+            </div>
+          </div>
+          <div class="viewer-body">${bodyFor(item)}</div>
+          ${toast}
+        </div>`;
+      }
+
+      function render() {
+        if (state.scene === "empty") {
+          library.innerHTML = `${header("0 saved")}<div class="library-rest is-bare"><div class="library-body is-single"><div class="empty">${icon}<h2>No artifacts yet</h2><p>A model can save a spreadsheet, a mockup, or a document from any chat in this project.</p></div></div></div>`;
+          return;
+        }
+        if (state.scene === "loading") {
+          library.innerHTML = `${header("Loading")}<div class="library-rest">${tools()}<div class="library-body"><div class="skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div><div class="skeleton" aria-hidden="true"><span></span><span></span></div></div></div>`;
+          bindTools();
+          return;
+        }
+        const rows = visible();
+        if (!rows.some((item) => item.id === state.selected)) {
+          state.selected = rows[0]?.id;
+        }
+        const selected = items.find((item) => item.id === state.selected);
+        const count =
+          state.filter === "all" && !state.query.trim()
+            ? `${items.length} saved`
+            : `${rows.length} shown`;
+        const list = rows.length
+          ? `<div class="list" style="flex:0 0 320px;width:320px;overflow:auto">${rows.map(row).join("")}</div>${viewer(selected)}`
+          : `<div class="empty"><h2>No matches</h2><p>Nothing in this project uses that name.</p></div>`;
+        const bodyStyle = rows.length
+          ? "display:flex;min-height:0;overflow:hidden"
+          : "";
+        library.innerHTML = `${header(count)}<div class="library-rest">${tools()}<div class="library-body" style="${bodyStyle}">${list}</div></div>`;
+        bindTools();
+      }
+
+      function bindTools() {
+        const find = document.querySelector("#find");
+        if (find) {
+          if (state.restoreSearch) {
+            find.focus();
+            const end = find.value.length;
+            find.setSelectionRange(end, end);
+            state.restoreSearch = false;
+          }
+          find.addEventListener("input", () => {
+            state.query = find.value;
+            state.menu = false;
+            state.restoreSearch = true;
+            render();
+          });
+        }
+        library.querySelectorAll("[data-filter]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.filter = button.dataset.filter;
+            state.menu = false;
+            render();
+          });
+        });
+        library.querySelectorAll(".row").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.selected = button.dataset.id;
+            state.menu = false;
+            state.copied = false;
+            render();
+          });
+        });
+        document.querySelector("#revision")?.addEventListener("click", () => {
+          state.menu = !state.menu;
+          render();
+        });
+        library.querySelectorAll("[data-revision]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.revisions[state.selected] = Number(button.dataset.revision);
+            state.menu = false;
+            render();
+          });
+        });
+        document.querySelector("#copy")?.addEventListener("click", () => {
+          state.copied = true;
+          render();
+          setTimeout(() => {
+            state.copied = false;
+            render();
+          }, 1200);
+        });
+        library.querySelectorAll("[data-chat]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.toast = `Opens ${button.dataset.chat}`;
+            state.menu = false;
+            render();
+            setTimeout(() => {
+              state.toast = "";
+              render();
+            }, 1400);
+          });
+        });
+      }
+
+      document.querySelector("#scene").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-scene]");
+        if (!button) return;
+        state.scene = button.dataset.scene;
+        state.menu = false;
+        document.querySelectorAll("#scene .gyro-segmented__item").forEach((item) => {
+          item.dataset.pressed = String(item === button);
+        });
+        render();
+      });
+
+      document.querySelector("#theme").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-theme]");
+        if (!button) return;
+        document.documentElement.dataset.theme = button.dataset.theme === "light" ? "light" : "";
+        if (button.dataset.theme === "dark") delete document.documentElement.dataset.theme;
+        document.querySelectorAll("#theme .gyro-segmented__item").forEach((item) => {
+          item.dataset.pressed = String(item === button);
+        });
+      });
+
+      render();
+    </script>
+  </body>
+</html>

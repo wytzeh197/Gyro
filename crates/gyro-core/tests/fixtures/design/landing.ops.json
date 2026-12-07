@@ -1,0 +1,33 @@
+[
+  {
+    "op": "set",
+    "id": "title",
+    "props": { "text": "Ship faster with a canvas you can edit" },
+    "style": { "fill": "#ffffff" }
+  },
+  {
+    "op": "add",
+    "id": "card-safe",
+    "type": "frame",
+    "parent": "features",
+    "name": "Safe",
+    "layout": { "dir": "col", "gap": 8 }
+  },
+  {
+    "op": "add",
+    "id": "card-safe-title",
+    "type": "text",
+    "parent": "card-safe",
+    "text": "Undoable by design",
+    "font": { "size": 18, "weight": 600, "color": "$ink" }
+  },
+  {
+    "op": "theme",
+    "tokens": { "accent": "#7aa2ff" }
+  },
+  {
+    "op": "doc",
+    "colorScheme": "dark",
+    "name": "Landing (patched)"
+  }
+]

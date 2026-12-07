@@ -63,6 +63,52 @@ pub enum RetirementCoverage {
     #[default]
     Unavailable,
 }
+/// Price calls that were recorded before a snapshot could resolve.
+///
+/// A call keeps the snapshot it was priced with, so a later rate change never
+/// rewrites history. Calls from before any row matched were stored unpriced;
+/// this fills them in from `prices` at the rate in force on the day of the
+/// call — the same snapshot `snapshot()` would have picked then. Idempotent:
+/// only rows whose price is still null are touched.
+pub fn backfill_prices(conn: &Connection, prices: &[PriceSnapshot]) -> anyhow::Result<usize> {
+    let updates = {
+        let mut statement = conn.prepare(
+            "select m.usage_id, l.provider_id, l.model_id, l.occurred_at
+             from efficiency_call_metadata m
+             join usage_ledger l on l.id = m.usage_id
+             where m.price_json is null and l.model_id is not null
+             order by l.occurred_at",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut updates = Vec::new();
+        for row in rows {
+            let (usage_id, provider, model, occurred_at) = row?;
+            let Some(model) = model else { continue };
+            let date = occurred_at.get(..10).unwrap_or(occurred_at.as_str());
+            if let Some(snapshot) = super::pricing::snapshot(prices, &provider, &model, date) {
+                updates.push((usage_id, serde_json::to_string(snapshot)?));
+            }
+        }
+        updates
+    };
+    let mut written = 0;
+    for (usage_id, price_json) in updates {
+        written += conn.execute(
+            "update efficiency_call_metadata set price_json = ?1
+             where usage_id = ?2 and price_json is null",
+            params![price_json, usage_id],
+        )?;
+    }
+    Ok(written)
+}
+
 pub fn totals(conn: &Connection, task: Uuid) -> anyhow::Result<TaskTotals> {
     // UNION deduplicates reused child turns and multiple paths through the delegation graph.
     // Look up the matching row IDs by session and turn, then read their receipts

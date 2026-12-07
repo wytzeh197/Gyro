@@ -8,6 +8,8 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub const AGENTS_FILE_MAX_BYTES: usize = 16 * 1024;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemorySettings {
@@ -15,6 +17,9 @@ pub struct MemorySettings {
     pub suggestions: bool,
     pub max_bytes: usize,
     pub max_entries: usize,
+    /// Send the project's AGENTS.md to Gyro's own API runners. Off by default.
+    #[serde(default)]
+    pub agents_file: bool,
 }
 impl Default for MemorySettings {
     fn default() -> Self {
@@ -23,6 +28,7 @@ impl Default for MemorySettings {
             suggestions: true,
             max_bytes: DEFAULT_CONTEXT_BYTES,
             max_entries: 4,
+            agents_file: false,
         }
     }
 }
@@ -103,6 +109,15 @@ pub fn prepare_memory_context(
             .bounded(context_window);
             remaining_entries = overall_budget.max_entries;
             remaining_bytes = overall_budget.max_bytes;
+            if settings.agents_file {
+                // shortcut: a file over the cap or unreadable is skipped, not truncated.
+                prepared.agents_file =
+                    super::confined_bytes(&canonical, "AGENTS.md", AGENTS_FILE_MAX_BYTES)
+                        .ok()
+                        .flatten()
+                        .and_then(|bytes| String::from_utf8(bytes).ok())
+                        .filter(|text| !text.trim().is_empty());
+            }
         }
         if !settings.enabled {
             continue;

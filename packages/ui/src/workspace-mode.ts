@@ -7,7 +7,7 @@ import type { WorkbenchMode } from "./types";
  * so isolation reads as “agent’s own workspace” rather than Git jargon.
  */
 export function workspaceModeLabel(mode: WorkbenchMode = "local"): string {
-  return mode === "worktree" ? "Agent workspace" : "Project folder";
+  return mode === "worktree" ? "Agent workspace" : "This folder";
 }
 
 export function workspaceModeShortLabel(mode: WorkbenchMode = "local"): string {
@@ -16,18 +16,26 @@ export function workspaceModeShortLabel(mode: WorkbenchMode = "local"): string {
 
 export function workspaceModeDetail(
   mode: WorkbenchMode,
-  options?: { hasWorkspace?: boolean },
+  options?: { hasWorkspace?: boolean; folderNames?: string[] },
 ): string {
+  const names = options?.folderNames ?? [];
   if (mode === "worktree") {
-    return options?.hasWorkspace === false
-      ? "Choose a Git repository first"
-      : "Private branch; main folder stays untouched";
+    if (options?.hasWorkspace === false) return "Choose a Git repository first";
+    return `Each run gets a private branch; your ${names.length > 1 ? "folders stay" : "folder stays"} untouched`;
   }
-  return "Edits apply in the project you opened";
+  return names.length ? `Edits apply in ${folderNameList(names)}` : "Edits apply in this folder";
+}
+
+/** `A`, `A and B`, `A, B and C`; past three, the first two and `+N`. */
+function folderNameList(names: string[]): string {
+  if (names.length > 3) return `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
+  return names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+    : (names[0] ?? "");
 }
 
 export function workspaceModeToastTitle(mode: WorkbenchMode): string {
-  return mode === "worktree" ? "Agent workspace" : "Project folder";
+  return mode === "worktree" ? "Agent workspace" : "This folder";
 }
 
 export function workspaceModeToastDetail(mode: WorkbenchMode): string {
@@ -38,7 +46,7 @@ export function workspaceModeToastDetail(mode: WorkbenchMode): string {
 
 export function workspaceModePopoverLabel(mode: WorkbenchMode): string {
   // Match the composer chip labels so the menu reads as two clear modes.
-  return mode === "worktree" ? "Agent workspace" : "Project folder";
+  return mode === "worktree" ? "Agent workspace" : "This folder";
 }
 
 /** Technical term kept for tooltips and secondary detail only. */

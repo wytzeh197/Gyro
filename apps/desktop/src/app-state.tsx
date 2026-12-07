@@ -693,6 +693,7 @@ export function normalizeStoredDestination(
     destination === "settings" ||
     destination === "automations" ||
     destination === "artifacts" ||
+    destination === "projects" ||
     destination === "providers" ||
     destination === "onboarding"
   ) {
@@ -2250,6 +2251,7 @@ const APPROVAL_PROVIDER_NAMES: Record<string, string> = {
   deepseek: "DeepSeek",
   mistral: "Mistral",
   openrouter: "OpenRouter",
+  minimax: "MiniMax",
 };
 
 export function approvalNotificationCopy(

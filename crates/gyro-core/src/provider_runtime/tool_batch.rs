@@ -34,6 +34,22 @@ pub fn is_workspace_edit(id: CapabilityId) -> bool {
     )
 }
 
+pub(crate) const OWNED_WORK_CONTRACT: &str = "\nOn edits: read the file before writing it. Copy paths from the user or a tool result. After a command, report the exit code from the tool result. If a command failed, the next step is that failure. If a file changed since it was read, read it again before editing.";
+
+/// Sentence block for a Normal owned turn that can edit. Empty for Council, Plan,
+/// advisory calls, the read-only catalog, and the no-tools compatibility bridge.
+pub(crate) fn owned_work_contract(
+    mode: ChatMode,
+    native_tools: bool,
+    read_only: bool,
+) -> &'static str {
+    if mode == ChatMode::Normal && native_tools && !read_only {
+        OWNED_WORK_CONTRACT
+    } else {
+        ""
+    }
+}
+
 pub fn is_workspace_test(id: CapabilityId, arguments: &serde_json::Value) -> bool {
     id == CapabilityId::WorkspaceRunTest
         || (id == CapabilityId::WorkspaceRunCommand
@@ -1300,7 +1316,7 @@ pub fn add_recovery_feedback(response: &mut CapabilityResponse) {
                 || (data["exitCode"].as_i64().is_some_and(|code| code != 0)
                     && data["blockedDestinations"].as_array().is_none_or(Vec::is_empty)) =>
         {
-            Some(" Inspect stdout and stderr. Retrieve omitted diagnostics with gyro_workspace_read_output using resource.id as outputId.")
+            Some(" Read the failure list first. Page a spill address for the omitted log.")
         }
         _ => None,
     };
@@ -1352,6 +1368,361 @@ fn harness_feedback_preserves_evidence_and_respects_denials() {
         .contains("exact affected range"));
 }
 
+const FAILURE_LIST_HINT: &str = " Read the failure list first.";
+const FAILURE_SPILL_HINT: &str = " Page a spill address for the omitted log.";
+const FAILURE_LIST_LIMIT: usize = 5;
+const FAILURE_LIST_BYTES: usize = 2_000;
+
+fn is_execution_capability(capability: &str) -> bool {
+    matches!(
+        capability,
+        "workspace.run_command"
+            | "workspace.run_task"
+            | "workspace.run_test"
+            | "workspace.read_output"
+            | "terminal.open"
+            | "terminal.read"
+            | "terminal.wait"
+            | "terminal.input"
+            | "terminal.stop"
+    )
+}
+
+fn execution_streams(data: &serde_json::Value) -> (&str, &str) {
+    let stdout = data["stdout"].as_str().unwrap_or("");
+    let stderr = data["stderr"].as_str().unwrap_or("");
+    if !stdout.is_empty() || !stderr.is_empty() {
+        return (stdout, stderr);
+    }
+    (
+        data["pane"]["output"]
+            .as_str()
+            .or_else(|| data["output"].as_str())
+            .unwrap_or(""),
+        "",
+    )
+}
+
+fn execution_is_failing(data: &serde_json::Value) -> Option<(Option<i64>, bool)> {
+    let timed_out = data["status"] == "timed-out" || data["pane"]["status"] == "timed-out";
+    let failed = data["status"] == "failed" || data["pane"]["status"] == "failed";
+    let exit = data["exitCode"].as_i64();
+    (timed_out || failed || exit.is_some_and(|code| code != 0)).then_some((exit, timed_out))
+}
+
+fn cite_failure_line(message: &str) -> Option<String> {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("----") && *line != "failures:")?;
+    let end = line.floor_char_boundary(160.min(line.len()));
+    let line = &line[..end];
+    (line.len() >= 12).then(|| line.to_owned())
+}
+
+fn bound_failure_list(failures: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut kept = Vec::new();
+    let mut used = 0usize;
+    for mut failure in failures.into_iter().take(FAILURE_LIST_LIMIT) {
+        if let Some(message) = failure.get("message").and_then(serde_json::Value::as_str) {
+            let remain = FAILURE_LIST_BYTES.saturating_sub(used);
+            if remain < 16 {
+                break;
+            }
+            let end = message.floor_char_boundary(remain.min(message.len()));
+            let clipped = message[..end].to_owned();
+            used += clipped.len();
+            failure["message"] = serde_json::Value::String(clipped);
+        }
+        kept.push(failure);
+    }
+    serde_json::Value::Array(kept)
+}
+
+fn lead_with_outcome(data: &mut serde_json::Value, failures: Option<serde_json::Value>) {
+    let Some(object) = data.as_object() else {
+        return;
+    };
+    let mut ordered = serde_json::Map::new();
+    for key in ["exitCode", "status"] {
+        if let Some(value) = object.get(key) {
+            ordered.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(failures) = failures {
+        ordered.insert("failures".to_string(), failures);
+    }
+    for (key, value) in object {
+        if !ordered.contains_key(key) {
+            ordered.insert(key.clone(), value.clone());
+        }
+    }
+    *data = serde_json::Value::Object(ordered);
+}
+
+fn spill_failure_field(
+    capability: &str,
+    tool: &str,
+    data: &mut serde_json::Value,
+    field: &str,
+) -> bool {
+    let Some(text) = data.get(field).and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    // An explicit page already fits the budget; eliding it breaks offset paging.
+    if text.len() < crate::efficiency::spill::SPILL_MIN_BYTES || is_explicit_text_page(data, field)
+    {
+        return false;
+    }
+    let owned = text.to_owned();
+    let preview = crate::efficiency::spill::preview_failure(capability, tool, &owned);
+    if preview.address.is_empty() || !crate::efficiency::spill::persist(&preview.address, &owned) {
+        return false;
+    }
+    data[field] = serde_json::Value::String(preview.text);
+    true
+}
+
+fn spill_failure_tails(capability: &str, tool: &str, data: &mut serde_json::Value) -> bool {
+    let mut spilled = false;
+    if data.get("pane").is_some_and(serde_json::Value::is_object)
+        && !is_explicit_text_page(data, "output")
+    {
+        let pane = &mut data["pane"];
+        spilled |= spill_failure_field(capability, tool, pane, "output");
+    }
+    for field in ["stdout", "stderr", "output"] {
+        spilled |= spill_failure_field(capability, tool, data, field);
+    }
+    spilled
+}
+
+fn execution_text_is_large(data: &serde_json::Value) -> bool {
+    let large = |value: &serde_json::Value, field: &str| {
+        value
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|text| text.len() >= crate::efficiency::spill::SPILL_MIN_BYTES)
+    };
+    SPILL_TEXT_FIELDS
+        .iter()
+        .any(|field| large(data, field) || large(&data["pane"], field))
+}
+
+/// Put a failing command's exit and parsed failures ahead of the log.
+/// The returned hint is appended to the summary after this borrow ends.
+fn promote_failure_evidence(capability: &str, tool: &str, data: &mut serde_json::Value) -> String {
+    if !is_execution_capability(capability) {
+        return String::new();
+    }
+    let Some((exit, _)) = execution_is_failing(data) else {
+        return String::new();
+    };
+    let (stdout, stderr) = execution_streams(data);
+    let failures = crate::efficiency::evidence::parse(stdout, stderr, exit).and_then(|evidence| {
+        if evidence.failures.is_empty() {
+            None
+        } else {
+            Some(bound_failure_list(evidence.failures))
+        }
+    });
+    let recognized = failures.is_some();
+    lead_with_outcome(data, failures);
+    let spilled = if recognized {
+        false
+    } else {
+        spill_failure_tails(capability, tool, data)
+    };
+    let mut hint = String::new();
+    if recognized {
+        hint.push_str(FAILURE_LIST_HINT);
+    }
+    if spilled || execution_text_is_large(data) {
+        hint.push_str(FAILURE_SPILL_HINT);
+    }
+    hint
+}
+
+#[derive(Default)]
+pub(crate) struct TurnLedger {
+    items: Vec<Unresolved>,
+    test_ran: bool,
+}
+
+struct Unresolved {
+    line: String,
+    exit_code: Option<i64>,
+    cite: Option<String>,
+    /// A later success of the same kind settles it: an edit names its file, a test fails as a test.
+    edit: bool,
+    test: bool,
+}
+
+impl TurnLedger {
+    pub(crate) fn note(
+        &mut self,
+        id: CapabilityId,
+        test_command: bool,
+        response: &CapabilityResponse,
+    ) {
+        if is_workspace_edit(id) && response.status == CapabilityStatus::Failed {
+            if self.items.len() < 8 {
+                let message = response
+                    .error
+                    .as_ref()
+                    .map(|error| error.message.as_str())
+                    .unwrap_or("edit failed");
+                let cite = cite_failure_line(message);
+                self.items.push(Unresolved {
+                    line: format!("{} failed: {message}", id.provider_tool_name()),
+                    exit_code: None,
+                    cite,
+                    edit: true,
+                    test: false,
+                });
+            }
+            return;
+        }
+        let Some(result) = response.result.as_ref() else {
+            return;
+        };
+        // A retried edit or a re-run test that now passes is no longer unresolved;
+        // keeping it makes the finish check reopen a turn the model already closed.
+        if is_workspace_edit(id) {
+            if let Some(path) = result.data["path"].as_str().filter(|path| !path.is_empty()) {
+                self.items
+                    .retain(|item| !(item.edit && item.line.contains(path)));
+            }
+        }
+        if test_command
+            && execution_is_failing(&result.data).is_none()
+            && result.data["exitCode"] == 0
+        {
+            self.items.retain(|item| !item.test);
+        }
+        if test_command
+            && (result.data["exitCode"].is_i64()
+                || result.data["status"] == "done"
+                || result.data["status"] == "timed-out")
+        {
+            self.test_ran = true;
+        }
+        if self.items.len() >= 8 || !is_execution_capability(id.as_str()) {
+            return;
+        }
+        let Some((exit, timed_out)) = execution_is_failing(&result.data) else {
+            return;
+        };
+        let (stdout, stderr) = execution_streams(&result.data);
+        let cite = crate::efficiency::evidence::parse(stdout, stderr, exit).and_then(|evidence| {
+            evidence
+                .failures
+                .first()
+                .and_then(|failure| failure["message"].as_str())
+                .and_then(cite_failure_line)
+        });
+        let name = id.provider_tool_name();
+        let line = if timed_out {
+            format!("{name} timed out")
+        } else if let (Some(code), Some(cite)) = (exit, cite.as_deref()) {
+            format!("{name} exited {code}: {cite}")
+        } else if let Some(code) = exit {
+            format!("{name} exited {code}")
+        } else {
+            format!("{name} failed")
+        };
+        self.items.push(Unresolved {
+            line,
+            exit_code: exit,
+            cite,
+            edit: false,
+            test: test_command,
+        });
+    }
+}
+
+pub(crate) struct FinishCheck<'a> {
+    pub mode: ChatMode,
+    pub tools_offered: bool,
+    pub at_tool_budget: bool,
+    pub already_repaired: bool,
+    pub test_requested: bool,
+    pub ledger: &'a TurnLedger,
+    pub reply: &'a str,
+}
+
+fn reply_has_exit(reply: &str, code: i64) -> bool {
+    let phrases = [format!("exit {code}"), format!("exit code {code}")];
+    if phrases.iter().any(|phrase| {
+        reply.match_indices(phrase.as_str()).any(|(start, _)| {
+            reply[start + phrase.len()..]
+                .chars()
+                .next()
+                .is_none_or(|character| !character.is_ascii_digit())
+        })
+    }) {
+        return true;
+    }
+    code.abs() >= 10
+        && reply
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|token| token.eq(code.to_string().as_str()))
+}
+
+fn reply_cites(reply: &str, item: &Unresolved) -> bool {
+    if item
+        .cite
+        .as_deref()
+        .is_some_and(|cite| !cite.is_empty() && reply.contains(cite))
+    {
+        return true;
+    }
+    item.exit_code
+        .is_some_and(|code| reply_has_exit(reply, code))
+}
+
+/// One repair before a done claim that skips an unresolved result from this turn.
+pub(crate) fn finish_repair(check: FinishCheck<'_>) -> Option<String> {
+    if check.already_repaired
+        || check.at_tool_budget
+        || check.mode != ChatMode::Normal
+        || !check.tools_offered
+    {
+        return None;
+    }
+    let mut lines = Vec::new();
+    for item in &check.ledger.items {
+        if reply_cites(check.reply, item) {
+            continue;
+        }
+        lines.push(item.line.as_str());
+        if lines.len() == 8 {
+            break;
+        }
+    }
+    let test_missing = check.test_requested && !check.ledger.test_ran;
+    let reply = check.reply.to_ascii_lowercase();
+    let test_line = "The requested test did not run.";
+    if test_missing
+        && !reply.contains("did not run")
+        && !reply.contains("not run")
+        && !reply.contains("never ran")
+    {
+        lines.push(test_line);
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let mut message = String::from("Before you finish, this turn has an unresolved result.\n");
+    for line in lines {
+        message.push_str("- ");
+        message.push_str(line);
+        message.push('\n');
+    }
+    message.push_str("Repair it or report it as unfinished.");
+    Some(message)
+}
+
 /// Keep actionable capability evidence in provider context without repeatedly
 /// sending the desktop IPC envelope, duplicate call ids, or absent fields.
 pub fn model_response_text(response: &CapabilityResponse) -> anyhow::Result<String> {
@@ -1394,11 +1765,13 @@ fn encode_model_response(
         #[serde(skip_serializing_if = "Option::is_none")]
         app_version: Option<&'a str>,
     }
-    // The runners already own their results. Shorten an owned result in place,
-    // or make a copy only when a caller supplied borrowed evidence to shorten.
+    // The runners already own their results. A failing command leads with its
+    // exit and parsed failures, then the same spill the rest of the result uses.
     if let Some(result) = response.result.as_ref() {
         let capability = result.capability_id.as_str();
-        if may_spill_result(capability, &result.data, spill_minimum(None)) {
+        let failing =
+            is_execution_capability(capability) && execution_is_failing(&result.data).is_some();
+        if failing || may_spill_result(capability, &result.data, spill_minimum(None)) {
             let window = efficiency.map_or_else(
                 || {
                     model_spill_window(
@@ -1411,18 +1784,19 @@ fn encode_model_response(
                     model_spill_window(efficiency, capability, response.exact_workspace_page)
                 },
             );
-            if may_spill_result(capability, &result.data, spill_minimum(window)) {
-                let result = response
-                    .to_mut()
-                    .result
-                    .as_mut()
-                    .expect("result to shorten");
-                spill_result_data_within(
-                    capability,
-                    result.capability_id.provider_tool_name(),
-                    &mut result.data,
-                    window,
-                );
+            let result = response
+                .to_mut()
+                .result
+                .as_mut()
+                .expect("result to shorten");
+            let capability_id = result.capability_id;
+            let tool = capability_id.provider_tool_name();
+            let hint = promote_failure_evidence(capability_id.as_str(), tool, &mut result.data);
+            if !hint.is_empty() && !result.summary.contains(hint.trim()) {
+                result.summary.push_str(&hint);
+            }
+            if may_spill_result(capability_id.as_str(), &result.data, spill_minimum(window)) {
+                spill_result_data_within(capability_id.as_str(), tool, &mut result.data, window);
             }
         }
     }
@@ -2069,6 +2443,211 @@ mod terminal_evidence_tests {
         );
         assert_eq!(command["stdout"], page);
         assert!(command["stderr"].as_str().unwrap().contains("spill://"));
+    }
+}
+
+#[cfg(test)]
+mod output_quality_tests {
+    use super::*;
+    use crate::efficiency::spill;
+    use serde_json::json;
+
+    fn response(id: CapabilityId, summary: &str, data: serde_json::Value) -> CapabilityResponse {
+        CapabilityResponse::completed(
+            "test",
+            crate::CapabilityResult {
+                call_id: Uuid::new_v4(),
+                capability_id: id,
+                summary: summary.into(),
+                data,
+                resource: None,
+            },
+        )
+    }
+
+    fn check<'a>(
+        ledger: &'a TurnLedger,
+        reply: &'a str,
+        test_requested: bool,
+        at_tool_budget: bool,
+        already_repaired: bool,
+    ) -> FinishCheck<'a> {
+        FinishCheck {
+            mode: ChatMode::Normal,
+            tools_offered: true,
+            at_tool_budget,
+            already_repaired,
+            test_requested,
+            ledger,
+            reply,
+        }
+    }
+
+    #[test]
+    fn work_contract_is_only_for_a_normal_editable_tool_turn() {
+        assert!(owned_work_contract(ChatMode::Normal, true, false)
+            .contains("read the file before writing"));
+        assert!(owned_work_contract(ChatMode::Council, true, false).is_empty());
+        assert!(owned_work_contract(ChatMode::Plan, true, false).is_empty());
+        assert!(owned_work_contract(ChatMode::Normal, true, true).is_empty());
+        assert!(owned_work_contract(ChatMode::Normal, false, false).is_empty());
+    }
+
+    #[test]
+    fn failing_cargo_test_leads_with_the_panic_then_the_spill() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("gyro"));
+        let _scope = spill::SessionScope::start(&paths, Uuid::new_v4());
+        let stdout = format!(
+            "---- reconnect ----\nthread panicked: exact marker\n{}\nfailures:\n reconnect\ntest result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;\n",
+            "noise\n".repeat(800)
+        );
+        let encoded = owned_model_response_text(
+            response(
+                CapabilityId::WorkspaceRunCommand,
+                "cargo test",
+                json!({"status":"done","exitCode":101,"stdout":stdout}),
+            ),
+            Some(&crate::efficiency::Config::default()),
+        )
+        .unwrap();
+        let panic_at = encoded.find("thread panicked: exact marker").unwrap();
+        let spill_at = encoded.find("spill://").unwrap();
+        assert!(panic_at < spill_at);
+        let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(wire["result"]["data"]["exitCode"], 101);
+        assert!(wire["result"]["data"]["failures"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("thread panicked: exact marker"));
+        assert!(wire["result"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("failure list"));
+    }
+
+    #[test]
+    fn passing_command_does_not_grow_a_failure_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("gyro"));
+        let _scope = spill::SessionScope::start(&paths, Uuid::new_v4());
+        let encoded = owned_model_response_text(
+            response(
+                CapabilityId::WorkspaceRunCommand,
+                "ok",
+                json!({"status":"done","exitCode":0,"stdout":"ok\n".repeat(800)}),
+            ),
+            Some(&crate::efficiency::Config::default()),
+        )
+        .unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert!(wire["result"]["data"].get("failures").is_none());
+    }
+
+    #[test]
+    fn unrecognized_failure_keeps_the_exit_code_and_the_tail() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("gyro"));
+        let _scope = spill::SessionScope::start(&paths, Uuid::new_v4());
+        let marker = "assertion failed: exact tail marker";
+        let stdout = format!("{}{marker}\n", "line\n".repeat(800));
+        let encoded = owned_model_response_text(
+            response(
+                CapabilityId::WorkspaceRunCommand,
+                "failed",
+                json!({"status":"done","exitCode":1,"stdout":stdout}),
+            ),
+            Some(&crate::efficiency::Config::default()),
+        )
+        .unwrap();
+        let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(wire["result"]["data"]["exitCode"], 1);
+        assert!(wire["result"]["data"].get("failures").is_none());
+        let preview = wire["result"]["data"]["stdout"].as_str().unwrap();
+        assert!(preview.contains("spill://"));
+        assert!(preview.trim_end().ends_with(marker));
+    }
+
+    fn failed_test_ledger() -> TurnLedger {
+        let mut ledger = TurnLedger::default();
+        let stdout = "---- reconnect ----\nthread panicked: exact marker\nfailures:\n reconnect\ntest result: FAILED. 1 failed;\n";
+        ledger.note(
+            CapabilityId::WorkspaceRunTest,
+            true,
+            &response(
+                CapabilityId::WorkspaceRunTest,
+                "cargo test",
+                json!({"status":"done","exitCode":101,"stdout":stdout}),
+            ),
+        );
+        ledger
+    }
+
+    #[test]
+    fn a_passed_claim_after_a_failed_test_asks_for_one_repair() {
+        let ledger = failed_test_ledger();
+        let repair =
+            finish_repair(check(&ledger, "The tests passed.", false, false, false)).unwrap();
+        assert!(repair.contains("101"));
+        assert!(repair.contains("unfinished"));
+        assert!(finish_repair(check(&ledger, "exit code 101", false, false, false)).is_none());
+        assert!(finish_repair(check(&ledger, "The tests passed.", false, false, true)).is_none());
+        assert!(finish_repair(check(&ledger, "The tests passed.", false, true, false)).is_none());
+    }
+
+    #[test]
+    fn a_retried_edit_or_passing_rerun_settles_the_earlier_failure() {
+        let mut ledger = failed_test_ledger();
+        ledger.note(
+            CapabilityId::WorkspaceEdit,
+            false,
+            &CapabilityResponse::failed(
+                "test",
+                Uuid::new_v4(),
+                "invalid-arguments",
+                "oldString was not found in src/a.rs; re-read the file",
+            ),
+        );
+        let edit = |path: &str| {
+            response(
+                CapabilityId::WorkspaceEdit,
+                "applied",
+                json!({"path": path, "status": "applied"}),
+            )
+        };
+        ledger.note(CapabilityId::WorkspaceEdit, false, &edit("src/b.rs"));
+        assert_eq!(ledger.items.len(), 2, "another file's edit settles nothing");
+        ledger.note(CapabilityId::WorkspaceEdit, false, &edit("src/a.rs"));
+        let passing = response(
+            CapabilityId::WorkspaceRunTest,
+            "cargo test",
+            json!({"status":"done","exitCode":0}),
+        );
+        ledger.note(CapabilityId::WorkspaceRunTest, true, &passing);
+        assert!(
+            finish_repair(check(&ledger, "Fixed; the tests pass.", true, false, false)).is_none()
+        );
+    }
+
+    #[test]
+    fn a_read_only_turn_and_a_missing_test_follow_the_same_rule() {
+        let mut ledger = TurnLedger::default();
+        ledger.note(
+            CapabilityId::WorkspaceRead,
+            false,
+            &response(
+                CapabilityId::WorkspaceRead,
+                "read",
+                json!({"path":"a.rs","status":"done"}),
+            ),
+        );
+        assert!(finish_repair(check(&ledger, "Done.", false, false, false)).is_none());
+        let empty = TurnLedger::default();
+        let repair = finish_repair(check(&empty, "The tests passed.", true, false, false)).unwrap();
+        assert!(repair.contains("did not run"));
+        assert!(
+            finish_repair(check(&empty, "I did not run the test.", true, false, false)).is_none()
+        );
     }
 }
 

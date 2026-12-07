@@ -531,3 +531,53 @@ fn old_selection_receipts_are_not_retained_after_a_retrieval_upgrade() {
     assert!(!text.contains("pnpm"));
     assert_eq!(receipt.selection_version, selection::SELECTION_VERSION);
 }
+
+#[test]
+fn agents_file_reaches_owned_runners_only_when_the_project_turns_it_on() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("AGENTS.md"), "Use pnpm, never npm.\n").unwrap();
+    let store = SessionStore::open(GyroPaths::from_base_dir(temp.path().join("private"))).unwrap();
+    let session = store
+        .create_session(&project, SessionOrigin::Desktop, "agents")
+        .unwrap();
+    let req = request(&session);
+    assert!(!MemorySettings::default().agents_file);
+    let old: MemorySettings = serde_json::from_value(
+        json!({"enabled":true,"suggestions":true,"maxBytes":768,"maxEntries":4}),
+    )
+    .unwrap();
+    assert!(
+        !old.agents_file,
+        "settings saved before the switch stay off"
+    );
+    let prepare = || {
+        prepare_memory_context(&store, &session, &req, None)
+            .unwrap()
+            .agents_file
+    };
+    assert_eq!(prepare(), None);
+    let key = project
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let on = MemorySettings {
+        agents_file: true,
+        enabled: false,
+        ..Default::default()
+    };
+    store.set_project_memory_settings(&key, &on).unwrap();
+    assert_eq!(
+        prepare().as_deref(),
+        Some("Use pnpm, never npm.\n"),
+        "independent of memory"
+    );
+    std::fs::write(
+        project.join("AGENTS.md"),
+        "x".repeat(super::context::AGENTS_FILE_MAX_BYTES + 1),
+    )
+    .unwrap();
+    assert_eq!(prepare(), None, "oversized file is skipped");
+}

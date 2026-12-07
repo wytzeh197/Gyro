@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html data-theme="light">
+<head>
+<meta charset="utf-8">
+<title>Chat copy: before / after</title>
+<link rel="stylesheet" href="../packages/ui/src/styles-entry.css">
+<style>
+  /* Harness layout only; the components below use Gyro's real stylesheet. */
+  body { margin: 0; padding: 24px 32px; background: var(--gyro-bg, #fff); color: var(--gyro-text, #111); font-family: var(--gyro-font-sans, system-ui); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; max-width: 1100px; }
+  h1 { font-size: 15px; margin: 0 0 16px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 0 0 12px; }
+  .stack { display: grid; gap: 8px; }
+  .composer-box { position: relative; margin-top: 44px; height: 44px; border: 1px solid var(--gyro-border, #ddd); border-radius: 12px; }
+  .tip { font-size: 12px; margin-top: 8px; }
+  .tip code { background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 4px; }
+  section.block { margin-bottom: 36px; }
+  /* Before = the old stylesheet, which capitalised card titles (removed from styles.css). */
+  .before .gyro-capability-activity strong { text-transform: capitalize; }
+</style>
+</head>
+<body>
+<section class="block">
+  <h1>1 · Capability activity card titles</h1>
+  <div class="grid" id="cards"></div>
+</section>
+<section class="block">
+  <h1>2 · Goal strip, waiting-approval state (the mark's hover tooltip and screen-reader name)</h1>
+  <div class="grid" id="goal"></div>
+</section>
+<script>
+  const search = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>';
+  const circle = '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/></svg>';
+  // Labels copied from CAPABILITY_UI in capability-ui.ts; the unknown id shows capabilityLabel's fallback.
+  const calls = [
+    { id: "workspace-read", label: "Read file", summary: "packages/ui/src/surfaces.tsx", status: "completed" },
+    { id: "workspace-search", label: "Workspace search", summary: "\"capabilityLabel\" in packages/ui", status: "completed" },
+    { id: "code-mode-discover", label: "Finding available workspace actions", summary: "12 actions", status: "running" },
+    { id: "lint-fix-preview", label: "Lint fix preview", summary: "Not in CAPABILITY_UI (fallback)", status: "completed" },
+  ];
+  const oldTitle = c => c.id === "code-mode-discover" ? "Finding available workspace actions" : c.id.replaceAll("-", " ");
+  const card = (c, title) => `
+    <article class="gyro-capability-activity is-${c.status}" aria-label="${title} ${c.status}">
+      <span class="gyro-capability-activity-icon">${search}</span>
+      <div><strong>${title}</strong><span>${c.summary}</span></div>
+      <div class="gyro-capability-activity-actions"><small>${c.status === "running" ? "Working" : "Done"}</small></div>
+    </article>`;
+  document.getElementById("cards").innerHTML =
+    `<div class="before"><h2>Before</h2><div class="stack">${calls.map(c => card(c, oldTitle(c))).join("")}</div></div>` +
+    `<div><h2>After</h2><div class="stack">${calls.map(c => card(c, c.label)).join("")}</div></div>`;
+  const strip = label => `
+    <div class="composer-box">
+      <section class="gyro-goal-strip" data-status="active" data-run-status="waiting-approval" aria-label="${label}: Ship the v0.2.2 release notes">
+        <span class="gyro-goal-strip-mark" title="${label}">${circle}</span>
+        <span class="gyro-goal-strip-text">Ship the v0.2.2 release notes</span>
+        <span class="gyro-goal-strip-status">Needs approval</span>
+      </section>
+    </div>
+    <div class="tip">Mark tooltip: <code>${label}</code><br>Visible status: <code>Needs approval</code></div>`;
+  document.getElementById("goal").innerHTML =
+    `<div><h2>Before</h2>${strip("Waiting for approval")}</div>` +
+    `<div><h2>After</h2>${strip("Goal needs approval")}</div>`;
+</script>
+</body>
+</html>

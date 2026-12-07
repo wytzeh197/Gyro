@@ -778,6 +778,10 @@ pub(crate) fn run_streaming_command(
     execution.inactivity_timeout = None;
     execution.max_stdout_chars = MAX_CHAT_RESPONSE_CHARS * 4;
     execution.max_stderr_chars = MAX_CHAT_RESPONSE_CHARS;
+    // A lifetime output total ended healthy multi-hour agent turns mid-task.
+    // Kept text is already capped above; max_runtime and Stop end a runaway.
+    execution.max_total_output_bytes = usize::MAX;
+    execution.max_output_chunks = usize::MAX;
     let mut stream_state = StreamingCommandState::new();
     // Heartbeats share the run's cancellation token and a stop flag so they end
     // the moment the process does — never after completed, and never as a

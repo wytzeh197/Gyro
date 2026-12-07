@@ -26,9 +26,9 @@ use crate::{
     },
     capability_execution_guard, capability_inspection, capability_output_budget,
     capability_workspace_helpers::{
-        capability_uses_workspace_root, redact_workspace_capability_result,
-        relative_workspace_inspection_path, root_argument_required, workspace_result_byte_limit,
-        OutsideWorkspaceInspectionPath,
+        capability_uses_workspace_root, implied_workspace_root_id,
+        redact_workspace_capability_result, relative_workspace_inspection_path,
+        workspace_result_byte_limit, OutsideWorkspaceInspectionPath,
     },
     code_mode,
     command_execution::{
@@ -337,9 +337,11 @@ fn execute_provider_capability(
         | CapabilityId::ArtifactDelete => {
             crate::features::artifacts::capability::execute(app, bound, request)?
         }
-        CapabilityId::CanvasRead | CapabilityId::CanvasPointer | CapabilityId::CanvasType => {
+        CapabilityId::CanvasRead => crate::canvas_agent::read(app, bound, request)?,
+        CapabilityId::CanvasPointer | CapabilityId::CanvasType => {
             crate::canvas_agent::execute(app, bound, request)?
         }
+        CapabilityId::CanvasApply => crate::canvas_design::execute(app, bound, request)?,
         CapabilityId::ResearchRun => subagent_capability::execute(app, bound, request)?,
         CapabilityId::AdvisorConsult => crate::features::advisor::execute(app, bound, request)?,
         CapabilityId::AgentSpawn
@@ -2052,11 +2054,7 @@ fn handle_desktop_provider_capability_request_inner(
     let identity = &session.workspace_identity;
     let root_count = identity.roots.len();
     let bound = if capability_uses_workspace_root(request.capability_id) {
-        let root_guidance = if root_count == 1 {
-            "Omit rootId to select the only Workspace root."
-        } else {
-            "Pass a rootId returned by gyro_workspace_get_context."
-        };
+        let root_guidance = "Omit rootId to use this chat's active root, or pass a rootId from gyro_workspace_get_context.";
         let requested_root = match request.arguments.get("rootId") {
             Some(value) => match value.as_str() {
                 Some(id) => Some(id),
@@ -2064,15 +2062,15 @@ fn handle_desktop_provider_capability_request_inner(
                     return fail("invalid-root", format!("rootId must be a string. {root_guidance}"))
                 }
             },
-            None if !root_argument_required(root_count, false) => {
-                Some(identity.roots[0].id.as_str())
-            }
-            None => {
-                return fail(
-                    "root-required",
-                    "This session has multiple Workspace roots; pass a rootId from gyro_workspace_get_context.".into(),
-                )
-            }
+            None => match implied_workspace_root_id(identity) {
+                Some(id) => Some(id),
+                None => {
+                    return fail(
+                        "root-required",
+                        "This session has multiple Workspace roots; pass a rootId from gyro_workspace_get_context.".into(),
+                    )
+                }
+            },
         };
         let Some(root) = requested_root.and_then(|id| identity.root(id)) else {
             return fail(
@@ -2148,12 +2146,12 @@ fn handle_desktop_provider_capability_request_inner(
     if bound.policy.mode == CapabilityRunMode::Plan
         && matches!(
             request.capability_id,
-            CapabilityId::CanvasPointer | CapabilityId::CanvasType
+            CapabilityId::CanvasPointer | CapabilityId::CanvasType | CapabilityId::CanvasApply
         )
     {
         return fail(
             "plan-mode-read-only",
-            "Plan mode can read the canvas with gyro_canvas_read, and cannot click or type in it."
+            "Plan mode can read the canvas with gyro_canvas_read, and cannot click, type, or author a design."
                 .into(),
         );
     }
@@ -2423,6 +2421,11 @@ fn handle_desktop_provider_capability_request_inner(
         CapabilityStatus::Running,
         &if request.capability_id == CapabilityId::TerminalWait {
             "Waiting for command to finish".into()
+        } else if let (CapabilityId::WorkspaceRunCommand, Some(CommandEditCall::Command(command))) =
+            (request.capability_id, command_edit_call(request))
+        {
+            // The run rail shows this while the command runs, so it names the command itself.
+            command
         } else {
             format!("Running {}", request.capability_id)
         },

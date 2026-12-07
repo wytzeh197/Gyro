@@ -26,6 +26,7 @@ export type AppDestination =
   | "settings"
   | "automations"
   | "artifacts"
+  | "projects"
   | "cloud"
   | "providers"
   | "onboarding";
@@ -196,6 +197,7 @@ export type CapabilityId =
   | "canvas-read"
   | "canvas-pointer"
   | "canvas-type"
+  | "canvas-apply"
   | "research-run"
   | "advisor-consult"
   | "agent-spawn"
@@ -494,7 +496,11 @@ export type TerminalKeepAlive = {
 export type TerminalTemplate = 1 | 2 | 4 | 6 | 8 | 12 | 16;
 export type TerminalPaneLayout = "auto" | "wide" | "compact";
 
-export type TerminalOutputCursor = { generation: string; start: number; end: number };
+export type TerminalOutputCursor = {
+  generation: string;
+  start: number;
+  end: number;
+};
 
 export type TerminalPane = {
   outputCursor?: TerminalOutputCursor;
@@ -594,7 +600,7 @@ export type CalendarSchedule = {
 };
 
 export type AutomationExecutionContext = {
-  workflowBinding?:import("./workflows/types").WorkflowJob["execution"]["workflowBinding"];
+  workflowBinding?: import("./workflows/types").WorkflowJob["execution"]["workflowBinding"];
   calendar?: CalendarSchedule;
   workspacePath?: string;
   providerId?: string;
@@ -858,7 +864,19 @@ export type BrowserElementAnnotation = BrowserAnnotationPageState & {
   rect: { x: number; y: number; width: number; height: number };
   styles: Record<string, string>;
   outline?: { path: string; matrix: number[]; exact: boolean };
-  protectedRects?: Array<{ x: number; y: number; width: number; height: number }>;
+  protectedRects?: Array<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>;  /** React dev builds on local hosts: where the element is written. `exact` is false when the line is approximate. */
+  source?: {
+    file?: string;
+    line?: number;
+    column?: number;
+    exact?: boolean;
+    components: string[];
+  };
 };
 
 export type BrowserAnnotationCapture = {
@@ -880,9 +898,18 @@ export type BrowserAnnotationResult = {
 };
 
 export type BrowserScreenshotAction =
-  | "capture" | "reveal" | "feedback"
-  | "annotate-start" | "annotate-read" | "annotate-stop"
-  | "annotate-point" | "annotate-add" | "annotate-capture" | "annotate-send" | "annotate-native-send";
+  | "capture"
+  | "reveal"
+  | "feedback"
+  | "annotate-start"
+  | "annotate-read"
+  | "annotate-stop"
+  | "annotate-point"
+  | "annotate-add"
+  | "annotate-capture"
+  | "annotate-send"
+  | "annotate-queue"
+  | "annotate-native-send";
 export type BrowserScreenshotResult = void | boolean | BrowserAnnotationResult;
 export type BrowserScreenshotHandler = (
   action?: BrowserScreenshotAction,
@@ -1002,6 +1029,7 @@ export type ProviderId =
   | "deepseek"
   | "mistral"
   | "openrouter"
+  | "minimax"
   | CustomProviderId;
 
 export type ProviderExecutionKind =
@@ -1170,7 +1198,12 @@ export type ProviderChatStreamPhase =
 export type ProviderChatStreamEvent = {
   recovery?: {
     cycleId: string;
-    state: "waiting" | "retrying" | "exhausted" | "failed" | "continuation-unavailable";
+    state:
+      | "waiting"
+      | "retrying"
+      | "exhausted"
+      | "failed"
+      | "continuation-unavailable";
     attemptsUsed: number;
     maxRetries: number;
     retryAt?: string | null;
@@ -1343,7 +1376,7 @@ export type ChatArtifact =
       kind: "canvas";
       title: string;
       status?: ChatArtifactStatus;
-      format: "text" | "markdown" | "code" | "html";
+      format: "text" | "markdown" | "code" | "html" | "design";
       language?: string;
       content: string;
     }
@@ -1410,7 +1443,7 @@ export type ChatArtifact =
       kind: "diagram";
       title: string;
       status?: ChatArtifactStatus;
-      nodes: Array<{ id: string; label: string; file?:string }>;
+      nodes: Array<{ id: string; label: string; file?: string }>;
       edges: Array<{ from: string; to: string; label?: string }>;
     }
   | {
@@ -1508,6 +1541,8 @@ export type WorkbenchPreferences = ThemePreferences & {
     }
   >;
   workspaceFolders: Record<string, string[]>;
+  /** Projects that group folders with shared instructions and files. */
+  projects?: import("./projects/model").GyroProject[];
   workspaceUserSettings: WorkspaceScopedSettings;
   workspaceSettingsByWorkspace: Record<string, WorkspaceScopedSettings>;
   workspaceSettingsByFolder: Record<string, WorkspaceScopedSettings>;
@@ -1530,7 +1565,8 @@ export type WorkspaceScopedSettings = {
   editorWordWrap?: "off" | "on" | "bounded";
   /** Columns that draw a vertical guide. */
   editorRulers?: number[];
-  editorRenderWhitespace?: "none" | "boundary" | "selection" | "trailing" | "all";
+  editorRenderWhitespace?:
+    "none" | "boundary" | "selection" | "trailing" | "all";
   editorFormatOnSave?: boolean;
   /** Path and symbol breadcrumbs above the editor. Default on. */
   editorBreadcrumbs?: boolean;
@@ -1598,6 +1634,22 @@ export type UsageOriginTotals = {
   totalTokens: number;
 };
 
+/**
+ * Money Gyro measured for a set of calls.
+ *
+ * `pricedCalls` counts calls costed from a stored price snapshot; `unpricedCalls`
+ * counts metered calls it could not cost. Both zero means the provider bills
+ * through a plan, not per token.
+ */
+export type SpendTotals = {
+  /** ISO code of the snapshots that priced the calls. */
+  currency?: string;
+  /** Micro-units of `currency`. */
+  micros: number;
+  pricedCalls?: number;
+  unpricedCalls?: number;
+};
+
 export type SessionUsageTotals = {
   calls: number;
   /** Calls whose tokens the provider reported. */
@@ -1613,6 +1665,8 @@ export type SessionUsageTotals = {
   totalTokens: number;
   /** Trustworthy provider consumption only; present zero is an observed zero. */
   reportedTotalTokens?: number;
+  /** Money measured for these calls; absent when nothing could be priced. */
+  spend?: SpendTotals;
   byOrigin: UsageOriginTotals[];
   firstCallAt?: string;
   lastCallAt?: string;
@@ -1817,11 +1871,7 @@ export type SourceControlFile = {
 };
 
 export type GitReadState =
-  | "ready"
-  | "not-repository"
-  | "unavailable"
-  | "timed-out"
-  | "failed";
+  "ready" | "not-repository" | "unavailable" | "timed-out" | "failed";
 
 export type SourceControlState = {
   /** Omitted only by legacy snapshots and fixtures. Independent of GitHub. */
@@ -1996,6 +2046,27 @@ export type GitBranchCatalog = {
   error?: string;
 };
 
+/** Checked-out branch of one project folder, without the full branch list. */
+export type GitFolderHead = {
+  path: string;
+  available: boolean;
+  current?: string | null;
+  worktrees?: Array<{ branch: string; path: string }>;
+  readState?: GitReadState;
+  error?: string | null;
+};
+
+/**
+ * Backend read of a project's folders. `chipBranch` is the open folder's
+ * checked-out branch. `otherBranchCount` is how many other branches the
+ * remaining folders are checked out on.
+ */
+export type GitProjectBranchHeads = {
+  folders: GitFolderHead[];
+  chipBranch?: string | null;
+  otherBranchCount: number;
+};
+
 export type TaskDefinition = {
   id: string;
   label: string;
@@ -2012,14 +2083,7 @@ export type TaskDefinition = {
   source?: "suggested" | "custom";
   /** Manifest family that produced the command. */
   toolchain?:
-    | "node"
-    | "cargo"
-    | "make"
-    | "just"
-    | "python"
-    | "go"
-    | "deno"
-    | "custom";
+    "node" | "cargo" | "make" | "just" | "python" | "go" | "deno" | "custom";
   /** Repo-relative directory of a workspace member. Absent on root commands. */
   packagePath?: string;
   /** "primary" is a front door. "variant" is a sibling such as test:unit. */
@@ -2444,6 +2508,10 @@ export type ProviderLedgerSummary = {
   day?: SessionUsageTotals;
   /** Rolling 7 days (same window as weekly plan limits). */
   week: SessionUsageTotals;
+  /** Rolling 30 days — the window a monthly API bill is read in. */
+  month?: SessionUsageTotals;
+  /** Metered providers bill per token; subscription providers never show money. */
+  metered?: boolean;
   /** Present only when a budget is configured for this provider. */
   budget?: BudgetState;
   /** Denominator for the percentages when no budget is configured (tokens / day). */
@@ -2750,6 +2818,7 @@ export type GyroConfig = {
   selectedProviderId?: ProviderId;
   /** Explicit per-model opt-in; absent choices use standard speed. */
   fastModeModels?: Record<string, boolean>;
+  savingMode?: boolean;
   /** Shipped providers the user removed from the picker and settings. */
   removedProviderIds?: string[];
   efficiency?: EfficiencyConfig;

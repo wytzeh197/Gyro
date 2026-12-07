@@ -37,3 +37,13 @@ ureq.workspace = true
 unicode-normalization = "0.1"
 url.workspace = true
 uuid.workspace = true
+
+# Credential vault (storage tier B). The version is already in the workspace
+# lock through the desktop bundle's dependency graph.
+aes-gcm = "0.10"
+
+# Data-protection Keychain copy (storage tier A). `OSX_10_15` provides
+# `PasswordOptions::use_protected_keychain`, which sets
+# `kSecUseDataProtectionKeychain`.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3.7", features = ["OSX_10_15"] }

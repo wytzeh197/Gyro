@@ -79,12 +79,23 @@ function Fixture() {
             Math.max(1, streamCosts.current.length),
         );
         setStatus("Stream fixture completed.");
+        setEvents((current) =>
+          current.map((row, index) =>
+            index === current.length - 1
+              ? { ...row, payload: { kind: "provider-response", status: "done" } }
+              : row,
+          ),
+        );
         return;
       }
       setEvents((current) =>
         current.map((row, index) =>
           index === current.length - 1
-            ? { ...row, message: row.message + " streamed" }
+            ? {
+                ...row,
+                message: row.message + (tick === 10 ? "\n\n- streamed **item**" : " streamed"),
+                payload: { kind: "provider-stream", streaming: true },
+              }
             : row,
         ),
       );

@@ -375,6 +375,24 @@ impl TerminalProcessManager {
     }
 
     pub(crate) fn write(&self, pane_id: &str, input: &str) -> anyhow::Result<TerminalPaneSnapshot> {
+        self.write_and_read(pane_id, input, OutputRead::FULL)
+    }
+
+    /// Keystrokes do not need the whole scrollback copied back each time.
+    pub(crate) fn write_input(
+        &self,
+        pane_id: &str,
+        input: &str,
+    ) -> anyhow::Result<TerminalPaneSnapshot> {
+        self.write_and_read(pane_id, input, OutputRead::Metadata)
+    }
+
+    fn write_and_read(
+        &self,
+        pane_id: &str,
+        input: &str,
+        read: OutputRead<'_>,
+    ) -> anyhow::Result<TerminalPaneSnapshot> {
         let pane = self.pane(pane_id)?;
         let writer = {
             let process = lock_pane(&pane);
@@ -393,7 +411,7 @@ impl TerminalProcessManager {
             writer.flush()?;
         }
         let mut process = lock_pane(&pane);
-        Ok(snapshot_terminal_process(&mut process, OutputRead::FULL))
+        Ok(snapshot_terminal_process(&mut process, read))
     }
 
     pub(crate) fn read(
@@ -696,15 +714,116 @@ fn terminate_terminal_process(process: &mut TerminalProcess) {
     }
 }
 
+/// Variables describing whichever terminal launched Gyro. A pane is a new
+/// terminal, so CLIs must not size or identify themselves from these.
+const HOST_TERMINAL_VARIABLES: &[&str] = &[
+    "COLUMNS",
+    "LINES",
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "TERM_SESSION_ID",
+    "ITERM_SESSION_ID",
+    "ITERM_PROFILE",
+    "LC_TERMINAL",
+    "LC_TERMINAL_VERSION",
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "WEZTERM_PANE",
+    "GHOSTTY_RESOURCES_DIR",
+    "VTE_VERSION",
+    "WT_SESSION",
+];
+
+/// Claude Code settings a person may export on purpose. Everything else under
+/// its prefixes describes one running session.
+const CLAUDE_USER_VARIABLES: &[&str] = &[
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_CODE_SHELL",
+    "CLAUDE_CODE_TMPDIR",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+];
+
+fn is_claude_session_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "CLAUDECODE" | "CLAUDE_PID" | "CLAUDE_EFFORT" | "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+    ) || ((name.starts_with("CLAUDE_CODE_")
+        || name.starts_with("CLAUDE_AGENT_SDK_")
+        || name.starts_with("CLAUDE_PREVIEW_"))
+        && !CLAUDE_USER_VARIABLES.contains(&name))
+}
+
+/// When Gyro itself was opened from a Claude Code session, every pane would
+/// inherit that session's identity: `claude` then runs as its child, stops
+/// saving transcripts and talks to the parent's socket.
+fn remove_inherited_claude_session(command: &mut CommandBuilder) {
+    let nested = [
+        "CLAUDECODE",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_ENTRYPOINT",
+    ]
+    .iter()
+    .any(|name| command.get_env(name).is_some());
+    if !nested {
+        return;
+    }
+    // The builder's iterator skips non-UTF-8 values; include parent names too.
+    let names = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .chain(
+            command
+                .iter_full_env_as_str()
+                .map(|(name, _)| name.to_owned()),
+        )
+        .filter(|name| is_claude_session_variable(name))
+        .collect::<Vec<_>>();
+    for name in names {
+        command.env_remove(name);
+    }
+}
+
+/// Apps opened from Finder have no locale, and many CLIs then treat the
+/// terminal as ASCII. An explicit choice, even `C`, is left alone.
+fn ensure_utf8_locale(command: &mut CommandBuilder) {
+    let has_locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| command.get_env(name).is_some_and(|value| !value.is_empty()));
+    if has_locale {
+        return;
+    }
+    if cfg!(target_os = "macos") {
+        command.env("LANG", "en_US.UTF-8");
+    } else if cfg!(unix) {
+        command.env("LANG", "C.UTF-8");
+    }
+}
+
 pub(crate) fn configure_terminal_environment(command: &mut CommandBuilder) {
+    remove_inherited_claude_session(command);
+    for name in HOST_TERMINAL_VARIABLES {
+        command.env_remove(name);
+    }
+    ensure_utf8_locale(command);
     command.env_remove("NO_COLOR");
+    // A PTY already advertises colour. Forcing it pins CLIs to 16 colours
+    // (FORCE_COLOR=1) and writes escape codes into pipes (CLICOLOR_FORCE).
+    command.env_remove("FORCE_COLOR");
+    command.env_remove("CLICOLOR_FORCE");
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Gyro");
     command.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     command.env("CLICOLOR", "1");
-    command.env("CLICOLOR_FORCE", "1");
-    command.env("FORCE_COLOR", "1");
 }
 
 fn apply_terminal_provider_data_home(
@@ -874,6 +993,7 @@ fn retain_terminal_text(output: &mut TerminalOutputBuffer, text: &str) {
     output.revision = output.revision.wrapping_add(1).max(1);
     output.end += text.len() as u64;
     let bytes = text.as_bytes();
+    let trimmed = output.bytes.len() + bytes.len() > MAX_TERMINAL_OUTPUT_BYTES;
     if bytes.len() >= MAX_TERMINAL_OUTPUT_BYTES {
         output.bytes.clear();
         output
@@ -891,6 +1011,23 @@ fn retain_terminal_text(output: &mut TerminalOutputBuffer, text: &str) {
     // A rolling window may start inside a multibyte character; never replay it.
     while output.bytes.front().is_some_and(|byte| byte & 0xc0 == 0x80) {
         output.bytes.pop_front();
+    }
+    if trimmed {
+        skip_partial_escape(&mut output.bytes);
+    }
+}
+
+/// The window may also start inside an escape sequence, whose tail would print
+/// as text (`8;2;215m`). Begin at the next line or sequence when one is close.
+fn skip_partial_escape(bytes: &mut std::collections::VecDeque<u8>) {
+    const SEARCH_BYTES: usize = 4096;
+    let start = bytes
+        .iter()
+        .take(SEARCH_BYTES)
+        .position(|byte| matches!(byte, b'\n' | 0x1b));
+    if let Some(start) = start {
+        let newline = bytes[start] == b'\n';
+        bytes.drain(..start + usize::from(newline));
     }
 }
 

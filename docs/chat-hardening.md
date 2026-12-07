@@ -13,6 +13,7 @@ contract suites.
 | Identical narration disappears from another turn | Deduplication and event lookup are scoped to the owning session and turn. |
 | A damaged segment list slices text in the wrong place | The complete list must validate; otherwise paragraph recovery is used. |
 | A final answer such as A, 7 or a symbol disappears | Both the run model and final response renderer preserve short completed answers. |
+| The end message becomes a progress note | Codex's final-answer phase outranks a commentary message that completes after it; a turn with no marked answer keeps its last message. |
 | A chat edit creates a review card in Full Access | Workspace edit submissions use the guarded transaction immediately in normal Full Access mode. |
 | A conflicting edit overwrites newer work | Existing hash, path, binary and size checks remain; stale-hash rejection is tested. |
 | Composer changes trigger a ResizeObserver feedback loop | Layout writes are coalesced into animation frames and cancelled on cleanup. |

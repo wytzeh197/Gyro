@@ -32,6 +32,7 @@ import {
 } from "./chat-question-popup";
 import type { ChatQuestionAnswer } from "./chat-questions";
 import { beginPlanProblemDrag } from "./problem-drag";
+import { taskStepRows } from "./task-steps";
 import type { SessionPlan, SessionPlanItem, SessionPlanItemStatus } from "./types";
 
 const stepLabel = (count: number) =>
@@ -477,6 +478,51 @@ export function PlanStepStatus({ status }: { status: SessionPlanItemStatus }) {
         <Minus size={10} strokeWidth={3} />
       ) : null}
     </span>
+  );
+}
+
+/**
+ * The live task, pinned above the thread while the model is working. The card
+ * leaves when the run ends; the answer stays in the transcript.
+ */
+export function TaskStepCard({ plan }: { plan: SessionPlan }) {
+  const rows = taskStepRows(plan.items);
+  if (rows.length === 0) return null;
+  return (
+    <section aria-label="Task steps" className="gyro-task-steps">
+      <ol>
+        {rows.map((row) => {
+          if (row.kind === "done") {
+            return (
+              <li className="is-done" key="done">
+                <span className="gyro-task-steps-mark">
+                  <PlanStepStatus status="complete" />
+                </span>
+                <span>{row.count} done</span>
+              </li>
+            );
+          }
+          if (row.kind === "later") {
+            return (
+              <li className="is-later" key="later">
+                <span className="gyro-task-steps-mark">
+                  <PlanStepStatus status="todo" />
+                </span>
+                <span>{row.count} later</span>
+              </li>
+            );
+          }
+          return (
+            <li className={`is-${row.item.status}`} key={row.item.id}>
+              <span className="gyro-task-steps-mark">
+                <PlanStepStatus status={row.item.status} />
+              </span>
+              <span title={row.item.title}>{row.item.title}</span>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
   );
 }
 

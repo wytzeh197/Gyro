@@ -1,6 +1,7 @@
 import type { ChatArtifactKind, ChatArtifactStatus } from "../types";
 
-export type ArtifactCanvasFormat = "html" | "markdown" | "code" | "text";
+export type ArtifactCanvasFormat =
+  "html" | "markdown" | "code" | "text" | "design";
 
 export type StoredArtifactSummary = {
   sessionId: string;
@@ -132,6 +133,13 @@ export type ArtifactsRuntime = {
     artifactId: string;
     relativePath: string;
     workspacePath?: string;
-  }) => Promise<{ exported: boolean; path: string; relativePath: string; bytes: number }>;
+    /** Rendered page for a design artifact; omitted for every other format. */
+    content?: string;
+  }) => Promise<{
+    exported: boolean;
+    path: string;
+    relativePath: string;
+    bytes: number;
+  }>;
   subscribe: (listener: (event: ArtifactUpdatedEvent) => void) => () => void;
 };

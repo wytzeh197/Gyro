@@ -20,18 +20,43 @@
   flex: none;
 }
 
-:root[data-theme]
-  .gyro-app-shell
-  > .gyro-sidebar-restore-cluster
-  > .gyro-sidebar-window-actions {
+/* The bar's left zone: sidebar toggle and surface switch. */
+.gyro-titlebar-sidebar-zone {
+  align-items: center;
+  box-sizing: border-box;
+  display: flex;
+  gap: var(--gyro-space-compact);
+  height: 100%;
+  min-width: 0;
+  position: relative;
+}
+
+.gyro-titlebar-sidebar-zone > .gyro-sidebar-window-actions {
+  flex: none;
   margin: 0;
 }
 
-:root[data-theme]
-  .gyro-app-shell
-  > .gyro-sidebar-restore-cluster
-  > .gyro-titlebar-switch {
+/* The switch gives up width first when the sidebar is dragged narrow. */
+:root[data-theme] .gyro-titlebar-sidebar-zone > .gyro-titlebar-switch {
+  flex: 0 1 auto;
+  min-width: 0;
   width: calc(108px * var(--gyro-ui-scale, 1));
+}
+
+@media (min-width: 781px) {
+  /* While the sidebar is open, the zone ends exactly at its right edge (rim,
+     activity rail, sidebar column), so it follows every drag of the sidebar. */
+  :root[data-theme]
+    .gyro-app-shell.is-workspace-shell:not(.is-sidebar-hidden)
+    > .gyro-sidebar-restore-cluster
+    > .gyro-titlebar-sidebar-zone {
+    padding-right: var(--gyro-space-compact);
+    width: calc(
+      var(--gyro-chat-rim) + var(--gyro-workspace-activity-rail-width) +
+        var(--gyro-workspace-sidebar-column-width) -
+        var(--gyro-window-controls-start)
+    );
+  }
 }
 
 :root[data-theme]
@@ -43,14 +68,52 @@
   top: auto;
 }
 
-/* The focused chat portals its project icon and title into this slot. It takes
-   the remaining width, so the empty part of the bar still drags the window. */
+/* The focused chat portals its title and actions into this slot. It takes the
+   remaining width, so the empty part of the bar still drags the window. */
 .gyro-titlebar-title {
+  align-items: center;
   display: flex;
   flex: 1 1 0;
   height: 100%;
+  justify-content: flex-end;
   min-width: 0;
   padding-left: var(--gyro-space-standard);
+  position: relative;
+}
+
+/* Split chats: one lane per pane in the top row, placed by ChatGridPane. It
+   shares the pane's container name, so chat.css narrows both together. */
+.gyro-titlebar-pane {
+  align-items: center;
+  box-sizing: border-box;
+  container: gyro-chat-pane / inline-size;
+  display: flex;
+  gap: var(--gyro-space-standard);
+  height: 100%;
+  justify-content: flex-end;
+  padding-inline: var(--gyro-space-standard);
+  position: absolute;
+  top: 0;
+}
+
+/* A lower row of split chats repeats the bar on its own top edge. It stays above
+   the pane's floating panels so its menu does too. */
+.gyro-titlebar-pane.is-row {
+  background: var(--gyro-chat-surround);
+  border-bottom: 1px solid var(--gyro-border-soft);
+  height: var(--gyro-row-titlebar-height);
+  inset-inline: 0;
+  z-index: 100;
+}
+
+.has-row-titlebar {
+  --gyro-row-titlebar-height: var(--gyro-window-header-height);
+  box-sizing: border-box;
+  padding-top: var(--gyro-row-titlebar-height);
+}
+
+.gyro-titlebar-pane:not(.is-current) strong {
+  color: var(--gyro-muted);
 }
 
 @media (min-width: 781px) {
@@ -61,7 +124,6 @@
     --gyro-chat-page-min-height: calc(
       100vh - var(--gyro-frame-inset-block) - 2px
     );
-    --gyro-frame-canvas: var(--gyro-app);
     --gyro-frame-inset-block: calc(
       var(--gyro-window-header-height) + var(--gyro-chat-rim)
     );
@@ -72,10 +134,6 @@
     min-height: 0;
     padding: var(--gyro-window-header-height) var(--gyro-chat-rim)
       var(--gyro-chat-rim);
-  }
-
-  :root[data-theme] .gyro-app-shell.is-settings-layout {
-    --gyro-frame-canvas: var(--gyro-pane);
   }
 
   :root[data-theme]
@@ -94,12 +152,13 @@
     padding: 0;
   }
 
-  /* The sidebar is the left part of the frame. The surface beside it draws the
+  /* The sidebar is the left part of the frame and lets the surround show
+     through, so it matches the top bar. The surface beside it draws the
      divider with its own left border. */
   :root[data-theme]
     .gyro-app-shell.is-chat-shell.is-workspace-shell.is-workspace-shell
     > .gyro-sidebar {
-    background: var(--gyro-frame-canvas);
+    background: transparent;
     border: var(--gyro-frame-edge);
     border-radius: var(--gyro-chat-canvas-radius) 0 0
       var(--gyro-chat-canvas-radius);
@@ -110,23 +169,23 @@
   :root[data-theme]
     .gyro-app-shell.is-settings-layout:not(.is-sidebar-hidden)
     > .gyro-main
-    .gyro-settings-surface {
-    border-radius: var(--gyro-shell-open-radius);
-  }
-
-  /* Sticky labels keep an opaque backing in the colour they now sit on. */
+    .gyro-settings-surface,
   :root[data-theme]
-    .gyro-app-shell:not(.is-workspace-chrome-active)
-    > .gyro-sidebar
-    :is(.gyro-sidebar-project-row, .gyro-sidebar-small-title) {
-    background: var(--gyro-frame-canvas);
+    .gyro-app-shell.is-artifacts-layout:not(.is-sidebar-hidden)
+    > .gyro-main
+    .gyro-artifacts-page,
+  :root[data-theme]
+    .gyro-app-shell.is-artifacts-layout:not(.is-sidebar-hidden)
+    > .gyro-main
+    .gyro-projects-page {
+    border-radius: var(--gyro-shell-open-radius);
   }
 
   /* Workspace: the activity rail is the outer left edge and never goes away. */
   :root[data-theme]
     .gyro-app-shell.is-workspace-shell.is-workspace-chrome-active
     > .gyro-workspace-activity-rail {
-    background: var(--gyro-frame-canvas);
+    background: transparent;
     border: var(--gyro-frame-edge);
     border-radius: var(--gyro-chat-canvas-radius) 0 0
       var(--gyro-chat-canvas-radius);

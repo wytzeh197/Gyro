@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Gyro confirmation dialogs</title>
+  <link rel="stylesheet" href="../packages/ui/src/styles-foundation.css" />
+  <link rel="stylesheet" href="../packages/ui/src/brand.css" />
+  <link rel="stylesheet" href="../packages/ui/src/primitives/primitives.css" />
+  <style>
+    html, body {
+      margin: 0;
+      background: var(--gyro-app);
+      color: var(--gyro-text-primary);
+      font-family: var(--gyro-font-sans);
+      font-size: var(--gyro-text-ui);
+    }
+    .sheet {
+      box-sizing: border-box;
+      min-height: 100vh;
+      padding: 36px 28px 48px;
+      background: var(--gyro-scrim);
+    }
+    .sheet h1 {
+      margin: 0 0 22px;
+      font-size: var(--gyro-font-caption);
+      font-weight: var(--gyro-weight-medium);
+      letter-spacing: var(--gyro-tracking-caps);
+      text-transform: uppercase;
+      color: var(--gyro-text-tertiary);
+    }
+    .grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 28px;
+      align-items: flex-start;
+    }
+    .cell:nth-child(-n + 4) { display: none; }
+    .cell { display: grid; gap: 10px; }
+    .cell figcaption {
+      margin: 0;
+      color: var(--gyro-text-tertiary);
+      font-size: var(--gyro-text-ui-xs);
+    }
+    .gyro-dialog.gyro-confirm-dialog { padding: 0; inline-size: 24rem; }
+    .gyro-dialog.gyro-confirm-dialog[data-size="md"] { inline-size: 32rem; max-inline-size: 32rem; }
+    .gyro-confirm-dialog form { display: grid; }
+    .gyro-confirm-dialog-head {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: var(--gyro-space-standard);
+      align-items: start;
+      padding: var(--gyro-space-section);
+      padding-block-end: var(--gyro-space-comfortable);
+    }
+    .gyro-confirm-dialog-head > div {
+      display: grid;
+      gap: var(--gyro-space-compact);
+      min-width: 0;
+    }
+    .gyro-confirm-dialog .gyro-dialog__description { overflow-wrap: anywhere; line-height: 1.5; }
+    .gyro-confirm-dialog .gyro-dialog__description strong {
+      color: var(--gyro-text-primary);
+      font-weight: var(--gyro-weight-semibold);
+    }
+    .gyro-confirm-dialog-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: var(--gyro-space-standard);
+      padding: var(--gyro-space-comfortable) var(--gyro-space-section) var(--gyro-space-section);
+      border-top: var(--gyro-hairline) solid var(--gyro-border-light);
+    }
+    .gyro-confirm-dialog-detail {
+      display: grid;
+      gap: var(--gyro-space-standard);
+      margin: var(--gyro-space-compact) 0 0;
+      padding: var(--gyro-space-standard);
+      border: 1px solid var(--gyro-border-soft);
+      border-radius: var(--gyro-radius-sm);
+      background: var(--gyro-surface-soft);
+      color: var(--gyro-text-secondary);
+      font-size: var(--gyro-font-support);
+    }
+    .gyro-confirm-dialog-detail p,
+    .gyro-confirm-dialog-detail dl { margin: 0; }
+    .gyro-confirm-dialog-detail dl { display: grid; gap: var(--gyro-space-compact); }
+    .gyro-confirm-dialog-detail dt {
+      margin: 0;
+      color: var(--gyro-text-tertiary);
+      font-size: var(--gyro-text-ui-xs);
+    }
+    .gyro-confirm-dialog-detail dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+      color: var(--gyro-text-primary);
+    }
+    .gyro-confirm-dialog-detail code {
+      display: block;
+      overflow-wrap: anywhere;
+      color: var(--gyro-text-primary);
+      font-family: var(--gyro-font-mono);
+      font-size: var(--gyro-text-ui-xs);
+    }
+    .gyro-confirm-dialog-icon {
+      display: grid;
+      place-items: center;
+      width: var(--gyro-control-standard);
+      height: var(--gyro-control-standard);
+      border-radius: var(--gyro-radius-sm);
+      background: var(--gyro-accent-soft);
+      color: var(--gyro-accent);
+    }
+    .gyro-confirm-dialog.is-danger .gyro-confirm-dialog-icon {
+      background: var(--gyro-danger-soft);
+      color: var(--gyro-danger);
+    }
+    .gyro-confirm-dialog.is-permission .gyro-confirm-dialog-icon {
+      background: color-mix(in srgb, var(--gyro-permission-full) 12%, transparent);
+      color: var(--gyro-permission-full);
+    }
+    .gyro-dialog__title {
+      margin: 0;
+      font-size: var(--gyro-text-ui-lg);
+      font-weight: var(--gyro-weight-semibold);
+      letter-spacing: var(--gyro-tracking-tight);
+    }
+    .gyro-dialog__description {
+      margin: 0;
+      color: var(--gyro-text-tertiary);
+      font-size: var(--gyro-text-ui-sm);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <section class="sheet" id="top">
+    <h1>Confirmation dialogs</h1>
+    <div class="grid">
+      <figure class="cell">
+        <figcaption>Remove from Gyro app</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-danger" data-size="sm" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Remove from Gyro app?</h2>
+                <p class="gyro-dialog__description">Remove <strong>gyro-demo</strong> from the Gyro app. 1 chat will be hidden in the app.</p>
+                <div class="gyro-confirm-dialog-detail">
+                  <p>Nothing will be deleted from your Mac.</p>
+                  <dl>
+                    <dt>Folder</dt>
+                    <dd><code>/Users/wytze/gyro-demo</code></dd>
+                  </dl>
+                </div>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Keep</span></button>
+              <button class="gyro-btn gyro-btn--destructive gyro-btn--sm" type="button"><span class="gyro-btn__label">Remove from app</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+
+      <figure class="cell">
+        <figcaption>Enable Full Access</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-permission" data-size="md" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Enable Full Access for this chat?</h2>
+                <p class="gyro-dialog__description">Claude can run commands, edit files outside the workspace, and use the network without the usual approvals. This applies to this chat until you quit Gyro.</p>
+                <div class="gyro-confirm-dialog-detail">
+                  <dl>
+                    <dt>Workspace</dt>
+                    <dd><code>/Users/wytze/Gyro</code></dd>
+                  </dl>
+                </div>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Cancel</span></button>
+              <button class="gyro-btn gyro-btn--default gyro-btn--sm" type="button"><span class="gyro-btn__label">Enable Full Access</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+
+      <figure class="cell">
+        <figcaption>Delete this chat</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-danger" data-size="sm" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Delete this chat?</h2>
+                <p class="gyro-dialog__description">Deleting <strong>gyro-demo</strong> permanently removes its messages and saved attachments from Gyro. Project files stay on disk.</p>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Cancel</span></button>
+              <button class="gyro-btn gyro-btn--destructive gyro-btn--sm" type="button"><span class="gyro-btn__label">Delete chat</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+
+      <figure class="cell" id="more">
+        <figcaption>Stop this chat</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-danger" data-size="md" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Stop this chat?</h2>
+                <p class="gyro-dialog__description"><strong>gyro-demo</strong> still has work running and a model-owned terminal. Closing the pane without stopping leaves it using power in the background.</p>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Cancel</span></button>
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Keep running</span></button>
+              <button class="gyro-btn gyro-btn--destructive gyro-btn--sm" type="button"><span class="gyro-btn__label">Stop and close</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+
+      <figure class="cell">
+        <figcaption>Terminate terminal</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-danger" data-size="sm" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Terminate terminal?</h2>
+                <p class="gyro-dialog__description"><strong>zsh</strong> is still running. Its process will stop and the pane will close.</p>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Cancel</span></button>
+              <button class="gyro-btn gyro-btn--destructive gyro-btn--sm" type="button"><span class="gyro-btn__label">Terminate</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+
+      <figure class="cell">
+        <figcaption>Discard changes</figcaption>
+        <div class="gyro-dialog gyro-confirm-dialog is-danger" data-size="sm" role="alertdialog">
+          <form>
+            <div class="gyro-confirm-dialog-head">
+              <span class="gyro-confirm-dialog-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+              </span>
+              <div>
+                <h2 class="gyro-dialog__title">Are you sure?</h2>
+                <p class="gyro-dialog__description">Discard unsaved changes in App.tsx?</p>
+              </div>
+            </div>
+            <div class="gyro-confirm-dialog-actions">
+              <button class="gyro-btn gyro-btn--outline gyro-btn--sm" type="button"><span class="gyro-btn__label">Cancel</span></button>
+              <button class="gyro-btn gyro-btn--destructive gyro-btn--sm" type="button"><span class="gyro-btn__label">Discard</span></button>
+            </div>
+          </form>
+        </div>
+      </figure>
+    </div>
+  </section>
+</body>
+</html>

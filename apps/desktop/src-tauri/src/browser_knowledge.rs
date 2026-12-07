@@ -213,6 +213,10 @@ mod tests {
         assert!(!needs_surface_guide("Summarize https://example.com"));
         assert!(needs_surface_guide("Click Download on https://example.com"));
         assert!(!needs_surface_guide("Refactor the serializer"));
+        assert!(needs_surface_guide("Design a login screen"));
+        assert!(!needs_surface_guide("Use the designer pattern here"));
+        assert!(!needs_surface_guide("Design the database schema"));
+        assert!(needs_surface_guide("Sketch a wireframe for settings"));
         assert!(needs_surface_guide(
             "check the component preview and dev server"
         ));

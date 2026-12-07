@@ -22,6 +22,7 @@ const API_KEY_CHOICE_ORDER = [
   "deepseek",
   "mistral",
   "openrouter",
+  "minimax",
   "openai",
   "anthropic",
   "xai",

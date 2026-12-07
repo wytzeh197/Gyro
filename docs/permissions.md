@@ -25,7 +25,7 @@ Approve for Me by provider:
 | Cursor | Tools inside Cursor's sandbox (`--sandbox enabled`) plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
 | Antigravity | Antigravity's `auto` ACP mode inside `--sandbox` plus routine callbacks | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
 | OpenCode | Project edits, reads (never `.env`), web fetch/search, and routine shell commands | Sensitive files, writes outside the workspace, pushes/publishes, and system/destructive commands |
-| Ollama, DeepSeek, Mistral, OpenRouter, custom | In-project file and local Git ops, opening folders, bounded and declared HTTPS commands, tasks, tests, terminals, web fetch, and browser/preview checks | Sensitive files, live editor buffers, GitHub writes, pushes/publishes, and system/destructive commands |
+| Ollama, DeepSeek, Mistral, OpenRouter, MiniMax, custom | In-project file and local Git ops, opening folders, bounded and declared HTTPS commands, tasks, tests, terminals, web fetch, and browser/preview checks | Sensitive files, live editor buffers, GitHub writes, pushes/publishes, and system/destructive commands |
 
 On every provider, Approve for Me applies Gyro's own local workspace mutations
 immediately: file edits, create, rename, move, duplicate, delete, undo, local

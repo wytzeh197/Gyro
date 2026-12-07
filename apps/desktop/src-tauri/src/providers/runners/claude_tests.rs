@@ -216,7 +216,8 @@ fn desktop_claude_permission_child_forwards_tool_context_to_the_app() {
 /// choice, e.g. switching to `auto:N` deferral.
 #[test]
 fn eagerly_loaded_claude_tool_list_stays_within_budget() {
-    const BUDGET_BYTES: usize = 72 * 1024;
+    // 73 KiB since v0.2.2 added gyro_canvas_apply; its siblings must name it.
+    const BUDGET_BYTES: usize = 73 * 1024;
     for mode in [
         CapabilityRunMode::Normal,
         CapabilityRunMode::Plan,

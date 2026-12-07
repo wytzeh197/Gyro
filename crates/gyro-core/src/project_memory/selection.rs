@@ -329,6 +329,8 @@ pub struct PreparedMemoryContext {
     pub selections: Vec<MemorySelection>,
     pub previous: Option<MemoryReceipt>,
     pub max_bytes: usize,
+    /// The active root's AGENTS.md, when its project turned that on.
+    pub agents_file: Option<String>,
 }
 
 impl PreparedMemoryContext {
@@ -464,6 +466,7 @@ impl PreparedMemoryContext {
                 selections: self.selections.clone(),
                 previous: None,
                 max_bytes: self.max_bytes.saturating_sub(reset.len()),
+                agents_file: None,
             };
             let (replacement, mut full_receipt) = full.render(false);
             if text.len() > self.max_bytes || reset.len() + replacement.len() < text.len() {

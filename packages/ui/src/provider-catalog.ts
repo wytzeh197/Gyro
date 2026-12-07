@@ -93,6 +93,22 @@ export const OPENROUTER_REASONING_EFFORTS: ReasoningEffort[] = [
 ];
 
 /**
+ * The levels MiniMax's `reasoning_effort` accepts.
+ *
+ * The API takes `low | medium | high | xhigh | max` and rejects `none`.
+ * `MiniMax-M4` and `MiniMax-M3.1-Flash` think by default and cannot turn
+ * thinking off; both default to `max` when the field is omitted. `MiniMax-M3`
+ * ignores the field, so that model carries no effort control.
+ */
+export const MINIMAX_REASONING_EFFORTS: ReasoningEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/**
  * The thinking effort levels Kimi K3 and K3.1 accept.
  *
  * Kimi Code provisions these models with `support_efforts` of low, high, and
@@ -144,6 +160,7 @@ export function providerSupportsApiKey(providerId: string) {
     providerId === "deepseek" ||
     providerId === "mistral" ||
     providerId === "openrouter" ||
+    providerId === "minimax" ||
     // A custom endpoint has no vendor environment variable to name, so its key
     // lives in the private store on this Mac and only the HTTPS runner reads it.
     isCustomProviderId(providerId)
@@ -166,6 +183,8 @@ export function providerApiKeyEnvName(providerId: string) {
       return "MISTRAL_API_KEY";
     case "openrouter":
       return "OPENROUTER_API_KEY";
+    case "minimax":
+      return "MINIMAX_API_KEY";
     default:
       return undefined;
   }
@@ -813,6 +832,61 @@ export const providerCatalog: ProviderCatalogEntry[] = [
     allowedTools: ["files", "terminal", "diff", "browser"],
   },
   {
+    id: "minimax",
+    displayName: "MiniMax",
+    apiKeyRef: "provider:minimax",
+    enabled: false,
+    authMode: "env",
+    authStatus: "not-connected",
+    baseUrl: "https://api.minimax.io/v1",
+    defaultModelId: "MiniMax-M4",
+    selectedModelId: "MiniMax-M4",
+    capabilities: {
+      executionKind: "openai-compatible-api",
+      executable: true,
+      supportsApprovals: true,
+      supportsImages: true,
+      supportsResume: true,
+      supportsUsage: false,
+      visibility: "experimental",
+    },
+    // Thinking cannot be turned off on M4 and M3.1-Flash, and the endpoint
+    // always returns it in `reasoning_content` rather than inside `content`.
+    // `reasoning_effort` defaults to `max` when the field is omitted, so the
+    // shipped default is the endpoint's own rather than a cheaper level.
+    models: [
+      {
+        id: "MiniMax-M4",
+        displayName: "MiniMax M4",
+        description:
+          "MiniMax API. Flagship multimodal model for long-horizon coding.",
+        contextWindowTokens: 1_000_000,
+        defaultReasoningEffort: "max",
+        supportedReasoningEfforts: MINIMAX_REASONING_EFFORTS,
+      },
+      {
+        id: "MiniMax-M3.1-Flash",
+        displayName: "MiniMax M3.1 Flash",
+        description:
+          "MiniMax API. Multimodal coding model with tunable thinking depth.",
+        contextWindowTokens: 1_000_000,
+        defaultReasoningEffort: "max",
+        supportedReasoningEfforts: MINIMAX_REASONING_EFFORTS,
+      },
+      {
+        id: "MiniMax-M3",
+        displayName: "MiniMax M3",
+        // The endpoint ignores `reasoning_effort` for this model, so it
+        // carries no effort control.
+        description:
+          "MiniMax API. Previous-generation multimodal coding model.",
+        contextWindowTokens: 1_000_000,
+      },
+    ],
+    effort: "medium",
+    allowedTools: ["files", "terminal", "diff", "browser"],
+  },
+  {
     id: "ollama",
     displayName: "Ollama",
     apiKeyRef: "local-runtime:ollama",
@@ -922,6 +996,16 @@ export function isProviderExecutable(providerId: ProviderId) {
 
 export function providerSupportsUsage(providerId: ProviderId) {
   return providerCapabilities(providerId)?.supportsUsage === true;
+}
+
+/**
+ * Whether turns draw on a plan allowance. API keys are billed per token and
+ * local models are free, so neither has a weekly allowance to pace against.
+ */
+export function providerUsesPlanAllowance(
+  provider: Pick<ModelProviderConfig, "authMode"> | undefined,
+) {
+  return provider?.authMode === "cli";
 }
 
 export function getProviderModel(

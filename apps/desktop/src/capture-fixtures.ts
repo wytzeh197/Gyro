@@ -194,6 +194,8 @@ if (chatEdge === "sidebar-many") {
     ...session,
     id: `ses_capture_sidebar_${index + 4}`,
     title: `Review workspace task ${index + 4}`,
+    // Every other chat has no branch, so one- and two-line rows sit together.
+    branch: index % 2 ? "" : session.branch,
     createdAt: at(-800 - index * 20),
     updatedAt: at(-800 - index * 20),
   })));
@@ -1900,6 +1902,8 @@ const invoke: Invoke = (command, args) => {
       fiveHour: emptyUsageTotals,
       day: emptyUsageTotals,
       week: emptyUsageTotals,
+      month: emptyUsageTotals,
+      metered: false,
       dailyReferenceTokens: 200_000,
     };
   }

@@ -334,4 +334,8 @@ pub struct PromptTurn {
     /// The runner delivers approval policy out of band (Codex developer
     /// instructions), so repeating it in the prompt is pure cost.
     pub approvals_sent_separately: bool,
+    /// The runner sends the lean-code and short-reply rules as system text
+    /// (Codex developer instructions, Claude `--append-system-prompt`), which
+    /// a provider-side compaction cannot summarize away.
+    pub standing_rules_sent_separately: bool,
 }

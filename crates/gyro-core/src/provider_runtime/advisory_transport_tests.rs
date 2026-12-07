@@ -1124,7 +1124,7 @@ fn high_context_pressure_preserves_the_wire_prefix_when_the_experiment_is_enable
 
 fn workspace_read_data(path: &str) -> serde_json::Value {
     let text = match path {
-        "earlier.rs" => "pub const REQUIRED: u32 = 17;\n".repeat(125),
+        "earlier.rs" => "pub const REQUIRED: u32 = 17;\n".repeat(110),
         "pressure-receipt.rs" => "WORKSPACE_REGION=amber-falcon".into(),
         "pressure-older.rs" => "fn inspect_older() { inspect(); }\n".repeat(225),
         "pressure-newest.rs" => "fn inspect_newest() { inspect(); }\n".repeat(225),
@@ -1576,4 +1576,156 @@ fn live_local_review_probe() {
             && finding.side == ReviewSide::Modified
             && finding.line_start <= 2
             && finding.line_end >= 2));
+}
+
+#[test]
+fn openai_empty_reply_is_re_asked_a_bounded_number_of_times() {
+    use serde_json::json;
+    for (replies, answer) in [(vec!["", "Done."], Some("Done.")), (vec!["", "", ""], None)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let sends = replies.len();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut requests = Vec::new();
+            for text in replies {
+                let (mut stream, _, request) = read_fixture_request(&listener, deadline);
+                let body = fixture_completion(text, "stop").to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                requests.push(request);
+            }
+            requests
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = crate::GyroConfig::default();
+        config.model_providers.push(crate::ModelProviderConfig {
+            id: "empty-reply-fixture".into(),
+            display_name: "Empty reply fixture".into(),
+            base_url: Some(format!("http://{address}/v1")),
+            api_key_ref: String::new(),
+            enabled: true,
+            default_model_id: None,
+            kind: Some(crate::OPENAI_COMPATIBLE_KIND.into()),
+            model_ids: vec!["fixture".into()],
+        });
+        let host = Host {
+            paths: crate::GyroPaths::from_base_dir(temp.path().join("private")),
+            config,
+            catalog: ReadOnlyCatalog(&[]),
+            cancellation: CancellationToken::default(),
+            stable_instructions: "",
+            workspace_reads: None,
+        };
+        let request = serde_json::from_value(json!({
+            "sessionId":uuid::Uuid::new_v4(), "providerId":"empty-reply-fixture", "modelId":"fixture",
+            "message":"Finish the task.", "mode":"normal"
+        }))
+        .unwrap();
+        let output = super::runners::openai_compatible::run_openai_compatible_chat(&host, &request);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), sends);
+        let last = requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            last["content"],
+            super::runners::openai_compatible::EMPTY_REPLY_CONTINUATION
+        );
+        match answer {
+            Some(answer) => assert_eq!(output.unwrap().response, answer),
+            None => assert!(output
+                .unwrap_err()
+                .to_string()
+                .contains("without a text response")),
+        }
+    }
+}
+
+#[test]
+fn ollama_empty_reply_is_re_asked_a_bounded_number_of_times() {
+    use serde_json::json;
+    for (replies, answer) in [(vec!["", "Done."], Some("Done.")), (vec!["", "", ""], None)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let sends = replies.len();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut routes = vec![
+                ("GET /api/tags ", json!({"models":[{"name":"fixture"}]})),
+                (
+                    "POST /api/show ",
+                    json!({"capabilities":["tools"],"model_info":{"fixture.context_length":8192}}),
+                ),
+            ];
+            for text in replies {
+                routes.push((
+                    "POST /api/chat ",
+                    json!({"message":{"role":"assistant","content":text},"done":true,"done_reason":"stop"}),
+                ));
+            }
+            let mut chats = Vec::new();
+            for (route, response) in routes {
+                let (mut stream, headers, request) = read_fixture_request(&listener, deadline);
+                assert!(headers.starts_with(route), "{headers}");
+                let body = response.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+                if route == "POST /api/chat " {
+                    chats.push(request);
+                }
+            }
+            chats
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::GyroPaths::from_base_dir(temp.path().join("private"));
+        paths.ensure().unwrap();
+        let mut config = crate::GyroConfig::default();
+        config.model_providers = vec![crate::ModelProviderConfig {
+            id: "ollama".into(),
+            display_name: "Ollama fixture".into(),
+            base_url: Some(format!("http://{address}/api")),
+            api_key_ref: String::new(),
+            enabled: true,
+            default_model_id: None,
+            kind: None,
+            model_ids: vec!["fixture".into()],
+        }];
+        let host = Host {
+            paths,
+            config,
+            catalog: ReadOnlyCatalog(&[]),
+            cancellation: CancellationToken::default(),
+            stable_instructions: "",
+            workspace_reads: None,
+        };
+        let request = serde_json::from_value(json!({
+            "sessionId":uuid::Uuid::new_v4(), "providerId":"ollama", "modelId":"fixture",
+            "message":"Finish the task.", "mode":"normal"
+        }))
+        .unwrap();
+        let output = super::runners::ollama::run_ollama_chat(&host, &request);
+        let chats = server.join().unwrap();
+        assert_eq!(chats.len(), sends);
+        let last = chats[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            last["content"],
+            super::runners::openai_compatible::EMPTY_REPLY_CONTINUATION
+        );
+        match answer {
+            Some(answer) => assert_eq!(output.unwrap().response, answer),
+            None => assert!(output
+                .unwrap_err()
+                .to_string()
+                .contains("without a text response")),
+        }
+    }
 }

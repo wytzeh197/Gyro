@@ -3,7 +3,7 @@ export { reconcileGitPreparation, hasOnlyGitWarnings } from "./workspace-prepara
 export { applyGoogleModelDiscovery } from "./google-models";
 export { githubSetupStep, type GithubSetupAction, type GithubSetupStep } from "./github-setup";
 export { ProjectMemoryPanel } from "./project-memory/panel";
-export type { ProjectMemoryRuntime, MemorySnapshot, MemoryEntry, MemoryDraft, MemorySettings, MemoryReceipt, MemoryCandidate } from "./project-memory/types";
+export type { ProjectInstructions, ProjectMemoryRuntime, MemorySnapshot, MemoryEntry, MemoryDraft, MemorySettings, MemoryReceipt, MemoryCandidate } from "./project-memory/types";
 export type { GoogleModelDiscovery } from "./google-models";
 export type { ChatEnvironmentRemote } from "./chat-environment-card";
 export {
@@ -211,6 +211,8 @@ export type {
   GyroAccountSession,
   GyroAccountStatus,
   GitBranchCatalog,
+  GitFolderHead,
+  GitProjectBranchHeads,
   GitReviewAction,
   GitReviewActionId,
   GitReviewActionStatus,
@@ -473,6 +475,17 @@ export {
 } from "./source-control-stats";
 export type { SourceControlTotals } from "./source-control-stats";
 export { isSplitChatLayout, resolveBrowserReveal } from "./browser-reveal";
+export { resolveCanvasReveal } from "./canvas-reveal";
+export type {
+  CanvasRevealDecision,
+  CanvasRevealReason,
+  CanvasRevealRequest,
+} from "./canvas-reveal";
+export {
+  CHAT_CANVAS_LINK_SCHEME,
+  chatCanvasLinkId,
+  chatCanvasLinkPattern,
+} from "./chat-canvas-links";
 export type {
   BrowserRevealDecision,
   BrowserRevealReason,
@@ -494,13 +507,18 @@ export type {
   TerminalFailureSource,
   TerminalFileReference,
 } from "./terminal-failure";
-export { environmentActions, environmentFocus } from "./environment-actions";
+export {
+  environmentActions,
+  environmentFocus,
+  projectFolderBranches,
+} from "./environment-actions";
 export type {
   EnvironmentAction,
   EnvironmentActionId,
   EnvironmentActionIntent,
   EnvironmentFocus,
   EnvironmentFocusState,
+  ProjectFolderBranch,
 } from "./environment-actions";
 export {
   CLEAN_MACHINE_PRIMARY_PROVIDERS,
@@ -547,6 +565,7 @@ export {
   providerNeedsSignInRepair,
   PROVIDER_SIGN_IN_REJECTED_SUMMARY,
   providerSupportsUsage,
+  providerUsesPlanAllowance,
   providersForConfig,
   selectedModelLabel,
   selectedReasoningEffort,
@@ -753,6 +772,17 @@ export {
 } from "./update-state";
 export { ArtifactsPage } from "./artifacts/artifacts-page";
 export type { ArtifactsPageProps } from "./artifacts/artifacts-page";
+export { ProjectsPage } from "./projects/projects-page";
+export type { ProjectsPageProps } from "./projects/projects-page";
+export type { GyroProject, GyroProjectFile } from "./projects/model";
+export {
+  projectDraftKey,
+  projectFolderForPath,
+  projectForChat,
+  projectForSession,
+  projectIdFromDraftKey,
+  projectSessionRoots,
+} from "./projects/model";
 export type {
   ArtifactCanvasFormat,
   ArtifactDetailResponse,

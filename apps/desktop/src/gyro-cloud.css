@@ -204,14 +204,6 @@
   font-size: var(--gyro-font-micro);
   line-height: 1.5;
 }
-/* Delete waits for the row it belongs to. */
-.gyro-settings-row .gyro-cloud-icon-button {
-  opacity: 0;
-}
-.gyro-settings-row:hover .gyro-cloud-icon-button,
-.gyro-settings-row:focus-within .gyro-cloud-icon-button {
-  opacity: 1;
-}
 .gyro-cloud-more {
   display: flex;
   justify-content: center;

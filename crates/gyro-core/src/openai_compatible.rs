@@ -42,6 +42,12 @@ const MAX_ERROR_BODY_CHARS: usize = 400;
 #[error("provider returned HTTP 400: {0}")]
 pub(crate) struct OpenAiCompatContextOverflow(String);
 
+/// The model ended its reply with no text and no tool call. Typed so the
+/// runner can re-ask instead of failing a turn that already did work.
+#[derive(Debug, thiserror::Error)]
+#[error("the provider finished without a text response")]
+pub(crate) struct OpenAiCompatEmptyResponse;
+
 /// Finishing generation and receiving its final usage are separate events.
 /// A private transport cancellation lets us bound the receipt phase without
 /// cancelling the user's turn. The watchdog is joined on every exit.
@@ -737,7 +743,7 @@ where
     };
     let tool_calls = state.tool_calls()?;
     if !has_content && tool_calls.is_empty() {
-        return Err(anyhow!("the provider finished without a text response"));
+        return Err(OpenAiCompatEmptyResponse.into());
     }
     Ok(OpenAiCompatChatResponse {
         content,

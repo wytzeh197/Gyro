@@ -314,6 +314,82 @@
     }
     return parts.join(" > ").slice(0, 500);
   };
+  // React dev builds only, on local dev hosts. Page-controlled: bounded, and
+  // framed as untrusted along with the rest of the annotation.
+  const devHost = /^(localhost|127\.0\.0\.1|\[::1\])$|\.(localhost|test)$/;
+  const sourcePath = (url) => {
+    try {
+      const u = new URL(
+        url.replace(
+          /^webpack-internal:\/\/\/(\([^)]*\)\/)?\.?\/?/,
+          "http://x/",
+        ),
+      );
+      return decodeURIComponent(u.pathname).replace(/^\//, "");
+    } catch {
+      return url;
+    }
+  };
+  const sourceOf = (el) => {
+    if (!devHost.test(location.hostname)) return undefined;
+    const key = Object.keys(el).find((k) => k.startsWith("__reactFiber$"));
+    const fiber = key && el[key];
+    if (!fiber || typeof fiber !== "object") return undefined;
+    const clip = (value) => String(value).slice(0, 300);
+    const components = [];
+    for (
+      let owner = fiber._debugOwner, n = 0;
+      owner && components.length < 5 && n < 50;
+      owner = owner._debugOwner || owner.owner, n++
+    ) {
+      const type = owner.type;
+      const name =
+        owner.name ||
+        type?.displayName ||
+        type?.name ||
+        type?.render?.displayName ||
+        type?.render?.name ||
+        type?.type?.name;
+      if (typeof name === "string" && /^[A-Z]/.test(name))
+        components.push(clip(name));
+    }
+    let found;
+    for (let f = fiber, n = 0; f && !found && n < 20; f = f.return, n++) {
+      const at = f._debugSource; // React 18 and older, JSX dev transform
+      if (at?.fileName)
+        found = {
+          file: clip(at.fileName),
+          line: Number(at.lineNumber) || undefined,
+          column: Number(at.columnNumber) || undefined,
+          exact: f === fiber,
+        };
+    }
+    // React 19 keeps the stack where the element was created instead. Lines are
+    // in served code, not source. shortcut: no source maps; resolve them if lines matter.
+    const stack = fiber._debugStack?.stack ?? fiber._debugStack;
+    if (!found && typeof stack === "string")
+      for (const frame of stack.split("\n").slice(0, 30)) {
+        const m = frame.match(
+          /((?:https?|webpack-internal|file):\/\/\S+?):(\d+):(\d+)\)?\s*$/,
+        );
+        if (
+          !m ||
+          /node_modules|\/@vite\/|\/@react-refresh|\/_next\/|react-dom|jsx-dev-runtime/.test(
+            m[1],
+          )
+        )
+          continue;
+        found = {
+          file: clip(sourcePath(m[1])),
+          line: Number(m[2]),
+          column: Number(m[3]),
+          exact: false,
+        };
+        break;
+      }
+    if (!found && !components.length) return undefined;
+    return { ...found, components };
+  };
   const describe = (el) => {
     if (protectedElement(el) || !isVisible(el))
       throw new Error(
@@ -370,6 +446,7 @@
       styles,
       outline: outlineFor(el),
       protectedRects: protectedRects(),
+      source: sourceOf(el),
     };
   };
   const stop = () => {

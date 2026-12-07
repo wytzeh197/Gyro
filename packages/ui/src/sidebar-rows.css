@@ -25,6 +25,28 @@
   font-size: var(--gyro-text-ui);
 }
 
+/* A meta line adds 12px; title, logo and right-hand status stay on line 1. */
+:root[data-theme]
+  .gyro-sidebar
+  .gyro-session-row
+  .gyro-sidebar-thread-main:has(> .gyro-sidebar-thread-title > .gyro-session-badges) {
+  align-items: start;
+  min-height: calc(
+    max(32px, calc(var(--gyro-row-height) * 1.15)) +
+      12px * var(--gyro-ui-scale, 1)
+  );
+  padding-block: calc(3px * var(--gyro-ui-scale, 1));
+}
+
+:root[data-theme]
+  .gyro-sidebar
+  .gyro-session-row
+  .gyro-sidebar-thread-main:has(> .gyro-sidebar-thread-title > .gyro-session-badges)
+  > :is(.gyro-sidebar-model-logo, .gyro-session-time) {
+  height: calc(18px * var(--gyro-ui-scale, 1));
+  top: calc(3px * var(--gyro-ui-scale, 1));
+}
+
 .gyro-sidebar .gyro-session-row.is-awaiting-approval {
   background-color: color-mix(in srgb, var(--gyro-blue) 8%, transparent);
   outline: 1px solid color-mix(in srgb, var(--gyro-blue) 50%, transparent);

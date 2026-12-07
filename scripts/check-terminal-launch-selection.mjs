@@ -6,6 +6,7 @@ import {
   createTerminalPane,
   workbenchReducer,
 } from "../packages/ui/src/workbench-state.ts";
+import { isTerminalProtocolReply } from "../apps/desktop/src/terminal-emulation.ts";
 
 // Exercise the production callbacks without mounting the whole app or opening
 // real sign-in sessions. Use the real reducer with mocked host dependencies.
@@ -197,6 +198,8 @@ const writes = [];
 const statusRef = { current: "done" };
 const onData = compile(input.arguments[0].getText(live), {
   statusRef,
+  replayingHistory: false,
+  isTerminalProtocolReply,
   pane: { id: loginId },
   onWriteRef: { current: (...args) => writes.push(args) },
 });

@@ -68,6 +68,9 @@ export function BrowserAnnotationControls({
   const [busy, setBusy] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [selecting, setSelecting] = useState(!initialAnnotation);
+  // Each round is one pick; "Add & pick another" starts the next round.
+  const [round, setRound] = useState(0);
+  const [added, setAdded] = useState(0);
   const action = useRef(onAction).current;
   const close = useRef(onClose).current;
   const captureReady = useRef(onCaptureReady).current;
@@ -147,7 +150,7 @@ export function BrowserAnnotationControls({
         }
       }
     };
-    if (initialAnnotation) void selected(initialAnnotation);
+    if (initialAnnotation && !round) void selected(initialAnnotation);
     else void request(true);
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submitting.current) {
@@ -166,7 +169,7 @@ export function BrowserAnnotationControls({
         () => {},
       );
     };
-  }, [action, close, initialAnnotation, inline, captureReady]);
+  }, [action, close, initialAnnotation, inline, captureReady, round]);
 
   useEffect(() => {
     if ((!inline && annotation) || capture) commentRef.current?.focus();
@@ -205,6 +208,56 @@ export function BrowserAnnotationControls({
     return () => observer.disconnect();
   }, [capture, error]);
 
+  const submit = async (mode: "send" | "next" | "finish") => {
+    if (
+      !annotation ||
+      !comment.trim() ||
+      submitting.current ||
+      capturing ||
+      (inline && !capture)
+    )
+      return;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await action(
+        !inline
+          ? "annotate-add"
+          : mode === "send"
+            ? "annotate-send"
+            : "annotate-queue",
+        { ...payload(), annotation, annotationCapture: capture, comment },
+      );
+      if (!alive.current) return;
+      if (
+        result === false ||
+        (result && typeof result === "object" && result.error) ||
+        (inline &&
+          mode === "send" &&
+          (!result || typeof result !== "object" || !result.sent))
+      )
+        throw new Error(
+          result && typeof result === "object"
+            ? result.error || "Message was not sent. Try again."
+            : "Message was not sent. Try again.",
+        );
+      if (mode === "next") {
+        setAdded((count) => count + 1);
+        setComment("");
+        setCapture(undefined);
+        setAnnotation(undefined);
+        setSelecting(true);
+        setRound((count) => count + 1);
+      } else close();
+    } catch (cause) {
+      if (alive.current) setError(String(cause));
+    } finally {
+      submitting.current = false;
+      if (alive.current) setBusy(false);
+    }
+  };
+
   const form = (
     <form
       ref={formRef}
@@ -215,42 +268,9 @@ export function BrowserAnnotationControls({
       style={capture ? position : undefined}
       aria-label="Element annotation"
       aria-busy={busy || capturing}
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
-        if (
-          !annotation ||
-          !comment.trim() ||
-          submitting.current ||
-          capturing ||
-          (inline && !capture)
-        )
-          return;
-        submitting.current = true;
-        setBusy(true);
-        setError("");
-        try {
-          const result = await action(
-            inline ? "annotate-send" : "annotate-add",
-            { ...payload(), annotation, annotationCapture: capture, comment },
-          );
-          if (!alive.current) return;
-          if (
-            result === false ||
-            (result && typeof result === "object" && result.error) ||
-            (inline && (!result || typeof result !== "object" || !result.sent))
-          )
-            throw new Error(
-              result && typeof result === "object"
-                ? result.error || "Message was not sent. Try again."
-                : "Message was not sent. Try again.",
-            );
-          close();
-        } catch (cause) {
-          if (alive.current) setError(String(cause));
-        } finally {
-          submitting.current = false;
-          if (alive.current) setBusy(false);
-        }
+        void submit(inline && added > 0 ? "finish" : "send");
       }}
     >
       <div className="gyro-annotation-heading">
@@ -258,7 +278,8 @@ export function BrowserAnnotationControls({
           {capturing
             ? "Capturing selection…"
             : selecting
-              ? "Hover to select · ↑ parent / ↓ child · Esc to cancel"
+              ? (added ? `${added} added to message · ` : "") +
+                "Hover to select · ↑ parent / ↓ child · Esc to cancel"
               : capture
                 ? capture.annotation.outline?.exact === false
                   ? "Captured · element bounds"
@@ -304,15 +325,26 @@ export function BrowserAnnotationControls({
             <button type="button" disabled={busy} onClick={close}>
               Cancel
             </button>
+            {inline ? (
+              <button
+                type="button"
+                disabled={!comment.trim() || busy}
+                onClick={() => void submit("next")}
+              >
+                Add &amp; pick another
+              </button>
+            ) : null}
             <button type="submit" disabled={!comment.trim() || busy}>
-              {inline ? <Send size={13} /> : null}
+              {inline && !added ? <Send size={13} /> : null}
               {busy
-                ? inline
+                ? inline && !added
                   ? "Sending…"
                   : "Adding…"
-                : inline
-                  ? "Send"
-                  : "Add to chat"}
+                : !inline
+                  ? "Add to chat"
+                  : added
+                    ? "Add & close"
+                    : "Send"}
             </button>
           </div>
         </>

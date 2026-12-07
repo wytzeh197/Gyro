@@ -302,7 +302,11 @@ fn model_choice(provider_id: &str, model_id: &str) -> ModelChoices {
 
 /// Catalog efforts win. An xAI model the catalog does not list yet keeps the
 /// built-in menu, so a request for Grok 4.7 can still name low through xhigh.
-fn published_efforts(provider_id: &str, model_id: &str, catalog_efforts: &[String]) -> Vec<String> {
+pub(crate) fn published_efforts(
+    provider_id: &str,
+    model_id: &str,
+    catalog_efforts: &[String],
+) -> Vec<String> {
     if !catalog_efforts.is_empty() {
         return catalog_efforts.to_vec();
     }
@@ -340,5 +344,17 @@ mod tests {
         assert_eq!(panicked, 1);
         assert_eq!(completed, 2);
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn grok_without_a_catalog_row_still_gets_efficiency_profiles() {
+        use gyro_core::efficiency::Profile;
+        for model in ["", "grok-4.7", "grok-4.5"] {
+            let efforts = super::published_efforts("xai", model, &[]);
+            let refs = efforts.iter().map(String::as_str).collect::<Vec<_>>();
+            assert_eq!(Profile::Routine.effort(None, &refs), Some("low"), "{model}");
+            assert_eq!(Profile::Deep.effort(None, &refs), Some("high"), "{model}");
+        }
+        assert!(super::published_efforts("gemini", "x", &[]).is_empty());
     }
 }

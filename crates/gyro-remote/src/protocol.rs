@@ -263,7 +263,7 @@ impl ProjectTool {
                 action,
                 "status" | "capture" | "targets" | "schemes" | "frame" | "crop"
             ),
-            Self::Artifacts => matches!(action, "list" | "read"),
+            Self::Artifacts => matches!(action, "list" | "list_session" | "get"),
             Self::Agents => action == "list",
             Self::Tasks => matches!(action, "list" | "result" | "test-result"),
             Self::Automations => action == "list",
@@ -406,6 +406,21 @@ impl RemoteEvent {
 #[cfg(test)]
 mod snapshot_tests {
     use super::*;
+    #[test]
+    fn viewers_open_artifacts_but_edits_need_control() {
+        for action in ["list", "list_session", "get"] {
+            assert!(ProjectTool::Artifacts.read_only(action), "{action}");
+        }
+        for action in [
+            "create",
+            "update",
+            "delete",
+            "restore",
+            "export_to_workspace",
+        ] {
+            assert!(!ProjectTool::Artifacts.read_only(action), "{action}");
+        }
+    }
     #[test]
     fn terminal_events_are_private_to_the_owning_device() {
         let mut event = RemoteEvent {

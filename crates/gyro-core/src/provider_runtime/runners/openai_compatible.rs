@@ -26,8 +26,9 @@ use super::ollama::{
 };
 use crate::{
     openai_compat_endpoint, openai_compat_host_is_loopback,
-    openai_compatible::OpenAiCompatContextOverflow, provider_api_key_env_name, CapabilityId,
-    HarnessRunStatus, OpenAiCompatChatRequest, UsageTokens, OPENAI_COMPAT_CANCELLED_MESSAGE,
+    openai_compatible::{OpenAiCompatContextOverflow, OpenAiCompatEmptyResponse},
+    provider_api_key_env_name, CapabilityId, HarnessRunStatus, OpenAiCompatChatRequest,
+    UsageTokens, OPENAI_COMPAT_CANCELLED_MESSAGE,
 };
 use base64::Engine;
 use provider_tool_batch::mark_browser_image_attached;
@@ -38,6 +39,10 @@ use std::{
 use uuid::Uuid;
 
 const COMPATIBILITY_TOOL_BUDGET_CHECKPOINT: &str = "The tool budget is exhausted. Reply with a final JSON object describing completed work and what remains.";
+/// Models such as DeepSeek sometimes end a tool round with an empty reply.
+/// Re-asking is cheap; failing loses the turn's progress.
+pub(crate) const EMPTY_REPLY_RETRIES: usize = 2;
+pub(crate) const EMPTY_REPLY_CONTINUATION: &str = "Your previous reply was empty. Continue the task from where you stopped: make the next tool call, or, if the work is done, give your final answer to the user.";
 const WORKSPACE_VERIFICATION_ORDER: &str = "\nWhen a task requests a read, an edit, and a test, make separate tool calls in that order. Start with the requested file read. Wait for the edit result before starting its test. Report the test result and exit code from the tool output.";
 
 fn system_with_workspace_instructions(mut system: String, stable: &str) -> String {
@@ -210,7 +215,7 @@ pub fn run_openai_compatible_chat(
         && !crate::openai_compatible::openai_compat_native_tools_available(
             base_url, model, &api_key,
         )?;
-    let system = if request.mode == ChatMode::Council {
+    let mut system = if request.mode == ChatMode::Council {
         format!("{identity} Respond in concise Markdown. This Council seat is advisory-only; do not call tools or claim to have executed files, commands, browser actions, or edits.")
     } else if compatibility {
         ollama_compatibility_system(&identity)
@@ -246,6 +251,11 @@ pub fn run_openai_compatible_chat(
         (None, Vec::new())
     };
     let read_only = focus.is_some_and(|focus| focus.read_only);
+    system.push_str(provider_tool_batch::owned_work_contract(
+        request.mode,
+        native_tools,
+        read_only,
+    ));
     let runner::OwnedContextSections {
         stable,
         dynamic,
@@ -337,10 +347,13 @@ pub fn run_openai_compatible_chat(
         let mut malformed_responses = 0usize;
         let mut warned_path = None;
         let mut verification_followup = requested_verification;
+        let mut finish_repair_sent = false;
+        let mut turn_ledger = provider_tool_batch::TurnLedger::default();
         let mut completed_rounds = 0usize;
         let mut output_continuations = 0usize;
         let mut joined_output = String::new();
         let mut context_recovery_attempted = false;
+        let mut empty_replies = 0usize;
         loop {
             let round = completed_rounds;
             if round_budget.is_some_and(|limit| round > limit) {
@@ -563,6 +576,18 @@ pub fn run_openai_compatible_chat(
                     .into();
                     continue;
                 }
+                Err(error)
+                    if error.is::<OpenAiCompatEmptyResponse>()
+                        && empty_replies < EMPTY_REPLY_RETRIES
+                        && !cancellation.is_cancelled() =>
+                {
+                    empty_replies += 1;
+                    messages.push(serde_json::json!({
+                        "role": "user",
+                        "content": EMPTY_REPLY_CONTINUATION
+                    }));
+                    continue;
+                }
                 Err(error) => {
                     return Err(
                         if error.to_string().contains(OPENAI_COMPAT_CANCELLED_MESSAGE)
@@ -716,6 +741,7 @@ pub fn run_openai_compatible_chat(
                         let spill_requested = arguments["path"]
                             .as_str()
                             .is_some_and(crate::efficiency::spill::is_address);
+                        let test_command = provider_tool_batch::is_workspace_test(id, &arguments);
                         let result = provider_tool_batch::invoke_compatibility_tool(
                             host,
                             &request.session_id,
@@ -725,6 +751,7 @@ pub fn run_openai_compatible_chat(
                         )?;
                         provider_tool_batch::observe_response(&result, spill_requested);
                         catalog_memory.observe(&result);
+                        turn_ledger.note(id, test_command, &result);
                         malformed_responses = 0;
                         messages
                             .push(serde_json::json!({"role":"assistant","content":turn.content}));
@@ -765,6 +792,24 @@ pub fn run_openai_compatible_chat(
                 }
                 OwnedOutputLimit::Finish(content) => {
                     turn.content = content.trim().to_owned();
+                    if let Some(repair) =
+                        provider_tool_batch::finish_repair(provider_tool_batch::FinishCheck {
+                            mode: request.mode,
+                            tools_offered,
+                            at_tool_budget,
+                            already_repaired: finish_repair_sent,
+                            test_requested: requested_verification,
+                            ledger: &turn_ledger,
+                            reply: &turn.content,
+                        })
+                    {
+                        finish_repair_sent = true;
+                        joined_output.clear();
+                        messages
+                            .push(serde_json::json!({"role":"assistant","content":turn.content}));
+                        messages.push(serde_json::json!({"role":"user","content":repair}));
+                        continue;
+                    }
                     paused_at_tool_budget = at_tool_budget;
                     response = Some(turn);
                     break;
@@ -783,6 +828,23 @@ pub fn run_openai_compatible_chat(
                 // A reply given with tools withheld is the checkpoint the budget
                 // asked for, not the model choosing to stop: the turn is paused
                 // and the user is told so, rather than left with prose alone.
+                if let Some(repair) =
+                    provider_tool_batch::finish_repair(provider_tool_batch::FinishCheck {
+                        mode: request.mode,
+                        tools_offered,
+                        at_tool_budget,
+                        already_repaired: finish_repair_sent,
+                        test_requested: requested_verification,
+                        ledger: &turn_ledger,
+                        reply: &turn.content,
+                    })
+                {
+                    finish_repair_sent = true;
+                    joined_output.clear();
+                    messages.push(serde_json::json!({"role":"assistant","content":turn.content}));
+                    messages.push(serde_json::json!({"role":"user","content":repair}));
+                    continue;
+                }
                 paused_at_tool_budget = at_tool_budget;
                 response = Some(turn);
                 break;
@@ -898,8 +960,13 @@ pub fn run_openai_compatible_chat(
             ) {
                 anyhow::bail!("{PROVIDER_STOP_MARKER}: repeated unchanged tool results after a workspace path correction");
             }
-            for result in &results {
+            for ((id, arguments), result) in batch.iter().zip(&results) {
                 catalog_memory.observe(result);
+                turn_ledger.note(
+                    *id,
+                    provider_tool_batch::is_workspace_test(*id, arguments),
+                    result,
+                );
             }
             let restore_catalog = batch.iter().zip(&results).any(|((id, _), response)| {
                 provider_tool_batch::catalog_discovery_failed(compact_catalog, *id, response)

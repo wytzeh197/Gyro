@@ -206,6 +206,12 @@ pub fn fallback_context_window(provider_id: &str, model_id: Option<&str>) -> Opt
             "codestral-latest" => 128_000,
             _ => return None,
         },
+        // MiniMax publishes a 1,000,000 window for all three text models on
+        // the OpenAI-compatible endpoint.
+        "minimax" => match model_id {
+            "MiniMax-M4" | "MiniMax-M3.1-Flash" | "MiniMax-M3" => 1_000_000,
+            _ => return None,
+        },
         "openrouter" => match model_id {
             "anthropic/claude-sonnet-5" | "anthropic/claude-opus-5" | "qwen/qwen3.8-max-0902" => {
                 1_000_000

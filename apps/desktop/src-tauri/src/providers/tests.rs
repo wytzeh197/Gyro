@@ -100,6 +100,7 @@ fn focused_read_prompt_preserves_turn_context_and_full_fallback() {
     for omitted in [
         "Should I commit these changes?",
         "Finish requested implementation",
+        "Make the smallest change that fully does what was asked",
         "gyro_terminal_wait",
         "gyro_workspace_open_folder",
     ] {
@@ -965,6 +966,7 @@ fn compact_native_resume_prompts_keep_live_state_and_protocols_across_providers(
             PromptTurn {
                 resumed: true,
                 approvals_sent_separately: false,
+                standing_rules_sent_separately: false,
             },
         );
         assert!(opening.len() > resumed.len(), "{provider}");
@@ -1032,6 +1034,7 @@ fn compact_native_resume_prompts_keep_live_state_and_protocols_across_providers(
                 PromptTurn {
                     resumed: true,
                     approvals_sent_separately: false,
+                    standing_rules_sent_separately: false,
                 },
             );
             assert!(context.contains(requirement), "{provider}");
@@ -1055,6 +1058,7 @@ fn resumed_turns_skip_standing_guidance_but_keep_turn_state() {
         PromptTurn {
             resumed: true,
             approvals_sent_separately: false,
+            standing_rules_sent_separately: false,
         },
     );
     assert!(opening.len() > resumed.len());
@@ -1086,6 +1090,7 @@ fn resumed_turns_skip_standing_guidance_but_keep_turn_state() {
         PromptTurn {
             resumed: true,
             approvals_sent_separately: true,
+            standing_rules_sent_separately: false,
         },
     );
     assert!(!codex.contains("configured approval policy"));
@@ -3042,6 +3047,33 @@ fn chat_artifact_canvas_preserves_content_and_rejects_invalid_formats() {
 }
 
 #[test]
+fn chat_artifact_design_marker_requires_a_valid_scene() {
+    let scene = serde_json::json!({
+        "schema": "gyro.design.v1",
+        "name": "Card",
+        "nodes": [{ "id": "card", "type": "frame" }]
+    })
+    .to_string();
+    let artifact = serde_json::json!({
+        "id": "design-card",
+        "kind": "canvas",
+        "title": "Design card",
+        "format": "design",
+        "content": scene
+    });
+    assert!(valid_chat_artifact(&artifact));
+    for content in [
+        "{\"schema\":\"gyro.design.v1\"".to_string(),
+        "{\"schema\":\"gyro.canvas.v1\",\"nodes\":[]}".to_string(),
+        "{\"schema\":\"gyro.design.v1\",\"nodes\":[{\"id\":\"x\",\"type\":\"text\"}]}".to_string(),
+    ] {
+        let mut invalid = artifact.clone();
+        invalid["content"] = serde_json::json!(content);
+        assert!(!valid_chat_artifact(&invalid), "{invalid}");
+    }
+}
+
+#[test]
 fn strips_multiline_pretty_printed_control_markers_without_leaking_json() {
     let response = concat!(
         "GYRO_ARTIFACTS:\n",
@@ -3841,4 +3873,108 @@ fn every_tool_schema_is_consistent_and_scoped() {
         .into_iter()
         .flatten()
         .any(|required| required == "path"));
+}
+
+#[test]
+fn agents_file_follows_the_lean_rules_in_the_owned_prefix() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    let (without, _) = provider_context_sections(&request, None, true, true, Some(1));
+    request.project_memory = Some(gyro_core::project_memory::PreparedMemoryContext {
+        agents_file: Some("Use pnpm, never npm.\n".into()),
+        ..Default::default()
+    });
+    let sections = owned_context_sections(&request, None, true, true, Some(1), false);
+    let heading = crate::providers::prompt::AGENTS_FILE_HEADING;
+    assert!(!without.contains(heading));
+    assert_eq!(
+        sections.stable,
+        format!("{without}\n\n{heading}\nUse pnpm, never npm.")
+    );
+    let agents_at = sections.stable.find(heading).unwrap();
+    for rule in [
+        crate::providers::prompt::LEAN_CODE_INSTRUCTION,
+        crate::providers::prompt::SHORT_REPLY_INSTRUCTION,
+    ] {
+        assert!(sections.stable.find(rule).unwrap() < agents_at);
+    }
+    let focused = owned_context_sections(&request, None, true, true, Some(1), true);
+    if let Some(short) = focused.focused_read_only {
+        assert!(short.ends_with("Use pnpm, never npm."));
+    }
+}
+
+#[test]
+fn lean_code_rule_opens_fresh_normal_threads_only() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    let rule = crate::providers::prompt::LEAN_CODE_INSTRUCTION;
+    let prompt = |request: &ProviderChatRequest, resumed| {
+        provider_context_message_for_turn(
+            request,
+            None,
+            PromptTurn {
+                resumed,
+                approvals_sent_separately: false,
+                standing_rules_sent_separately: false,
+            },
+        )
+    };
+    assert_eq!(prompt(&request, false).matches(rule).count(), 1);
+    assert!(!prompt(&request, true).contains(rule));
+    // Runners without a system channel (ACP, `codex exec`) get the short form
+    // on every resumed turn, so the agent's own compaction cannot drop it.
+    let lean_reminder = crate::providers::prompt::LEAN_CODE_REMINDER;
+    let short_reminder = crate::providers::prompt::SHORT_REPLY_REMINDER;
+    assert!(prompt(&request, true).contains(lean_reminder));
+    assert!(prompt(&request, true).contains(short_reminder));
+    assert!(!prompt(&request, false).contains(lean_reminder));
+    for mode in [ChatMode::Plan, ChatMode::Council] {
+        request.mode = mode;
+        assert!(!prompt(&request, false).contains(rule), "{mode:?}");
+        let short = crate::providers::prompt::SHORT_REPLY_INSTRUCTION;
+        assert_eq!(
+            prompt(&request, false).matches(short).count(),
+            1,
+            "{mode:?}"
+        );
+        assert!(!prompt(&request, true).contains(short), "{mode:?}");
+        let design = crate::providers::prompt::CANVAS_DESIGN_INSTRUCTION;
+        assert_eq!(prompt(&request, false).matches(design).count(), 1);
+        assert!(!prompt(&request, true).contains(design), "{mode:?}");
+    }
+}
+
+#[test]
+fn rules_sent_as_system_text_are_not_repeated_in_the_prompt() {
+    let mut request = anthropic_provider_request();
+    request.workspace_path = Some("/tmp/gyro-prompt-workspace".into());
+    let prompt = provider_context_message_for_turn(
+        &request,
+        None,
+        PromptTurn {
+            resumed: false,
+            approvals_sent_separately: false,
+            standing_rules_sent_separately: true,
+        },
+    );
+    assert!(!prompt.contains(crate::providers::prompt::LEAN_CODE_INSTRUCTION));
+    assert!(!prompt.contains(crate::providers::prompt::SHORT_REPLY_INSTRUCTION));
+    // What the runner sends instead carries both, so nothing is lost.
+    let system = gyro_core::provider_runtime::prompts::standing_rules(&request.mode);
+    assert!(system.contains(crate::providers::prompt::LEAN_CODE_INSTRUCTION));
+    assert!(system.contains(crate::providers::prompt::SHORT_REPLY_INSTRUCTION));
+    assert!(!prompt.contains(crate::providers::prompt::CANVAS_DESIGN_INSTRUCTION));
+    assert!(system.contains(crate::providers::prompt::CANVAS_DESIGN_INSTRUCTION));
+    let resumed = provider_context_message_for_turn(
+        &request,
+        None,
+        PromptTurn {
+            resumed: true,
+            approvals_sent_separately: false,
+            standing_rules_sent_separately: true,
+        },
+    );
+    assert!(!resumed.contains(crate::providers::prompt::LEAN_CODE_REMINDER));
+    assert!(!resumed.contains(crate::providers::prompt::SHORT_REPLY_REMINDER));
 }

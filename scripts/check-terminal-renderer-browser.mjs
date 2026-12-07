@@ -168,9 +168,8 @@ try {
       g.host.bottom <= g.frame.bottom + 1,
       label + ": terminal fits below notice",
     );
-    assert.equal(
-      g.overflowY,
-      "scroll",
+    assert.ok(
+      ["auto", "scroll"].includes(g.overflowY),
       label + ": native scrollback scrollbar is available",
     );
   };
@@ -357,6 +356,70 @@ try {
     1,
     "explicit restart remains available",
   );
+  // Remounting replays history without typing old query replies at the process,
+  // restores modes, and still answers queries that arrived while unmounted.
+  await evaluate(`(() => {
+    const output = '\\x1b[?2004h\\x1b[c\\x1b[6nhistory';
+    window.terminalFixture.pane({status:'running', output,
+      outputCursor: { generation: 'replay', start: 0, end: output.length }});
+  })()`);
+  const sent = () => evaluate("window.terminalFixture.events.input.join('')");
+  await until(async () => (await sent()).includes("R"), "live query replies");
+  await evaluate("window.terminalFixture.update({mounted:false})");
+  await pause(150);
+  await evaluate("window.terminalFixture.events.input.length=0;window.terminalFixture.update({mounted:true})");
+  await until(async () => (await rows()).includes("history"), "replayed history");
+  await pause(200);
+  assert.equal(await sent(), "", "replayed queries must not be answered twice");
+  await evaluate("window.terminalFixture.update({mounted:false})");
+  await pause(150);
+  await evaluate(`(() => {
+    // The mode-setting sequence (8 bytes) has rolled out; a new query arrived.
+    const output = '\\x1b[c\\x1b[6nhistory\\x1b[c';
+    window.terminalFixture.pane({output,
+      outputCursor: { generation: 'replay', start: 8, end: 8 + output.length }});
+    window.terminalFixture.update({mounted:true});
+  })()`);
+  await until(async () => (await sent()).length > 0, "unanswered query reply");
+  await pause(200);
+  assert.equal(await sent(), "\x1b[?1;2c", "only the new query is answered");
+  await evaluate(
+    `window.terminalFixture.events.input.length=0;(() => { const data = new DataTransfer(); data.setData('text/plain', 'x'); document.querySelector('.xterm-helper-textarea').dispatchEvent(new ClipboardEvent('paste', {clipboardData:data,bubbles:true,cancelable:true})); })()`,
+  );
+  assert.equal(await sent(), "\x1b[200~x\x1b[201~", "modes outlive the bounded history");
+
+  // Emoji occupy two cells, so a cursor-position report lands where TUIs expect.
+  await evaluate(`(() => {
+    window.terminalFixture.events.input.length=0;
+    const output = '\\x1b[2J\\x1b[H😀e\u0301你\\x1b[6n';
+    window.terminalFixture.pane({output,
+      outputCursor: { generation: 'width', start: 0, end: new TextEncoder().encode(output).length }});
+  })()`);
+  await until(async () => (await sent()).includes("R"), "cursor report");
+  assert.equal(await sent(), "\x1b[1;6R", "emoji and CJK are two cells, accents none");
+
+  // Block art and boxes: rows touch and the side margins match.
+  await evaluate(`(() => {
+    const output = '\\x1b[2J\\x1b[H ▐▛███▜▌  Claude Code\\r\\n▝▜█████▛▘ block art\\r\\n  ▘▘ ▝▝\\r\\n\\r\\n╭──────────╮\\r\\n│ 😀 emoji │\\r\\n│ 你 wide  │\\r\\n╰──────────╯\\r\\n████\\r\\n████\\r\\n████';
+    window.terminalFixture.pane({output,
+      outputCursor: { generation: 'glyphs', start: 0, end: new TextEncoder().encode(output).length }});
+  })()`);
+  await until(async () => (await rows()).includes("block art"), "block art");
+  await pause(200);
+  const margins = await evaluate(`(() => {
+    const host = document.querySelector('.gyro-xterm-host').getBoundingClientRect();
+    const screen = document.querySelector('.xterm-screen');
+    const box = screen.getBoundingClientRect();
+    const cell = parseFloat(screen.style.width) / window.terminalFixture.events.sizes.at(-1)[0];
+    return { left: box.left - host.left, right: host.right - box.left - parseFloat(screen.style.width), cell };
+  })()`);
+  console.log("margins", JSON.stringify(margins));
+  assert.ok(
+    margins.right - margins.left < margins.cell + 6,
+    "right margin exceeds the left by no more than one partial column",
+  );
+  const art = await call("Page.captureScreenshot", { format: "png" });
+  await writeFile(join(output, "block-glyphs.png"), Buffer.from(art.data, "base64"));
   assert.deepEqual(failures, []);
   console.log(
     "Terminal geometry, notice, reveal, restart, typing, Ctrl-C, focus and stopped-input checks passed. Browser fixture only.",

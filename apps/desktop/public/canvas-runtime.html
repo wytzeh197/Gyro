@@ -3,22 +3,428 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+html, body { margin: 0; padding: 0; }
+body { background: #fff; }
+#gyro-canvas-root { min-height: 100vh; }
+.gyro-canvas-selected { outline: 2px solid #3b82f6 !important; outline-offset: 2px; }
+#gyro-canvas-cursor { position: fixed; left: 0; top: 0; width: 12px; height: 12px; margin: 0; border-radius: 50%; background: #e11d2e; outline: 2px solid #fff; pointer-events: none; z-index: 2147483647; transform: translate(-50%, -50%); }
+</style>
+<style id="gyro-canvas-page-styles"></style>
 </head>
 <body>
+<div id="gyro-canvas-root"></div>
 <script>
 "use strict";
-// Only the containing Canvas may initialize this isolated document, once.
-// There is deliberately no message channel from the preview to native APIs.
-// A saved mockup can contain 200,000 Unicode code points, plus the Canvas wrapper.
-function initialize(event) {
-  if (event.source !== parent || event.data?.type !== "gyro.canvas.render" ||
-      typeof event.data.document !== "string" || event.data.document.length > 405000) return;
-  removeEventListener("message", initialize);
-  document.open();
-  document.write(event.data.document);
-  document.close();
-}
-addEventListener("message", initialize);
+/*
+ * gyro-canvas-runtime: one persistent document. The parent paints HTML into
+ * #gyro-canvas-root and patches it in place, so a design tweak never reloads
+ * the frame. The runtime answers the parent only: it has no Gyro tools,
+ * workspace access, or network.
+ */
+(function () {
+  var MAX_HTML = 405000;
+  var root = document.getElementById("gyro-canvas-root");
+  var pageStyles = document.getElementById("gyro-canvas-page-styles");
+  var errors = [];
+  var refs = new Map();
+  var designMode = false;
+  var selectedId = null;
+  var revision = 0;
+  function pushError(message) {
+    var text = String(message == null ? "Script error" : message).replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!text) return;
+    errors.push(text);
+    if (errors.length > 8) errors.shift();
+  }
+  window.addEventListener("error", function (event) { pushError(event.message); });
+  window.addEventListener("unhandledrejection", function (event) {
+    var reason = event.reason;
+    pushError(reason && reason.message ? reason.message : reason);
+  });
+  var report = console.error;
+  console.error = function () {
+    pushError(Array.prototype.map.call(arguments, String).join(" "));
+    return report.apply(console, arguments);
+  };
+  function clean(value) {
+    return String(value || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  }
+  function textOf(node) {
+    var value = node.getAttribute("aria-label") || node.getAttribute("placeholder") || node.getAttribute("alt") || "";
+    if (!value && node.labels && node.labels[0]) value = node.labels[0].innerText || "";
+    if (!value) value = node.innerText || node.textContent || "";
+    if (!value && "value" in node && node.type !== "checkbox" && node.type !== "radio") value = node.value;
+    return clean(value);
+  }
+  function interactive(node) {
+    if (!node || node.id === "gyro-canvas-cursor" || !node.tagName) return false;
+    var tag = node.tagName.toLowerCase();
+    if (tag === "button" || tag === "a" || tag === "input" || tag === "textarea" || tag === "select" || tag === "summary" || tag === "label") return true;
+    var role = node.getAttribute("role");
+    if (role === "button" || role === "link" || role === "textbox" || role === "checkbox" || role === "radio" || role === "tab" || role === "slider" || role === "switch") return true;
+    if (node.isContentEditable) return true;
+    return typeof node.onclick === "function" || node.hasAttribute("onclick");
+  }
+  function boxOf(node) {
+    var rect = node.getBoundingClientRect();
+    return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
+  }
+  function read() {
+    refs = new Map();
+    var elements = [];
+    var nodes = document.body ? document.body.querySelectorAll("*") : [];
+    for (var i = 0; i < nodes.length && elements.length < 40; i++) {
+      var node = nodes[i];
+      if (!interactive(node)) continue;
+      var rect = node.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      var ref = "e" + (elements.length + 1);
+      refs.set(ref, node);
+      var entry = { ref: ref, tag: node.tagName.toLowerCase(), name: textOf(node), disabled: !!node.disabled, box: boxOf(node) };
+      var role = node.getAttribute("role");
+      var type = node.getAttribute("type");
+      if (role) entry.role = role;
+      if (type) entry.type = type;
+      elements.push(entry);
+    }
+    var text = document.body ? (document.body.innerText || "") : "";
+    text = text.replace(/[ \t]+\n/g, "\n").trim();
+    if (text.length > 4000) text = text.slice(0, 4000) + "…";
+    var computed = getComputedStyle(document.body || document.documentElement);
+    var cursor = document.getElementById("gyro-canvas-cursor");
+    var cursorBox = cursor ? { x: Math.round(cursor.getBoundingClientRect().x), y: Math.round(cursor.getBoundingClientRect().y) } : undefined;
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight, scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) },
+      background: computed.backgroundColor,
+      color: computed.color,
+      text: text,
+      elements: elements,
+      errors: errors.slice(),
+      cursor: cursorBox
+    };
+  }
+  function cursor() {
+    var node = document.getElementById("gyro-canvas-cursor");
+    if (!node) {
+      node = document.createElement("div");
+      node.id = "gyro-canvas-cursor";
+      node.setAttribute("aria-hidden", "true");
+    }
+    (document.body || document.documentElement).appendChild(node);
+    return node;
+  }
+  function placeCursor(x, y) {
+    var node = cursor();
+    node.style.left = x + "px";
+    node.style.top = y + "px";
+  }
+  function target(ref, x, y) {
+    if (ref) {
+      var found = refs.get(ref);
+      if (!found || !found.isConnected) throw new Error("Ref " + ref + " is stale. Call gyro_canvas_read again.");
+      return found;
+    }
+    if (typeof x === "number" && typeof y === "number") return document.elementFromPoint(x, y) || document.body;
+    throw new Error("Pass a ref from gyro_canvas_read, or x and y in preview pixels.");
+  }
+  function point(node, x, y) {
+    if (typeof x === "number" && typeof y === "number") return { x: x, y: y };
+    var rect = node.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  }
+  function fire(node, type, x, y, button) {
+    var common = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: button || 0, view: window };
+    var pointer = type === "mousedown" ? "pointerdown" : type === "mouseup" ? "pointerup" : type === "mousemove" ? "pointermove" : "";
+    if (pointer) node.dispatchEvent(new PointerEvent(pointer, common));
+    node.dispatchEvent(new MouseEvent(type, common));
+  }
+  function pointer(action, ref, x, y, toX, toY, dx, dy) {
+    if (action === "scroll") {
+      var scroller = ref ? target(ref) : (document.scrollingElement || document.documentElement);
+      if (scroller && scroller !== document.body && scroller.scrollHeight > scroller.clientHeight + 1) scroller.scrollBy(dx || 0, dy || 0);
+      else window.scrollBy(dx || 0, dy || 0);
+      var origin = scroller && scroller.getBoundingClientRect ? scroller.getBoundingClientRect() : { x: 8, y: 8 };
+      placeCursor(origin.x + 8, origin.y + 8);
+      return read();
+    }
+    var node = target(ref, x, y);
+    var from = point(node, x, y);
+    placeCursor(from.x, from.y);
+    if (action === "move" || action === "hover") {
+      fire(node, "mouseover", from.x, from.y, 0);
+      fire(node, "mousemove", from.x, from.y, 0);
+      return read();
+    }
+    var button = action === "secondary-click" ? 2 : 0;
+    var dest = action === "drag" ? { x: Number(toX), y: Number(toY) } : from;
+    if (action === "drag" && (!isFinite(dest.x) || !isFinite(dest.y))) throw new Error("Drag requires toX and toY.");
+    fire(node, "mousedown", from.x, from.y, button);
+    if (action === "drag") {
+      for (var step = 1; step <= 8; step++) {
+        var px = from.x + (dest.x - from.x) * step / 8;
+        var py = from.y + (dest.y - from.y) * step / 8;
+        placeCursor(px, py);
+        fire(document.elementFromPoint(px, py) || node, "mousemove", px, py, button);
+      }
+    }
+    var landed = document.elementFromPoint(dest.x, dest.y) || node;
+    placeCursor(dest.x, dest.y);
+    fire(landed, "mouseup", dest.x, dest.y, button);
+    if (action === "secondary-click") {
+      landed.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: dest.x, clientY: dest.y, button: 2 }));
+    } else if (action !== "drag") {
+      landed.click();
+    }
+    return read();
+  }
+  function typeInto(ref, text, submit) {
+    var node = ref ? target(ref) : document.activeElement;
+    if (!node || node === document.body || node === document.documentElement) throw new Error("No field to type into. Pass a ref from gyro_canvas_read.");
+    node.focus();
+    var value = text == null ? "" : String(text);
+    if (node.tagName === "SELECT") {
+      node.value = value;
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+      node.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if ((node.type === "checkbox" || node.type === "radio") && node.tagName === "INPUT") {
+      throw new Error("Click that control with gyro_canvas_pointer.");
+    } else if (node.tagName === "INPUT" || node.tagName === "TEXTAREA") {
+      var proto = node.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value").set.call(node, value);
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+      node.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (node.isContentEditable) {
+      node.textContent = value;
+      node.dispatchEvent(new InputEvent("input", { bubbles: true, data: value }));
+    } else {
+      throw new Error("That element does not accept text. Click it with gyro_canvas_pointer.");
+    }
+    if (submit) {
+      node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      if (node.form && node.form.requestSubmit) node.form.requestSubmit();
+    }
+    var rect = node.getBoundingClientRect();
+    placeCursor(rect.x + Math.min(12, rect.width / 2), rect.y + rect.height / 2);
+    return read();
+  }
+  /*
+   * Design canvases: where each node landed, relative to the design's top-left,
+   * plus what a model cannot see in the scene: a node pushed outside its parent
+   * (clipped when the parent hides overflow), text longer than its box, a node
+   * with no size. Measured at the pane's width, which the reply names.
+   */
+  function layout() {
+    var design = root.querySelector("[data-gyro-design]");
+    if (!design) throw new Error("This preview is not a design canvas.");
+    var origin = design.getBoundingClientRect();
+    var nodes = [design].concat(Array.prototype.slice.call(design.querySelectorAll("[data-gyro-node]")));
+    var boxes = {};
+    var count = 0;
+    var issues = [];
+    function flag(id, issue, by) {
+      if (issues.length >= 40) return;
+      var entry = { id: id, issue: issue };
+      if (by) entry.by = by;
+      issues.push(entry);
+    }
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var id = node.getAttribute("data-gyro-node");
+      var rect = node.getBoundingClientRect();
+      if (count < 120) {
+        boxes[id] = [Math.round(rect.x - origin.x), Math.round(rect.y - origin.y), Math.round(rect.width), Math.round(rect.height)];
+        count++;
+      }
+      if (node === design) continue;
+      if (rect.width < 1 || rect.height < 1) { flag(id, "empty"); continue; }
+      var holder = node.parentElement && node.parentElement.closest("[data-gyro-node]");
+      if (holder) {
+        var outer = holder.getBoundingClientRect();
+        var dx = Math.max(outer.left - rect.left, rect.right - outer.right, 0);
+        var dy = Math.max(outer.top - rect.top, rect.bottom - outer.bottom, 0);
+        if (dx > 1 || dy > 1) {
+          flag(id, getComputedStyle(holder).overflow === "visible" ? "outside-parent" : "clipped", [Math.round(dx), Math.round(dy)]);
+        }
+      }
+      if (node.getAttribute("data-gyro-type") === "text") {
+        var tx = node.scrollWidth - node.clientWidth;
+        var ty = node.scrollHeight - node.clientHeight;
+        if (tx > 1 || ty > 1) {
+          flag(id, getComputedStyle(node).overflow === "visible" ? "text-overflow" : "text-clipped", [Math.max(tx, 0), Math.max(ty, 0)]);
+        }
+      }
+    }
+    return {
+      revision: revision,
+      width: Math.round(origin.width),
+      height: Math.round(origin.height),
+      boxes: boxes,
+      omitted: nodes.length - count,
+      issues: issues
+    };
+  }
+  window.__gyroCanvasAgent = { read: read, layout: layout };
+  function sameShape(existing, wanted) {
+    if (existing.nodeType !== wanted.nodeType) return false;
+    if (wanted.nodeType !== 1) return true;
+    return existing.tagName === wanted.tagName;
+  }
+  function keyOf(node) {
+    return node && node.nodeType === 1 ? node.getAttribute("data-gyro-node") : "";
+  }
+  function morphNode(existing, wanted) {
+    if (existing.nodeType === 3) {
+      if (existing.nodeValue !== wanted.nodeValue) existing.nodeValue = wanted.nodeValue;
+      return;
+    }
+    if (existing.nodeType !== 1) return;
+    for (var i = 0; i < wanted.attributes.length; i++) {
+      var attribute = wanted.attributes[i];
+      if (existing.getAttribute(attribute.name) !== attribute.value) {
+        existing.setAttribute(attribute.name, attribute.value);
+      }
+    }
+    for (var j = existing.attributes.length - 1; j >= 0; j--) {
+      var current = existing.attributes[j];
+      if (current.name === "data-gyro-ran") continue;
+      if (!wanted.hasAttribute(current.name)) existing.removeAttribute(current.name);
+    }
+    if (existing.tagName === "STYLE" || existing.tagName === "SCRIPT" || existing.tagName === "TEXTAREA") {
+      if (existing.textContent !== wanted.textContent) existing.textContent = wanted.textContent;
+      return;
+    }
+    morphChildren(existing, wanted);
+  }
+  /*
+   * Keyed children. Every design node carries data-gyro-node, so changing one
+   * node repaints one node: siblings keep identity, scroll position, and focus.
+   */
+  function morphChildren(target, source) {
+    var wanted = Array.prototype.slice.call(source.childNodes);
+    var current = Array.prototype.slice.call(target.childNodes);
+    var keyed = Object.create(null);
+    for (var i = 0; i < current.length; i++) {
+      var key = keyOf(current[i]);
+      if (key) keyed[key] = current[i];
+    }
+    var used = new Set();
+    var cursor = target.firstChild;
+    for (var j = 0; j < wanted.length; j++) {
+      var next = wanted[j];
+      var wantedKey = keyOf(next);
+      var match = wantedKey && keyed[wantedKey] ? keyed[wantedKey] : null;
+      if (match) delete keyed[wantedKey];
+      if (!match && cursor && sameShape(cursor, next) && !keyOf(cursor)) match = cursor;
+      if (match) {
+        morphNode(match, next);
+        used.add(match);
+        if (match === cursor) cursor = cursor.nextSibling;
+        else target.insertBefore(match, cursor);
+      } else {
+        var created = document.importNode(next, true);
+        target.insertBefore(created, cursor);
+        used.add(created);
+      }
+    }
+    for (var k = 0; k < current.length; k++) {
+      if (!used.has(current[k]) && current[k].parentNode === target) target.removeChild(current[k]);
+    }
+  }
+  /*
+   * Scripts in painted markup still run, once. A clone executes on insertion;
+   * patching the same node later only compares its text.
+   */
+  function runScripts(scope) {
+    var scripts = scope.querySelectorAll("script");
+    for (var i = 0; i < scripts.length; i++) {
+      var script = scripts[i];
+      if (script.getAttribute("data-gyro-ran") === "1") continue;
+      var clone = document.createElement("script");
+      for (var j = 0; j < script.attributes.length; j++) {
+        var attribute = script.attributes[j];
+        if (attribute.name === "data-gyro-ran") continue;
+        clone.setAttribute(attribute.name, attribute.value);
+      }
+      clone.textContent = script.textContent;
+      clone.setAttribute("data-gyro-ran", "1");
+      script.parentNode.replaceChild(clone, script);
+    }
+  }
+  function paint(html) {
+    refs = new Map();
+    var parsed = new DOMParser().parseFromString(html, "text/html");
+    var css = [];
+    for (var i = 0; i < parsed.head.childNodes.length; i++) {
+      var node = parsed.head.childNodes[i];
+      if (node.nodeType === 1 && node.tagName === "STYLE") css.push(node.textContent || "");
+    }
+    if (pageStyles.textContent !== css.join("\n")) pageStyles.textContent = css.join("\n");
+    morphChildren(root, parsed.body);
+    runScripts(root);
+    window.__gyroCanvasPaints = (window.__gyroCanvasPaints || 0) + 1;
+    designMode = !!root.querySelector("[data-gyro-design]");
+    if (selectedId) select(selectedId);
+  }
+  function select(id) {
+    selectedId = id;
+    var marked = root.querySelectorAll(".gyro-canvas-selected");
+    for (var i = 0; i < marked.length; i++) marked[i].classList.remove("gyro-canvas-selected");
+    if (!id) return;
+    var node = root.querySelector("[data-gyro-node=" + JSON.stringify(id) + "]");
+    if (node) node.classList.add("gyro-canvas-selected");
+  }
+  root.addEventListener("click", function (event) {
+    if (!designMode) return;
+    var node = event.target && event.target.closest ? event.target.closest("[data-gyro-node]") : null;
+    if (!node) return;
+    event.preventDefault();
+    var id = node.getAttribute("data-gyro-node");
+    select(id);
+    parent.postMessage({ type: "gyro.canvas.selected", id: id }, "*");
+  }, true);
+  window.addEventListener("keydown", function (event) {
+    if (!designMode || event.key !== "Escape") return;
+    select(null);
+    parent.postMessage({ type: "gyro.canvas.selected", id: null }, "*");
+  });
+  window.addEventListener("message", function (event) {
+    // The runtime trusts only its parent, never a sibling frame or a script.
+    if (event.source !== parent) return;
+    var data = event.data;
+    if (!data || typeof data.type !== "string") return;
+    if (data.type === "gyro.canvas.paint" || data.type === "gyro.canvas.patch" || data.type === "gyro.canvas.render") {
+      var html = typeof data.html === "string" ? data.html : data.document;
+      if (typeof html !== "string" || html.length > MAX_HTML) return;
+      try {
+        paint(html);
+        if (typeof data.revision === "number") revision = data.revision;
+        parent.postMessage({ type: "gyro.canvas.painted", revision: revision, design: designMode }, "*");
+      } catch (error) {
+        parent.postMessage({ type: "gyro.canvas.paint-failed", error: String((error && error.message) || error) }, "*");
+      }
+      return;
+    }
+    if (data.type === "gyro.canvas.select") {
+      select(typeof data.id === "string" ? data.id : null);
+      return;
+    }
+    if (data.type !== "gyro.canvas.agent" || typeof data.id !== "string") return;
+    var result;
+    try {
+      if (data.op === "read") result = { ok: true, snapshot: read() };
+      else if (data.op === "layout") result = { ok: true, snapshot: layout() };
+      else if (data.op === "pointer") result = { ok: true, snapshot: pointer(data.action, data.ref, data.x, data.y, data.toX, data.toY, data.dx, data.dy) };
+      else if (data.op === "type") result = { ok: true, snapshot: typeInto(data.ref, data.text, !!data.submit) };
+      else result = { ok: false, error: "Unknown canvas action." };
+    } catch (error) {
+      result = { ok: false, error: String((error && error.message) || error) };
+    }
+    result.type = "gyro.canvas.agent.result";
+    result.id = data.id;
+    parent.postMessage(result, "*");
+  });
+})();
 </script>
 </body>
 </html>

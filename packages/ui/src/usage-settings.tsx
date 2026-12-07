@@ -5,7 +5,7 @@ import {
   SettingsSegmented,
 } from "./settings-controls";
 import type { ProviderLedgerSummary } from "./types";
-import { formatTokenCount } from "./usage-ledger";
+import { formatTokenCount, spendLine } from "./usage-ledger";
 import "./usage-settings.css";
 
 const pages = [
@@ -116,8 +116,11 @@ export function TokenUsageSummary({
 }: {
   ledger?: ProviderLedgerSummary;
 }) {
-  const [period, setPeriod] = useState<"fiveHour" | "day" | "week">("week");
+  const [period, setPeriod] = useState<"fiveHour" | "day" | "week" | "month">(
+    "week",
+  );
   const totals = ledger?.[period];
+  const spend = spendLine(totals?.spend);
   const incomplete = Boolean(
     totals && (totals.partialCalls ?? 0) + (totals.unavailableCalls ?? 0) > 0,
   );
@@ -141,6 +144,7 @@ export function TokenUsageSummary({
             { label: "5 hours", value: "fiveHour" },
             { label: "24 hours", value: "day" },
             { label: "7 days", value: "week" },
+            { label: "30 days", value: "month" },
           ]}
           onChange={setPeriod}
         />
@@ -189,10 +193,17 @@ export function TokenUsageSummary({
                 {hasCounts ? formatTokenCount(totals.cachedInputTokens) : "—"}
               </dd>
             </div>
+            {spend ? (
+              <div>
+                <dt>Spend</dt>
+                <dd title={spend.detail}>{spend.amount}</dd>
+              </div>
+            ) : null}
           </dl>
           <p className="gyro-usage-footnote">
-            Cached input is included in input tokens. Counts do not represent a
-            bill or your remaining plan allowance.
+            {spend
+              ? `Spend is an estimate from Gyro's price snapshots${spend.detail ? ` (${spend.detail})` : ""}, not a provider bill.`
+              : "Cached input is included in input tokens. Counts do not represent a bill or your remaining plan allowance."}
           </p>
           {estimated || incomplete ? (
             <p className="gyro-usage-footnote" role="status">

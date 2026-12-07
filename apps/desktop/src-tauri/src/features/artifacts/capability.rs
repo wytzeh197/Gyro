@@ -504,6 +504,7 @@ pub(crate) fn execute(
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
                 expected_revision: args.get("expectedRevision").and_then(Value::as_i64),
+                coalesce_turn: false,
                 source: "model".into(),
                 turn_id: bound.turn_id.clone(),
                 change_note: optional_string(args, "changeNote"),

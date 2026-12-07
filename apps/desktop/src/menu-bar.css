@@ -174,7 +174,10 @@
   letter-spacing: -0.015em;
 }
 
-.gyro-menu-bar-brand-mark {
+/* Scoped so the shared 30px, shadowed .gyro-brand-mark cannot win when the UI
+   stylesheet loads after this one. */
+.gyro-menu-bar-header .gyro-menu-bar-brand-mark {
+  box-shadow: none;
   height: var(--menu-tile);
   width: var(--menu-tile);
 }

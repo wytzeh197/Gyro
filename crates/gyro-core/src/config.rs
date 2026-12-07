@@ -225,6 +225,9 @@ pub struct GyroConfig {
     /// Shipped providers hidden from the picker and settings until restored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_provider_ids: Vec<String>,
+    /// Saving mode: every chat turn gets the strictest lean-code and terse-reply rule.
+    #[serde(default)]
+    pub saving_mode: bool,
     pub model_providers: Vec<ModelProviderConfig>,
     pub command_profiles: Vec<CommandProfile>,
     #[serde(default)]
@@ -252,6 +255,7 @@ impl Default for GyroConfig {
             selected_provider_id: None,
             fast_mode_models: HashMap::new(),
             removed_provider_ids: Vec::new(),
+            saving_mode: false,
             council: CouncilConfig::default(),
             model_roles: ModelRolesConfig::default(),
             usage_guard: UsageGuardConfig::default(),
@@ -364,6 +368,20 @@ impl Default for GyroConfig {
                         "google/gemini-3.8-flash".into(),
                         "deepseek/deepseek-chat".into(),
                         "meta-llama/llama-3.3-70b-instruct".into(),
+                    ],
+                },
+                ModelProviderConfig {
+                    id: "minimax".into(),
+                    display_name: "MiniMax".into(),
+                    base_url: Some("https://api.minimax.io/v1".into()),
+                    api_key_ref: "provider:minimax".into(),
+                    enabled: false,
+                    default_model_id: Some("MiniMax-M4".into()),
+                    kind: None,
+                    model_ids: vec![
+                        "MiniMax-M4".into(),
+                        "MiniMax-M3.1-Flash".into(),
+                        "MiniMax-M3".into(),
                     ],
                 },
             ],
@@ -497,6 +515,10 @@ impl GyroConfig {
         let mut config: Self = serde_json::from_str(&raw)
             .with_context(|| format!("parse {}", paths.config_path.display()))?;
         config.normalize_legacy_state();
+        // Older files were written before Gyro bundled any list prices; the
+        // rows are additive, so an empty or partial table still ends up able to
+        // price the next metered call.
+        config.efficiency.adopt_bundled_prices();
         config.council = std::mem::take(&mut config.council).normalized();
         config.model_roles = std::mem::take(&mut config.model_roles).normalized();
         // Atomic saves keep an open reader on its old inode; that version is
@@ -704,6 +726,20 @@ impl GyroConfig {
                     "google/gemini-3.8-flash".into(),
                     "deepseek/deepseek-chat".into(),
                     "meta-llama/llama-3.3-70b-instruct".into(),
+                ],
+            },
+            ModelProviderConfig {
+                id: "minimax".into(),
+                display_name: "MiniMax".into(),
+                base_url: Some("https://api.minimax.io/v1".into()),
+                api_key_ref: "provider:minimax".into(),
+                enabled: false,
+                default_model_id: Some("MiniMax-M4".into()),
+                kind: None,
+                model_ids: vec![
+                    "MiniMax-M4".into(),
+                    "MiniMax-M3.1-Flash".into(),
+                    "MiniMax-M3".into(),
                 ],
             },
         ] {

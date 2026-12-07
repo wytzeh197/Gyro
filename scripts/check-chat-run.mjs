@@ -1707,10 +1707,10 @@ assert.deepEqual(
     interruptedCall,
   ]),
   {
-    summarized: [completedRead, failedCall],
-    visible: [pendingFirst, pendingSecond, interruptedCall],
+    summarized: [pendingFirst, completedRead, failedCall],
+    visible: [pendingSecond, interruptedCall],
   },
-  "failures fold with completed calls while running and interrupted calls stay visible in order",
+  "failures fold with completed calls, a running call before a settled one lost its finish and folds, and later running and interrupted calls stay visible in order",
 );
 const commentarySegments = segmentRunSteps([
   completedRead,
@@ -2097,6 +2097,15 @@ assert.deepEqual(
   ]),
   { additions: 4, deletions: 0 },
   "reads should not block the edit line delta",
+);
+assert.deepEqual(
+  segmentLineStats([
+    call("a", { kind: "file", path: "a.ts", additions: 9, deletions: 1 }),
+    call("b", { kind: "file", path: "b.ts", additions: 4, deletions: 0 }),
+    call("c", { kind: "file", path: "a.ts", additions: 11, deletions: 2 }),
+  ]),
+  { additions: 15, deletions: 2 },
+  "one row per path: a file's own reading is not added to itself",
 );
 
 assert.equal(

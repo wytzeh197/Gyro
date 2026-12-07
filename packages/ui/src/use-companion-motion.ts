@@ -15,17 +15,28 @@ export const CompanionMotionContext = createContext(false);
 
 /** Focus the Show companion control that is actually on screen.
  *  The title-strip copy replaces the header one while the sidebar is hidden,
- *  and querySelector still matches a display:none button. */
+ *  and querySelector still matches a display:none button. A narrow pane folds
+ *  the control into its menu, so that menu is the last resort. */
 export function focusVisibleCompanionOpener(
   root: ParentNode | null | undefined,
 ) {
+  // A chat's own actions sit in the top bar: in the current pane's share of it
+  // when split, directly in the bar when alone.
+  const bar =
+    ":is(.gyro-titlebar-pane.is-current, .gyro-titlebar-title > .gyro-thread-topbar-actions)";
+  const inChat = (label: string) => [
+    ...(root?.querySelectorAll<HTMLElement>(`button[aria-label="${label}"]`) ??
+      []),
+    ...document.querySelectorAll<HTMLElement>(
+      `${bar} button[aria-label="${label}"]`,
+    ),
+  ];
   const candidates = [
-    ...(root?.querySelectorAll<HTMLElement>(
-      'button[aria-label="Show companion"]',
-    ) ?? []),
+    ...inChat("Show companion"),
     ...document.querySelectorAll<HTMLElement>(
       '.gyro-titlebar-side-panel[aria-label="Show companion"]',
     ),
+    ...inChat("More chat surfaces"),
   ];
   candidates
     .find((node) => node.getClientRects().length > 0)

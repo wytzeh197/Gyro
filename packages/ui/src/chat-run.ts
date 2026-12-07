@@ -323,10 +323,20 @@ export function partitionSegmentCalls(
 ) {
   const summarized: typeof calls = [];
   const visible: typeof calls = [];
-  for (const call of calls) {
+  // A "running" call with a settled call after it lost its finish event in
+  // the live merge; the model had moved on, so it folds into the summary.
+  // shortcut: a truly parallel call that outlives a later sibling folds early, fine while providers call tools in sequence.
+  const lastSettled = calls.findLastIndex(
+    (call) => call.item.status === "done" || call.item.status === "failed",
+  );
+  calls.forEach((call, index) => {
     const { status } = call.item;
-    (status === "done" || status === "failed" ? summarized : visible).push(call);
-  }
+    const settled =
+      status === "done" ||
+      status === "failed" ||
+      (status === "running" && index < lastSettled);
+    (settled ? summarized : visible).push(call);
+  });
   return { summarized, visible };
 }
 
@@ -419,19 +429,24 @@ export function summarizeSegment(steps: RunStep[]): {
  * The line delta for a finished stretch, drawn after its summary the way a
  * file row draws `+26 -9`.
  *
- * Only edits contribute. A file with no measured count omits the total, so a
- * partial sum is never presented as everything the stretch changed.
+ * Only edits contribute, and only one row per path: a row's counts are the
+ * file's total for the turn rather than that one edit's share, so summing two
+ * rows for the same file would count its lines twice. The last row wins, the
+ * same way the turn's changed-files card folds repeats. A file with no
+ * measured count omits the total, so a partial sum is never presented as
+ * everything the stretch changed.
  */
 export function segmentLineStats(
   steps: RunStep[],
 ): { additions: number; deletions: number } | undefined {
-  const files = segmentWorkSteps(steps).flatMap((step) =>
-    step.item.kind === "file" ? [step.item] : [],
-  );
-  if (files.length === 0) return undefined;
+  const files = new Map<string, Extract<WorkItem, { kind: "file" }>>();
+  for (const step of segmentWorkSteps(steps)) {
+    if (step.item.kind === "file") files.set(step.item.path, step.item);
+  }
+  if (files.size === 0) return undefined;
   let additions = 0;
   let deletions = 0;
-  for (const file of files) {
+  for (const file of files.values()) {
     if (file.additions == null && file.deletions == null) return undefined;
     const measured = measuredFileCounts({
       additions: file.additions ?? 0,
@@ -1031,10 +1046,13 @@ export function buildRunModel(
     }
   }
 
-  // Guarded mutations record exact per-operation counts. A pending proposal
-  // already carries its own measurement, so the live row can show `+26 -9`
-  // before the edit is approved. Applied receipts replace that proposal and
-  // take precedence over duplicate provider or capability rows.
+  // Guarded mutations record exact counts. A receipt names the turn's net for
+  // that path when the backend measured the file before the turn's first edit,
+  // so a file written and then rewritten reads as the file changed, not as both
+  // edits added together. A pending proposal already carries its own
+  // measurement, so the live row can show `+26 -9` before the edit is approved.
+  // Applied receipts replace that proposal and take precedence over duplicate
+  // provider or capability rows.
   for (const [path, counts] of turnFileChangeCounts(events)) {
     const existing = files.find((file) => file.path === path);
     if (existing) {
@@ -1983,7 +2001,13 @@ function workItemFromCapabilityCall(
   if (text(payload, "groupId")) return undefined;
   const id = event.id;
   const status = capabilityWorkStatus(text(payload, "status"));
-  const summary = text(payload, "summary");
+  // "Running workspace.run_command" is the host's in-flight placeholder, not
+  // something to show: it would read as "Running command Running workspace…".
+  const rawSummary = text(payload, "summary");
+  const summary =
+    status === "running" && rawSummary && /^Running [\w-]+(\.[\w-]+)+$/.test(rawSummary)
+      ? undefined
+      : rawSummary;
   const resource = record(payload?.resource);
   const resourceLabel = text(resource, "label");
   const inspection = record(payload?.inspection);
@@ -2031,7 +2055,7 @@ function workItemFromCapabilityCall(
     // Terminal-shaped work → command row (matches "Ran command").
     case "command":
       return classifyCommandActivity({
-        command: status === "failed" ? resourceLabel ?? label : summary ?? resourceLabel ?? label,
+        command: status === "failed" ? resourceLabel ?? label : summary ?? resourceLabel ?? "",
         id,
         intent: status === "failed" ? undefined : summary,
         error: status === "failed" ? summary : undefined,
@@ -2899,6 +2923,8 @@ function isHiddenRunEvent(event: SessionEvent) {
   }
   const payload = record(event.payload);
   if (text(payload, "kind") === "subagent-state") return true;
+  // Drawn as its own line under the changed-files card, not as a run step.
+  if (text(payload, "kind") === "dependency-notice") return true;
   // A "Kept" is the user's reading record, not something the run did. Without
   // this it would fall through to the unrecognized-event branch and draw as an
   // approval row the agent never asked for.

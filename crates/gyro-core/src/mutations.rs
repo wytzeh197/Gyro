@@ -140,6 +140,13 @@ pub struct ProviderFileLineCounts {
     pub path: String,
     pub additions: usize,
     pub deletions: usize,
+    /// The turn's net for this path, when the approval knew its turn. The two
+    /// counts above measure this one transaction against what it replaced, so a
+    /// file approved twice in a turn reads high without these.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_additions: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_deletions: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -164,6 +171,15 @@ pub(crate) struct RecordedEditEntry {
     )]
     before: Option<Vec<u8>>,
     after_hash: String,
+}
+
+impl RecordedEditEntry {
+    /// The path this entry wrote and the content that write replaced. `None` is
+    /// a write that recorded no restore content: a path the turn created began
+    /// as nothing, which only the proposal it came from can confirm.
+    pub(crate) fn wrote(&self) -> (&str, Option<&[u8]>) {
+        (self.path.as_str(), self.before.as_deref())
+    }
 }
 
 mod flexible_bytes {
@@ -590,6 +606,29 @@ where
             };
             match applied {
                 Ok((changed_path, counts, before)) => {
+                    // The content this edit replaced, captured before the write
+                    // lands, is this turn's baseline for the path — the first
+                    // time the turn touches it and never again.
+                    //
+                    // A turn that already wrote this path elsewhere — in another
+                    // process, or before the app restarted — keeps its per-edit
+                    // counts: what this write replaces is not where the turn
+                    // started. A store that cannot answer leaves the path
+                    // unmeasured rather than guessed.
+                    let earlier_edit = match proposal.turn_id {
+                        Some(turn) => store
+                            .applied_edit_exists(proposal.session_id, turn, &proposal.path)
+                            .unwrap_or(true),
+                        None => false,
+                    };
+                    crate::turn_changes::remember_base(
+                        &proposal,
+                        if earlier_edit {
+                            None
+                        } else {
+                            before.as_ref().map(|entry| entry.as_deref())
+                        },
+                    );
                     let proposal = store.finish_claimed_mutation_proposal(
                         proposal_id,
                         MutationProposalStatus::Applied,
@@ -664,6 +703,9 @@ pub fn expire_stopped_turn_edits(
         )?;
         append_mutation_decision_event(store, &expired, Some(reason.into()))?;
     }
+    // Nothing in this turn can be applied now, so its baselines are dead
+    // weight; the ledger's own ceiling is for turns that never say goodbye.
+    crate::turn_changes::forget_turn(session_id, turn_id);
     Ok(())
 }
 
@@ -731,9 +773,31 @@ fn append_mutation_decision_event_with_counts(
         payload["undoId"] = serde_json::json!(undo_id);
     }
     if let Some((additions, deletions, patch)) = counts {
-        payload["fileChanges"] = serde_json::json!([{
+        // `additions`/`deletions` measure this one edit against the content it
+        // replaced. `turnAdditions`/`turnDeletions` say what the path changed
+        // across the whole turn, which is the only reading that stays right
+        // when the same file is edited more than once.
+        // A base the ledger no longer holds — the app restarted mid-turn, the
+        // base outlived its life, the ceilings made room — is read back from what
+        // this turn recorded of its first write here. This edit's own record is
+        // skipped: it says where this write started, which is only the turn's
+        // start when nothing earlier is on file. The store abstains when it
+        // cannot say, and the path then keeps the counts of this one edit.
+        let turn_counts = crate::turn_changes::turn_net_counts_with_recovery(proposal, || {
+            let turn = proposal.turn_id?;
+            store
+                .turn_start_baseline(proposal.session_id, turn, &proposal.path, proposal.id)
+                .ok()
+                .flatten()
+        });
+        let mut change = serde_json::json!({
             "path": proposal.path, "additions": additions, "deletions": deletions, "patch": patch
-        }]);
+        });
+        if let Some((turn_additions, turn_deletions)) = turn_counts {
+            change["turnAdditions"] = serde_json::json!(turn_additions);
+            change["turnDeletions"] = serde_json::json!(turn_deletions);
+        }
+        payload["fileChanges"] = serde_json::json!([change]);
     }
     store.append_event_with_turn_id(
         proposal.session_id,
@@ -1334,6 +1398,40 @@ pub fn begin_provider_mutation_transaction_with_cancellation<F>(
     transaction: &PreparedProviderMutationTransaction,
     journal_dir: &Path,
     context: ProviderMutationJournalContext,
+    is_cancelled: F,
+) -> Result<PendingProviderMutationCommit>
+where
+    F: FnMut() -> bool,
+{
+    begin_provider_mutation_transaction_inner(transaction, journal_dir, context, None, is_cancelled)
+}
+
+/// Approve a provider transaction inside a turn, so its receipt carries the
+/// turn's net per path the way an applied edit's does.
+pub fn begin_provider_mutation_transaction_for_turn<F>(
+    transaction: &PreparedProviderMutationTransaction,
+    journal_dir: &Path,
+    context: ProviderMutationJournalContext,
+    turn_id: Option<Uuid>,
+    is_cancelled: F,
+) -> Result<PendingProviderMutationCommit>
+where
+    F: FnMut() -> bool,
+{
+    begin_provider_mutation_transaction_inner(
+        transaction,
+        journal_dir,
+        context,
+        turn_id,
+        is_cancelled,
+    )
+}
+
+fn begin_provider_mutation_transaction_inner<F>(
+    transaction: &PreparedProviderMutationTransaction,
+    journal_dir: &Path,
+    context: ProviderMutationJournalContext,
+    turn_id: Option<Uuid>,
     mut is_cancelled: F,
 ) -> Result<PendingProviderMutationCommit>
 where
@@ -1379,8 +1477,18 @@ where
         }
         return Err(error);
     }
+    let mut result = provider_mutation_result(transaction);
+    if let Some(turn_id) = turn_id {
+        attribute_provider_turn_counts(
+            &journal,
+            transaction,
+            context.session_id,
+            turn_id,
+            &mut result,
+        );
+    }
     Ok(PendingProviderMutationCommit {
-        result: provider_mutation_result(transaction),
+        result,
         journal_path,
         journal,
         _lock: mutation_lock,
@@ -1504,6 +1612,8 @@ fn provider_mutation_result(
                 patch: change.patch.clone(),
                 additions: change.line_counts.0,
                 deletions: change.line_counts.1,
+                turn_additions: None,
+                turn_deletions: None,
             })
             .collect(),
         changed_paths: transaction
@@ -1512,6 +1622,88 @@ fn provider_mutation_result(
             .map(|change| change.relative_path.clone())
             .collect(),
     }
+}
+
+/// Record where each path started in this turn, then fill in the turn's net.
+///
+/// A provider approval is one transaction in a turn that may approve the same
+/// file again later, so its per-change counts carry the same inflation as an
+/// edit's. The baseline comes from the backup the commit just took, which is
+/// the content the write replaced.
+fn attribute_provider_turn_counts(
+    journal: &ProviderMutationJournal,
+    transaction: &PreparedProviderMutationTransaction,
+    session_id: Uuid,
+    turn_id: Uuid,
+    result: &mut ProviderMutationResult,
+) {
+    for entry in &journal.entries {
+        // Pair the two lists by path, never by position. They are built from
+        // one another today, but a base diffed against another file's content
+        // would be a confidently wrong number, which is the one thing this
+        // ledger exists to prevent.
+        let Some(change) = transaction
+            .changes
+            .iter()
+            .find(|change| change.relative_path == entry.relative_path)
+        else {
+            continue;
+        };
+        // Record the base even when it could not be read: this path has now
+        // changed in this turn, so a later approval must not adopt the content
+        // it replaces as the turn's start.
+        let before = provider_turn_base(journal, entry);
+        crate::turn_changes::remember_base_for(
+            session_id,
+            turn_id,
+            &entry.relative_path,
+            before.as_deref(),
+        );
+        if before.is_none() {
+            continue;
+        }
+        let written = change.desired_content.as_deref().unwrap_or(&[]);
+        let Some((additions, deletions)) = crate::turn_changes::turn_net_counts_for(
+            session_id,
+            turn_id,
+            &entry.relative_path,
+            written,
+        ) else {
+            continue;
+        };
+        if let Some(file) = result
+            .file_changes
+            .iter_mut()
+            .find(|file| file.path == entry.relative_path)
+        {
+            file.turn_additions = Some(additions);
+            file.turn_deletions = Some(deletions);
+        }
+    }
+}
+
+/// What the path held before this transaction. `None` when the backup cannot be
+/// read or is larger than a base may be: the path then keeps its per-change
+/// counts instead of claiming a net.
+fn provider_turn_base(
+    journal: &ProviderMutationJournal,
+    entry: &ProviderMutationJournalEntry,
+) -> Option<Vec<u8>> {
+    let Some(backup) = entry.backup.as_ref() else {
+        // No backup means the transaction created the path.
+        return Some(Vec::new());
+    };
+    let size = fs::metadata(backup).ok()?.len();
+    if size >= crate::turn_changes::MAX_BASE_BYTES as u64 {
+        return None;
+    }
+    read_workspace_mutation_file(
+        &journal.workspace_path,
+        backup,
+        crate::turn_changes::MAX_BASE_BYTES,
+        "turn baseline",
+    )
+    .ok()
 }
 
 fn push_provider_mutation(
@@ -2604,8 +2796,167 @@ mod tests {
         assert_eq!(
             counts,
             serde_json::json!([
-                { "path": "created.txt", "additions": 1, "deletions": 0 }
+                {
+                    "path": "created.txt",
+                    "additions": 1,
+                    "deletions": 0,
+                    // The turn's own reading: a file the turn created began
+                    // empty, so the whole line count is the turn's net.
+                    "turnAdditions": 1,
+                    "turnDeletions": 0
+                }
             ])
+        );
+    }
+
+    #[test]
+    fn a_restarted_turn_reads_its_net_from_where_it_started() {
+        let _serial = crate::turn_changes::test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "one\n").unwrap();
+        let (store, session_id) = proposal_store(&temp);
+        let turn = Uuid::new_v4();
+
+        let first = store
+            .create_mutation_proposal(
+                session_id,
+                Some(turn),
+                "a.txt",
+                "one\ntwo\n",
+                Some(content_hash(b"one\n")),
+                true,
+            )
+            .unwrap();
+        let first = decide_mutation_proposal(&store, first.id, MutationDecision::Approve).unwrap();
+        assert_eq!(
+            first.event.payload["fileChanges"][0]["turnAdditions"],
+            serde_json::json!(1)
+        );
+
+        // A restart leaves the store knowing this turn already wrote the path
+        // while the ledger no longer knows where the turn started. What the turn
+        // recorded of its own first write still says where that was, so the net
+        // is the whole change, not this edit's one line.
+        crate::turn_changes::forget_turn(session_id, turn);
+        let second = store
+            .create_mutation_proposal(
+                session_id,
+                Some(turn),
+                "a.txt",
+                "one\ntwo\nthree\n",
+                Some(content_hash(b"one\ntwo\n")),
+                true,
+            )
+            .unwrap();
+        let second =
+            decide_mutation_proposal(&store, second.id, MutationDecision::Approve).unwrap();
+        let counts = second.event.payload["fileChanges"][0]
+            .as_object()
+            .expect("a file change object");
+        assert_eq!(
+            counts["additions"],
+            serde_json::json!(1),
+            "this edit added one line"
+        );
+        assert_eq!(
+            counts["turnAdditions"],
+            serde_json::json!(2),
+            "the turn added two lines since it found one"
+        );
+    }
+
+    #[test]
+    fn a_turn_that_created_then_edited_a_path_counts_from_nothing() {
+        let _serial = crate::turn_changes::test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let (store, session_id) = proposal_store(&temp);
+        let turn = Uuid::new_v4();
+
+        let created = store
+            .create_mutation_proposal(session_id, Some(turn), "new.txt", "one\n", None, false)
+            .unwrap();
+        let created =
+            decide_mutation_proposal(&store, created.id, MutationDecision::Approve).unwrap();
+        assert_eq!(
+            created.event.payload["fileChanges"][0]["turnAdditions"],
+            serde_json::json!(1)
+        );
+
+        // After the restart only the turn's records are left. The create is
+        // still this path's first write, and a file the turn created began as
+        // nothing, so the second edit counts from there and not from the one
+        // line it replaced.
+        crate::turn_changes::forget_turn(session_id, turn);
+        let edited = store
+            .create_mutation_proposal(
+                session_id,
+                Some(turn),
+                "new.txt",
+                "one\ntwo\n",
+                Some(content_hash(b"one\n")),
+                true,
+            )
+            .unwrap();
+        let edited =
+            decide_mutation_proposal(&store, edited.id, MutationDecision::Approve).unwrap();
+        let counts = edited.event.payload["fileChanges"][0]
+            .as_object()
+            .expect("a file change object");
+        assert_eq!(
+            counts["additions"],
+            serde_json::json!(1),
+            "this edit added one line"
+        );
+        assert_eq!(
+            counts["turnAdditions"],
+            serde_json::json!(2),
+            "the turn wrote both lines"
+        );
+    }
+
+    #[test]
+    fn a_turn_whose_first_record_is_gone_claims_no_net() {
+        let _serial = crate::turn_changes::test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("a.txt"), "one\n").unwrap();
+        let (store, session_id) = proposal_store(&temp);
+        let turn = Uuid::new_v4();
+
+        let first = store
+            .create_mutation_proposal(
+                session_id,
+                Some(turn),
+                "a.txt",
+                "one\ntwo\n",
+                Some(content_hash(b"one\n")),
+                true,
+            )
+            .unwrap();
+        let first = decide_mutation_proposal(&store, first.id, MutationDecision::Approve).unwrap();
+        // Undone, so the restore point that would say where the turn started
+        // went with it.
+        store.remove_recorded_edit(first.proposal.id).unwrap();
+
+        crate::turn_changes::forget_turn(session_id, turn);
+        let second = store
+            .create_mutation_proposal(
+                session_id,
+                Some(turn),
+                "a.txt",
+                "one\ntwo\nthree\n",
+                Some(content_hash(b"one\ntwo\n")),
+                true,
+            )
+            .unwrap();
+        let second =
+            decide_mutation_proposal(&store, second.id, MutationDecision::Approve).unwrap();
+        let counts = second.event.payload["fileChanges"][0]
+            .as_object()
+            .expect("a file change object");
+        assert_eq!(counts["additions"], serde_json::json!(1));
+        assert!(
+            !counts.contains_key("turnAdditions"),
+            "nothing can say where the turn started, so no net is claimed"
         );
     }
 
@@ -3357,6 +3708,78 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".gyro-")
         }));
+    }
+
+    #[test]
+    fn provider_approvals_in_one_turn_report_the_turns_net() {
+        let _serial = crate::turn_changes::test_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let paths = GyroPaths::from_base_dir(temp.path().join("Gyro"));
+        let journals = paths.mutation_journals_dir.clone();
+        let store = SessionStore::open(paths).unwrap();
+        let session = store
+            .create_session(temp.path(), SessionOrigin::Desktop, "turn net")
+            .unwrap();
+        let turn = Uuid::new_v4();
+        fs::write(temp.path().join("file.txt"), "a\n").unwrap();
+
+        let first = prepare_provider_mutation_transaction(
+            temp.path(),
+            &[provider_change(
+                "file.txt",
+                "update",
+                "@@ -1 +1,2 @@\n a\n+b\n",
+                None,
+            )],
+        )
+        .unwrap();
+        let first = begin_provider_mutation_transaction_for_turn(
+            &first,
+            &journals,
+            ProviderMutationJournalContext {
+                session_id: session.id,
+                approval_id: Uuid::new_v4(),
+            },
+            Some(turn),
+            || false,
+        )
+        .unwrap()
+        .finalize()
+        .unwrap();
+        assert_eq!(first.file_changes[0].additions, 1);
+        assert_eq!(first.file_changes[0].turn_additions, Some(1));
+
+        let second = prepare_provider_mutation_transaction(
+            temp.path(),
+            &[provider_change(
+                "file.txt",
+                "update",
+                "@@ -1,2 +1,3 @@\n a\n b\n+c\n",
+                None,
+            )],
+        )
+        .unwrap();
+        let second = begin_provider_mutation_transaction_for_turn(
+            &second,
+            &journals,
+            ProviderMutationJournalContext {
+                session_id: session.id,
+                approval_id: Uuid::new_v4(),
+            },
+            Some(turn),
+            || false,
+        )
+        .unwrap()
+        .finalize()
+        .unwrap();
+        // This approval added one line; the turn added two. The receipt carries
+        // both, so a card can prefer the turn's own count.
+        assert_eq!(second.file_changes[0].additions, 1);
+        assert_eq!(second.file_changes[0].turn_additions, Some(2));
+        assert_eq!(
+            serde_json::to_value(&second.file_changes).unwrap()[0]["turnAdditions"],
+            2
+        );
     }
 
     #[test]

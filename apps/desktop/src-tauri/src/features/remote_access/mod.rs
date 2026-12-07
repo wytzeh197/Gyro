@@ -33,6 +33,10 @@ pub(crate) struct RemoteAccess {
     focused_session: Mutex<Option<uuid::Uuid>>,
     runtime: tokio::sync::Mutex<Option<Arc<Runtime>>>,
     disabled: std::sync::atomic::AtomicBool,
+    /// Set when a start had to create a new identity and dropped the pairings
+    /// that belonged to the previous one. Settings explains the missing devices
+    /// rather than letting them disappear without a reason.
+    identity_replaced: std::sync::atomic::AtomicBool,
     active: std::sync::RwLock<Option<std::sync::Weak<Runtime>>>,
     #[cfg(unix)]
     ssh: ssh::Ssh,
@@ -40,7 +44,7 @@ pub(crate) struct RemoteAccess {
 pub(super) struct Runtime {
     pub app: tauri::AppHandle,
     stopped: std::sync::atomic::AtomicBool,
-    provider_listener: OnceLock<tauri::EventId>,
+    provider_listener: OnceLock<[tauri::EventId; 2]>,
     terminal_task: OnceLock<tokio::task::JoinHandle<()>>,
     pub store: Store,
     pub node: OnceLock<Arc<Node>>,
@@ -87,21 +91,17 @@ pub(super) fn store() -> Result<Store, String> {
 }
 impl RemoteAccess {
     pub(super) async fn ensure(&self, app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
-        self.ensure_with_interaction(app, false).await
+        self.start(app).await
     }
 
-    pub(super) async fn ensure_interactive(
-        &self,
-        app: &tauri::AppHandle,
-    ) -> Result<Arc<Runtime>, String> {
-        self.ensure_with_interaction(app, true).await
+    /// Whether this session created a new identity over pairings that could no
+    /// longer authenticate.
+    pub(super) fn identity_replaced(&self) -> bool {
+        self.identity_replaced
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    async fn ensure_with_interaction(
-        &self,
-        app: &tauri::AppHandle,
-        interactive: bool,
-    ) -> Result<Arc<Runtime>, String> {
+    async fn start(&self, app: &tauri::AppHandle) -> Result<Arc<Runtime>, String> {
         let mut slot = self.runtime.lock().await;
         if self.disabled.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("Remote access is disabled on this Mac".into());
@@ -109,25 +109,30 @@ impl RemoteAccess {
         if let Some(runtime) = slot.as_ref() {
             return Ok(runtime.clone());
         }
-        let remote_store = tauri::async_runtime::spawn_blocking(|| -> Result<Store, String> {
-            let store = store()?;
-            if !store.settings().map_err(err)?.enabled {
-                return Err("Remote access is disabled on this Mac".into());
-            }
-            Ok(store)
-        })
+        let (remote_store, identity) = tauri::async_runtime::spawn_blocking(
+            move || -> Result<(Store, gyro_core::keychain::DeviceIdentity), String> {
+                let store = store()?;
+                if !store.settings().map_err(err)?.enabled {
+                    return Err("Remote access is disabled on this Mac".into());
+                }
+                // The credential store owns the identity and never prompts: a copy
+                // macOS refuses is replaced, and the pairings below are dropped.
+                let identity =
+                    gyro_core::keychain::remote_device_identity(iroh_secret).map_err(err)?;
+                Ok((store, identity))
+            },
+        )
         .await
         .map_err(err)??;
-        let secret = tauri::async_runtime::spawn_blocking(move || {
-            if interactive {
-                gyro_core::keychain::remote_device_identity_interactive(iroh_secret).map_err(err)
-            } else {
-                gyro_core::keychain::remote_device_identity(iroh_secret).map_err(err)
-            }
-        })
-        .await
-        .map_err(err)??;
-        let runtime = Runtime::bind(app, remote_store, secret, false).await?;
+        // A created identity is not the one those peers paired with, so they can
+        // never authenticate again. Dropping them and recording why is honest;
+        // leaving them listed promises a connection that cannot happen.
+        if identity.created && !remote_store.peers().map_err(err)?.is_empty() {
+            remote_store.clear_pairings().map_err(err)?;
+            self.identity_replaced
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let runtime = Runtime::bind(app, remote_store, identity.secret, false).await?;
         *self.active.write().map_err(err)? = Some(Arc::downgrade(&runtime));
         *slot = Some(runtime.clone());
         Ok(runtime)
@@ -233,7 +238,22 @@ impl Runtime {
                 runtime.publish(session, "provider", payload.clone());
             }
         });
-        let _ = runtime.provider_listener.set(listener);
+        let weak = Arc::downgrade(&runtime);
+        let artifacts = app.listen_any(
+            crate::features::artifacts::ARTIFACTS_UPDATED_EVENT,
+            move |event| {
+                let (Some(runtime), Ok(payload)) = (
+                    weak.upgrade(),
+                    serde_json::from_str::<Value>(event.payload()),
+                ) else {
+                    return;
+                };
+                if let Some(session) = payload["sessionId"].as_str() {
+                    runtime.publish(session, "artifacts", payload.clone());
+                }
+            },
+        );
+        let _ = runtime.provider_listener.set([listener, artifacts]);
         let _ = runtime.terminal_task.set(terminal_push::start(&runtime));
         Ok(runtime)
     }
@@ -617,7 +637,20 @@ pub(crate) fn start_if_enabled(app: tauri::AppHandle) {
         .is_ok_and(|s| s.enabled)
     {
         tauri::async_runtime::spawn(async move {
-            let _ = app.state::<RemoteAccess>().ensure(&app).await;
+            let state = app.state::<RemoteAccess>();
+            let mut delay = std::time::Duration::from_secs(2);
+            // Launch can race the network or a slow disk at login. Retry instead of
+            // leaving this Mac unreachable until someone toggles remote access.
+            while state.ensure(&app).await.is_err() {
+                // Turning remote access off ends the retries.
+                if state.disabled.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = app.emit("gyro://remote-access-changed", ());
+                    return;
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(60));
+            }
+            let _ = app.emit("gyro://remote-access-changed", ());
         });
     }
 }
@@ -628,7 +661,7 @@ impl Drop for Runtime {
         if let Some(task) = self.terminal_task.get() {
             task.abort();
         }
-        if let Some(listener) = self.provider_listener.get() {
+        for listener in self.provider_listener.get().into_iter().flatten() {
             self.app.unlisten(*listener);
         }
     }

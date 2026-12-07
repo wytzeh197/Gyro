@@ -1,9 +1,9 @@
-import { Folder, FolderOpen } from "./workspace-folder-icons";
 import { ChevronRight, Search, X } from "./icons";
 import {
   useId,
   useMemo,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -158,16 +158,17 @@ export function ReviewFileNavigator({
             aria-hidden="true"
             className={open ? "is-open" : ""}
           />
-          {open ? (
-            <FolderOpen size={14} aria-hidden="true" />
-          ) : (
-            <Folder size={14} aria-hidden="true" />
-          )}
-          <span>{node.name}</span>
-          <small>{node.changedFiles}</small>
+          <span className="gyro-review-path-folder">
+            <bdi dir="ltr">{node.name}</bdi>
+          </span>
+          {open ? null : <small>{node.changedFiles}</small>}
         </button>
         {open ? (
-          <div role="group">
+          <div
+            role="group"
+            className="gyro-review-tree-group"
+            style={{ "--gyro-review-depth": depth } as CSSProperties}
+          >
             {node.children.map((child) => renderNode(child, depth + 1))}
           </div>
         ) : null}
