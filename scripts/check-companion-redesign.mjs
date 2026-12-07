@@ -289,7 +289,7 @@ try {
   await inspect("environment-closed", env);
   const narrow = await load("review", {
     split: true,
-    width: 1024,
+    width: 960,
     height: 760,
   });
   await inspect("split-review-narrow", narrow);

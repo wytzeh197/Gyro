@@ -995,7 +995,7 @@ try {
   );
   await shot("new-session-remote-dark.png");
   await evaluate(
-    "document.querySelector('button[aria-label^=\"Project:\"]').click()",
+    "document.querySelector('button.gyro-context-summary-item.is-project').click()",
   );
   await until(
     () => evaluate("Boolean(document.querySelector('.gyro-project-picker'))"),
@@ -1024,7 +1024,7 @@ try {
   );
   await pause(100);
   await evaluate(
-    "document.querySelector('button[aria-label^=\"Project:\"]').click()",
+    "document.querySelector('button.gyro-context-summary-item.is-project').click()",
   );
   await until(
     () =>
@@ -1060,13 +1060,13 @@ try {
   );
   assert.equal(
     await evaluate(
-      "document.activeElement.getAttribute('aria-label')?.startsWith('Project:')",
+      "document.activeElement.matches('.gyro-context-summary-item.is-project')",
     ),
     true,
     "project picker restores focus to its trigger",
   );
   await evaluate(
-    "document.querySelector('button[aria-label^=\"Project:\"]').click()",
+    "document.querySelector('button.gyro-context-summary-item.is-project').click()",
   );
   await evaluate(
     "[...document.querySelectorAll('.gyro-project-picker button')].find(b=>b.textContent.includes('remote-project') && b.textContent.includes('Remote')).click()",
