@@ -1987,7 +1987,10 @@ mod agent_message_tests {
     #[test]
     fn a_progress_note_after_the_answer_does_not_become_the_reply() {
         let mut reply = CodexTurnReply::default();
-        reply.record(Some("final_answer"), "Capped the retry loop; 12 tests pass.");
+        reply.record(
+            Some("final_answer"),
+            "Capped the retry loop; 12 tests pass.",
+        );
         reply.record(Some("commentary"), "Let me verify the build compiles.");
         reply.record(Some("partial_answer"), "The build comp");
         assert_eq!(reply.text(), "Capped the retry loop; 12 tests pass.");

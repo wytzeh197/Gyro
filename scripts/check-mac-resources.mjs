@@ -247,6 +247,7 @@ console.log(JSON.stringify({ baseline, adaptive }, null, 2));
     pane: {}, pendingWrites: { current: [] }, paintTimer: {}, renderedOutputRef: { current: "" },
     renderedCursorRef: {}, useEffect: run => run(), useCallback: run => run,
     terminalRef: { current: { write: data => writes.push(data), reset: () => writes.push("<reset>") } },
+    markParsed() {}, modesRef: { current: new Map() },
     adaptiveRender: () => true, outputPacer: { sample() {}, delayed: () => true }, terminalOutputUpdate,
   };
   ctx.flushOutput = runInNewContext(compile(renderer.slice(from, to) + "\nflushOutput;"), ctx);

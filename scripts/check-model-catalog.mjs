@@ -862,6 +862,7 @@ assert.equal(
     deepseek: "api",
     mistral: "api",
     openrouter: "api",
+    minimax: "api",
     ollama: "local",
   };
   const connectionLabel = {
@@ -874,6 +875,7 @@ assert.equal(
     deepseek: "DeepSeek API",
     mistral: "Mistral API",
     openrouter: "OpenRouter API",
+    minimax: "MiniMax API",
   };
   for (const provider of providerCatalog) {
     const kind = connection[provider.id];

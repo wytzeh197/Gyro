@@ -38,6 +38,7 @@ pub fn provider_credential_env_vars(provider_id: &str) -> &'static [&'static str
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "mistral" => &["MISTRAL_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
+        "minimax" => &["MINIMAX_API_KEY"],
         _ => &[],
     }
 }
@@ -613,6 +614,7 @@ mod tests {
             "deepseek",
             "mistral",
             "openrouter",
+            "minimax",
             "custom:my-gateway",
         ] {
             assert!(provider_supports_api_key(provider_id), "{provider_id}");
@@ -637,6 +639,11 @@ mod tests {
         assert_eq!(
             provider_api_key_env_name("openrouter"),
             Some("OPENROUTER_API_KEY")
+        );
+        assert_eq!(provider_credential_env_vars("minimax"), ["MINIMAX_API_KEY"]);
+        assert_eq!(
+            provider_api_key_env_name("minimax"),
+            Some("MINIMAX_API_KEY")
         );
     }
 

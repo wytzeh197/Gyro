@@ -51,6 +51,7 @@ fn scope(provider: &str, base_url: Option<&str>) -> Option<String> {
             "openrouter" => Some("https://openrouter.ai/api/v1"),
             "mistral" => Some("https://api.mistral.ai/v1"),
             "deepseek" => Some("https://api.deepseek.com"),
+            "minimax" => Some("https://api.minimax.io/v1"),
             "ollama" => Some(gyro_core::DEFAULT_OLLAMA_BASE_URL),
             _ => None,
         })
@@ -318,11 +319,12 @@ fn refresh(
                     })
                     .collect();
             }
-        } else if matches!(provider_id, "openrouter" | "mistral" | "deepseek")
-            || provider.is_some_and(|provider| {
-                provider.kind.as_deref() == Some(gyro_core::OPENAI_COMPATIBLE_KIND)
-            })
-        {
+        } else if matches!(
+            provider_id,
+            "openrouter" | "mistral" | "deepseek" | "minimax"
+        ) || provider.is_some_and(|provider| {
+            provider.kind.as_deref() == Some(gyro_core::OPENAI_COMPATIBLE_KIND)
+        }) {
             let credential = gyro_core::try_provider_api_key_value(provider_id)
                 .ok()
                 .flatten()

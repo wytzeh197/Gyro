@@ -58,6 +58,7 @@ const profiles = {
   deepseek: "deepseek",
   mistral: "mistral",
   openrouter: "openrouter",
+  minimax: "minimax",
 };
 async function run(args, timeout = 150_000, cwd = root) {
   const started = Date.now();

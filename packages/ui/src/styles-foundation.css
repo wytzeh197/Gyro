@@ -290,6 +290,7 @@
   --gyro-provider-deepseek-tile: #232d43;
   --gyro-provider-mistral-tile: #362720;
   --gyro-provider-openrouter-tile: #303724;
+  --gyro-provider-minimax-tile: #3a2228;
   --gyro-provider-custom-tile: #29314a;
   --gyro-brand-mark-ink: var(--gyro-text);
   --gyro-provider-monogram-face: #344377;
@@ -834,6 +835,7 @@
   --gyro-provider-deepseek-tile: #f3f5ff;
   --gyro-provider-mistral-tile: #fff3e3;
   --gyro-provider-openrouter-tile: #f0eafb;
+  --gyro-provider-minimax-tile: #fdedf1;
   --gyro-provider-custom-tile: #edf1ff;
   --gyro-brand-mark-ink: var(--gyro-text);
   --gyro-provider-monogram-face: #dce4ff;

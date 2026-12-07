@@ -197,6 +197,7 @@ export type CapabilityId =
   | "canvas-read"
   | "canvas-pointer"
   | "canvas-type"
+  | "canvas-apply"
   | "research-run"
   | "advisor-consult"
   | "agent-spawn"
@@ -1028,6 +1029,7 @@ export type ProviderId =
   | "deepseek"
   | "mistral"
   | "openrouter"
+  | "minimax"
   | CustomProviderId;
 
 export type ProviderExecutionKind =

@@ -1707,10 +1707,10 @@ assert.deepEqual(
     interruptedCall,
   ]),
   {
-    summarized: [completedRead, failedCall],
-    visible: [pendingFirst, pendingSecond, interruptedCall],
+    summarized: [pendingFirst, completedRead, failedCall],
+    visible: [pendingSecond, interruptedCall],
   },
-  "failures fold with completed calls while running and interrupted calls stay visible in order",
+  "failures fold with completed calls, a running call before a settled one lost its finish and folds, and later running and interrupted calls stay visible in order",
 );
 const commentarySegments = segmentRunSteps([
   completedRead,

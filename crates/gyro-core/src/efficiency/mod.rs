@@ -57,7 +57,7 @@ pub fn controls(provider: &str) -> Controls {
         } else {
             Support::Unsupported
         },
-        effort: if matches!(provider, "openai" | "anthropic" | "deepseek") {
+        effort: if matches!(provider, "openai" | "anthropic" | "deepseek" | "minimax") {
             Support::Supported
         } else {
             Support::Unknown

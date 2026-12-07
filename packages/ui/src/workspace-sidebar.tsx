@@ -73,6 +73,7 @@ import {
 } from "react";
 import { AntigravityMark } from "./antigravity-mark";
 import geminiSpark from "./assets/gemini-spark.png";
+import minimaxMark from "./assets/minimax-mark.svg";
 import mistralMark from "./assets/mistral-mark.svg";
 import { branchCommitDetail, recentBranches } from "./branch-recency";
 import { formatRunDuration } from "./chat-run";
@@ -6938,6 +6939,22 @@ export function ProviderLogo({
       >
         <svg viewBox="0 0 24 24">
           <image href={mistralMark} width="24" height="24" />
+        </svg>
+      </span>
+    );
+  }
+
+  // MiniMax's waveform glyph in its published brand gradient. The mark is
+  // wider than it is tall, so the square box centres it.
+  if (providerId === "minimax") {
+    return (
+      <span
+        aria-hidden="true"
+        className="gyro-provider-logo is-minimax"
+        title="MiniMax"
+      >
+        <svg viewBox="0 0 256 214">
+          <image href={minimaxMark} width="256" height="214" />
         </svg>
       </span>
     );

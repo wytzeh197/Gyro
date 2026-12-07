@@ -4,15 +4,16 @@ Gyro can talk to any provider that speaks the OpenAI chat-completions wire
 format, over HTTPS, using an API key you supply. Nothing else has to be
 installed: there is no vendor CLI in the path.
 
-Three providers ship as presets, and you can add your own endpoint.
+Four providers ship as presets, and you can add your own endpoint.
 
 | Provider | Base URL | Environment variable |
 | --- | --- | --- |
 | DeepSeek | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
 | Mistral | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` |
 | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| MiniMax | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` |
 
-DeepSeek, Mistral, OpenRouter, and custom OpenAI-compatible endpoints are
+DeepSeek, Mistral, OpenRouter, MiniMax, and custom OpenAI-compatible endpoints are
 **experimental** in this release. The desktop app and standalone CLI use the
 same API runner. CLI generation requires a command profile that references
 the configured provider.

@@ -3664,11 +3664,7 @@ fn visit_event_line(bytes: &[u8], visit: &mut impl FnMut(&str) -> bool) -> bool 
     !text.is_empty() && visit(text.as_ref())
 }
 
-fn visit_joined_line(
-    prefix: &[u8],
-    suffix: &[u8],
-    visit: &mut impl FnMut(&str) -> bool,
-) -> bool {
+fn visit_joined_line(prefix: &[u8], suffix: &[u8], visit: &mut impl FnMut(&str) -> bool) -> bool {
     if suffix.is_empty() {
         return visit_event_line(prefix, visit);
     }
@@ -5583,7 +5579,11 @@ mod tests {
         }
 
         let mut file = tempfile::tempfile().unwrap();
-        writeln!(file, "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}").unwrap();
+        writeln!(
+            file,
+            "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}"
+        )
+        .unwrap();
         let blob = "x".repeat(1_800);
         for index in 0..4_000 {
             writeln!(file, "{{\"n\":{index},\"blob\":\"{blob}\"}}").unwrap();
@@ -5623,7 +5623,10 @@ mod tests {
         );
         assert!(chunked);
         assert!(wide_found);
-        assert!(chunked_peak < wide_peak / 2, "{chunked_peak} vs {wide_peak}");
+        assert!(
+            chunked_peak < wide_peak / 2,
+            "{chunked_peak} vs {wide_peak}"
+        );
         assert!(chunked_peak <= EVENT_WALK_CHUNK_BYTES);
 
         // The usual lookup hits a workspace-context line at the end of the log
@@ -5632,13 +5635,16 @@ mod tests {
         for index in 0..4_000 {
             writeln!(recent, "{{\"n\":{index},\"blob\":\"{blob}\"}}").unwrap();
         }
-        writeln!(recent, "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}").unwrap();
+        writeln!(
+            recent,
+            "{{\"kind\":\"workspace-context\",\"turn\":\"target\"}}"
+        )
+        .unwrap();
         let recent_bytes = recent.seek(SeekFrom::End(0)).unwrap();
         let _ = time_wide(&mut recent);
         let _ = time_chunked(&mut recent);
         let (recent_wide_found, recent_wide_us, recent_wide_peak) = time_wide(&mut recent);
-        let (recent_chunked, recent_chunked_us, recent_chunked_peak) =
-            time_chunked(&mut recent);
+        let (recent_chunked, recent_chunked_us, recent_chunked_peak) = time_chunked(&mut recent);
         eprintln!(
             "event walk recent log_bytes={recent_bytes} wide_window_us={recent_wide_us} wide_window_peak={recent_wide_peak} chunked_us={recent_chunked_us} chunked_peak={recent_chunked_peak}"
         );

@@ -11773,6 +11773,10 @@ textarea,
   --gyro-provider-logo-tile: var(--gyro-provider-openrouter-tile);
 }
 
+.gyro-provider-logo.is-minimax {
+  --gyro-provider-logo-tile: var(--gyro-provider-minimax-tile);
+}
+
 .gyro-provider-logo.is-monogram {
   --gyro-provider-logo-tile: var(--gyro-provider-custom-tile);
 }

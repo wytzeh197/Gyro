@@ -3199,17 +3199,22 @@ fn agent_markdown_read_roots() -> Vec<PathBuf> {
     let Some(home) = dirs::home_dir().and_then(|path| path.canonicalize().ok()) else {
         return Vec::new();
     };
-    [".grok/memory-v2", ".grok/skills", ".claude/skills", ".agents/skills"]
-        .into_iter()
-        .filter_map(|suffix| {
-            let root = home.join(suffix);
-            let meta = std::fs::symlink_metadata(&root).ok()?;
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return None;
-            }
-            root.canonicalize().ok()
-        })
-        .collect()
+    [
+        ".grok/memory-v2",
+        ".grok/skills",
+        ".claude/skills",
+        ".agents/skills",
+    ]
+    .into_iter()
+    .filter_map(|suffix| {
+        let root = home.join(suffix);
+        let meta = std::fs::symlink_metadata(&root).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        root.canonicalize().ok()
+    })
+    .collect()
 }
 
 fn resolve_existing_read_path(
@@ -4489,17 +4494,9 @@ done
         std::fs::create_dir_all(&memory).unwrap();
         let note = memory.join("gyro-product.md");
         std::fs::write(&note, "branch chip\n").unwrap();
-        let roots = vec![home
-            .path()
-            .join(".grok/memory-v2")
-            .canonicalize()
-            .unwrap()];
-        let read = super::read_text_file_allowing(
-            workspace.path(),
-            &json!({"path": note}),
-            &roots,
-        )
-        .unwrap();
+        let roots = vec![home.path().join(".grok/memory-v2").canonicalize().unwrap()];
+        let read = super::read_text_file_allowing(workspace.path(), &json!({"path": note}), &roots)
+            .unwrap();
         assert_eq!(read.0, "branch chip");
         let text = home.path().join(".grok/memory-v2/token.txt");
         std::fs::write(&text, "secret").unwrap();
@@ -4519,12 +4516,10 @@ done
         .is_err());
         let sneaky = memory.join("../../secret.md");
         std::fs::write(home.path().join("secret.md"), "nope").unwrap();
-        assert!(super::read_text_file_allowing(
-            workspace.path(),
-            &json!({"path": sneaky}),
-            &roots,
-        )
-        .is_err());
+        assert!(
+            super::read_text_file_allowing(workspace.path(), &json!({"path": sneaky}), &roots,)
+                .is_err()
+        );
     }
 
     #[cfg(unix)]

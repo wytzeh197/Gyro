@@ -114,6 +114,13 @@ pub const PROVIDER_INSTALL_GUIDES: &[ProviderInstallGuide] = &[
         docs_url: "https://openrouter.ai/docs",
         summary: "OpenRouter runs on an API key, so there is no CLI to install.",
     },
+    ProviderInstallGuide {
+        provider_id: "minimax",
+        binary: "minimax",
+        command: None,
+        docs_url: "https://platform.minimax.io/docs/guides/text-generation",
+        summary: "MiniMax runs on an API key, so there is no CLI to install.",
+    },
 ];
 
 /// Guidance for one provider id, when the table knows it.
@@ -228,7 +235,14 @@ mod tests {
         docs_only.sort_unstable();
         assert_eq!(
             docs_only,
-            vec!["deepseek", "kimi", "mistral", "openrouter", "xai"]
+            vec![
+                "deepseek",
+                "kimi",
+                "minimax",
+                "mistral",
+                "openrouter",
+                "xai"
+            ]
         );
     }
 

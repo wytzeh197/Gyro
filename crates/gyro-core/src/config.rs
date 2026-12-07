@@ -370,6 +370,20 @@ impl Default for GyroConfig {
                         "meta-llama/llama-3.3-70b-instruct".into(),
                     ],
                 },
+                ModelProviderConfig {
+                    id: "minimax".into(),
+                    display_name: "MiniMax".into(),
+                    base_url: Some("https://api.minimax.io/v1".into()),
+                    api_key_ref: "provider:minimax".into(),
+                    enabled: false,
+                    default_model_id: Some("MiniMax-M4".into()),
+                    kind: None,
+                    model_ids: vec![
+                        "MiniMax-M4".into(),
+                        "MiniMax-M3.1-Flash".into(),
+                        "MiniMax-M3".into(),
+                    ],
+                },
             ],
             command_profiles: vec![
                 CommandProfile {
@@ -712,6 +726,20 @@ impl GyroConfig {
                     "google/gemini-3.8-flash".into(),
                     "deepseek/deepseek-chat".into(),
                     "meta-llama/llama-3.3-70b-instruct".into(),
+                ],
+            },
+            ModelProviderConfig {
+                id: "minimax".into(),
+                display_name: "MiniMax".into(),
+                base_url: Some("https://api.minimax.io/v1".into()),
+                api_key_ref: "provider:minimax".into(),
+                enabled: false,
+                default_model_id: Some("MiniMax-M4".into()),
+                kind: None,
+                model_ids: vec![
+                    "MiniMax-M4".into(),
+                    "MiniMax-M3.1-Flash".into(),
+                    "MiniMax-M3".into(),
                 ],
             },
         ] {

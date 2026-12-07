@@ -1507,7 +1507,7 @@ expect(
 const profiles = defaultCommandProfiles();
 expect(
   providerCatalog.map((provider) => provider.id).join(",") ===
-    "openai,anthropic,kimi,xai,antigravity,opencode,deepseek,mistral,openrouter,ollama",
+    "openai,anthropic,kimi,xai,antigravity,opencode,deepseek,mistral,openrouter,minimax,ollama",
   "Provider catalog should include executable local Ollama after the CLI-backed providers.",
 );
 const orderedStreamState = new Map();

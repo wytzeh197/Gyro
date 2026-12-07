@@ -411,7 +411,13 @@ mod snapshot_tests {
         for action in ["list", "list_session", "get"] {
             assert!(ProjectTool::Artifacts.read_only(action), "{action}");
         }
-        for action in ["create", "update", "delete", "restore", "export_to_workspace"] {
+        for action in [
+            "create",
+            "update",
+            "delete",
+            "restore",
+            "export_to_workspace",
+        ] {
             assert!(!ProjectTool::Artifacts.read_only(action), "{action}");
         }
     }

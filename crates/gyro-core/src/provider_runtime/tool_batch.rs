@@ -1469,7 +1469,9 @@ fn spill_failure_field(
     let Some(text) = data.get(field).and_then(serde_json::Value::as_str) else {
         return false;
     };
-    if text.len() < crate::efficiency::spill::SPILL_MIN_BYTES {
+    // An explicit page already fits the budget; eliding it breaks offset paging.
+    if text.len() < crate::efficiency::spill::SPILL_MIN_BYTES || is_explicit_text_page(data, field)
+    {
         return false;
     }
     let owned = text.to_owned();
@@ -1483,7 +1485,9 @@ fn spill_failure_field(
 
 fn spill_failure_tails(capability: &str, tool: &str, data: &mut serde_json::Value) -> bool {
     let mut spilled = false;
-    if data.get("pane").is_some_and(serde_json::Value::is_object) {
+    if data.get("pane").is_some_and(serde_json::Value::is_object)
+        && !is_explicit_text_page(data, "output")
+    {
         let pane = &mut data["pane"];
         spilled |= spill_failure_field(capability, tool, pane, "output");
     }
@@ -1586,10 +1590,14 @@ impl TurnLedger {
         // keeping it makes the finish check reopen a turn the model already closed.
         if is_workspace_edit(id) {
             if let Some(path) = result.data["path"].as_str().filter(|path| !path.is_empty()) {
-                self.items.retain(|item| !(item.edit && item.line.contains(path)));
+                self.items
+                    .retain(|item| !(item.edit && item.line.contains(path)));
             }
         }
-        if test_command && execution_is_failing(&result.data).is_none() && result.data["exitCode"] == 0 {
+        if test_command
+            && execution_is_failing(&result.data).is_none()
+            && result.data["exitCode"] == 0
+        {
             self.items.retain(|item| !item.test);
         }
         if test_command
@@ -2601,7 +2609,11 @@ mod output_quality_tests {
             ),
         );
         let edit = |path: &str| {
-            response(CapabilityId::WorkspaceEdit, "applied", json!({"path": path, "status": "applied"}))
+            response(
+                CapabilityId::WorkspaceEdit,
+                "applied",
+                json!({"path": path, "status": "applied"}),
+            )
         };
         ledger.note(CapabilityId::WorkspaceEdit, false, &edit("src/b.rs"));
         assert_eq!(ledger.items.len(), 2, "another file's edit settles nothing");
@@ -2612,7 +2624,9 @@ mod output_quality_tests {
             json!({"status":"done","exitCode":0}),
         );
         ledger.note(CapabilityId::WorkspaceRunTest, true, &passing);
-        assert!(finish_repair(check(&ledger, "Fixed; the tests pass.", true, false, false)).is_none());
+        assert!(
+            finish_repair(check(&ledger, "Fixed; the tests pass.", true, false, false)).is_none()
+        );
     }
 
     #[test]

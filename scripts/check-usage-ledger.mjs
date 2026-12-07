@@ -24,6 +24,7 @@ for (const [id, expected] of [
   ["deepseek", false],
   ["mistral", false],
   ["openrouter", false],
+  ["minimax", false],
   ["ollama", false],
 ]) {
   const provider = providerCatalog.find((entry) => entry.id === id);

@@ -19,9 +19,11 @@ pub const KEY_HOSTS: [&str; 1] = ["api.openai.com"];
 pub const OPTION_MODELS: [&str; 3] = ["gpt-5.6", "gpt-6", "gpt-6-mini"];
 /// Hosts with documented automatic prefix caching. Sending nothing is correct here; rewriting the
 /// prefix is what costs money.
-pub const IMPLICIT_HOSTS: [&str; 3] = [
+pub const IMPLICIT_HOSTS: [&str; 4] = [
     "api.deepseek.com",
     "api.mistral.ai",
+    // MiniMax caches repeated context automatically; nothing is sent to ask.
+    "api.minimax.io",
     "generativelanguage.googleapis.com",
 ];
 pub const CACHE_TTL: &str = "30m";

@@ -192,6 +192,7 @@ export const CAPABILITY_UI = {
   "canvas-read": { label: "Read canvas", row: "tool" },
   "canvas-pointer": { label: "Use canvas pointer", row: "tool" },
   "canvas-type": { label: "Type in canvas", row: "tool" },
+  "canvas-apply": { label: "Edit canvas", row: "tool" },
   "research-run": { label: "Research sub-agent", row: "tool" },
   "advisor-consult": { label: "Consult advisor", row: "tool" },
   "agent-spawn": { label: "Launch sub-agent", row: "tool" },

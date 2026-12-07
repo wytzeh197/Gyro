@@ -669,5 +669,20 @@
   },
   "check-theme-engine.mjs": {
     "kind": "behavioral"
+  },
+  "check-artifact-renderer.mjs": {
+    "kind": "behavioral"
+  },
+  "check-canvas-design.mjs": {
+    "kind": "behavioral"
+  },
+  "check-canvas-reveal.mjs": {
+    "kind": "behavioral"
+  },
+  "check-canvas-runtime-browser.mjs": {
+    "kind": "behavioral"
+  },
+  "check-projects-model.mjs": {
+    "kind": "behavioral"
   }
 }

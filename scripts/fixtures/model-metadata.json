@@ -1,7 +1,7 @@
 {
   "checkedAt": "2026-10-23",
   "contextRecheckedAt": "2026-11-30",
-  "contextVerification": "OpenAI signed-in model cache; Claude Code model-config documentation; Kimi Code models; Grok Build slash-command docs; DeepSeek pricing; Mistral known-limitations; all 12 curated OpenRouter ids matched /api/v1/models. These are connection baselines; runtime allocations override them. Mistral's Large 4 card advertises 1M but does not establish the latest alias target; live endpoint metadata remains authoritative.",
+  "contextVerification": "OpenAI signed-in model cache; Claude Code model-config documentation; Kimi Code models; Grok Build slash-command docs; DeepSeek pricing; Mistral known-limitations; all 12 curated OpenRouter ids matched /api/v1/models. These are connection baselines; runtime allocations override them. Mistral's Large 4 card advertises 1M but does not establish the latest alias target; live endpoint metadata remains authoritative. MiniMax's OpenAI-compatible chat reference was rechecked 2026-12-07.",
   "vocabulary": "Gyro's positive effort levels only. none/minimal and thinking toggles are not exposed.",
   "sources": {
     "openai": "Codex 0.169.0 signed-in catalog on 2026-11-17: GPT-6.2 Astra serves 272000 and GPT-6.2 Sol serves 500000 by default. Both default to low and support low through ultra. Codex signed-in model cache checked 2026-10-30: gpt-6.1-terra has a 500000 context window, low default effort, and low through ultra effort levels. Codex 0.163.0 signed-in catalog rechecked 2026-10-23: 500000 for gpt-6.1-sol, 272000 for the other models then available. A logged-out `codex debug models` prints the bundled 272000 stub for Sol. API maxima are separate. https://learn.chatgpt.com/docs/models",
@@ -12,6 +12,7 @@
     "opencode": "Configured externally; no fixed context or effort advertised.",
     "deepseek": "https://api-docs.deepseek.com/quick_start/pricing/ rechecked 2026-10-23. Both models publish a 1M context length, stored as 1000000.",
     "mistral": "https://docs.mistral.ai/resources/known-limitations rechecked 2026-10-23. 256k for Medium 3.5, Large 3, and Small 4; 128k for Codestral. mistral-large-latest still resolves to Large 3. Large 4 is a separate 1M id and is not in the picker.",
+    "minimax": "https://platform.minimax.io/docs/guides/text-generation and the OpenAI-compatible chat reference rechecked 2026-12-07. MiniMax-M4, MiniMax-M3.1-Flash, and MiniMax-M3 each publish a 1,000,000 context window. reasoning_effort accepts low, medium, high, xhigh, and max; M4 and M3.1-Flash default to max when it is omitted, and M3 ignores the field.",
     "openrouter": "https://openrouter.ai/api/v1/models fetched 2026-11-30. context_length and top_provider.context_length agree for every curated id. google/gemini-4-neon and google/gemini-4-hydrogen default to medium, with efforts low/medium/high/xhigh. google/gemini-4-carbon and google/gemini-4-argon default to medium, with efforts low/medium/high. All four are 1048576. moonshotai/kimi-k3.1-pro stays 1048576 with default max."
   },
   "columns": [
@@ -177,6 +178,21 @@
     ["mistral", "mistral-large-latest", 256000, [], null],
     ["mistral", "mistral-small-latest", 256000, [], null],
     ["mistral", "codestral-latest", 128000, [], null],
+    [
+      "minimax",
+      "MiniMax-M4",
+      1000000,
+      ["low", "medium", "high", "xhigh", "max"],
+      "max"
+    ],
+    [
+      "minimax",
+      "MiniMax-M3.1-Flash",
+      1000000,
+      ["low", "medium", "high", "xhigh", "max"],
+      "max"
+    ],
+    ["minimax", "MiniMax-M3", 1000000, [], null],
     [
       "openrouter",
       "x-ai/grok-4.7",

@@ -1504,6 +1504,7 @@ mod tests {
         assert!(provider_capability_support("opencode").supports_images);
         assert!(provider_capability_support("mistral").supports_images);
         assert!(provider_capability_support("openrouter").supports_images);
+        assert!(provider_capability_support("minimax").supports_images);
         assert!(provider_capability_support("custom:gateway").supports_images);
         assert!(!provider_capability_support("ollama").supports_images);
     }
@@ -1767,6 +1768,7 @@ mod tests {
             "deepseek",
             "mistral",
             "openrouter",
+            "minimax",
             "custom:local-gateway",
         ] {
             let support = provider_capability_support(provider_id);

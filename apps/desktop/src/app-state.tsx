@@ -2251,6 +2251,7 @@ const APPROVAL_PROVIDER_NAMES: Record<string, string> = {
   deepseek: "DeepSeek",
   mistral: "Mistral",
   openrouter: "OpenRouter",
+  minimax: "MiniMax",
 };
 
 export function approvalNotificationCopy(

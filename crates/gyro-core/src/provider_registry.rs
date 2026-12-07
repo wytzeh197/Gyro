@@ -217,6 +217,20 @@ const PROVIDERS: &[ProviderDescriptor] = &[
         supports_usage: false,
         support_tier: ProviderSupportTier::Experimental,
     },
+    ProviderDescriptor {
+        id: "minimax",
+        execution_kind: ProviderExecutionKind::OpenAiCompatibleApi,
+        health_kind: ProviderHealthKind::OpenAiCompatibleApi,
+        runner: "openai-compatible-api",
+        auth_owner: "provider-sdk",
+        supports_approvals: true,
+        // The OpenAI-compatible endpoint takes `image_url` content parts.
+        supports_images: true,
+        supports_resume: true,
+        // Token spend lands in the local ledger; there is no plan-window API.
+        supports_usage: false,
+        support_tier: ProviderSupportTier::Experimental,
+    },
 ];
 
 pub fn provider_registry() -> &'static [ProviderDescriptor] {
@@ -342,6 +356,7 @@ mod tests {
             "opencode",
             "mistral",
             "openrouter",
+            "minimax",
             "custom:my-gateway",
         ] {
             assert!(provider_accepts_images(id), "{id}");
@@ -355,6 +370,7 @@ mod tests {
         assert!(provider_is_executable("deepseek"));
         assert!(provider_is_executable("mistral"));
         assert!(provider_is_executable("openrouter"));
+        assert!(provider_is_executable("minimax"));
         assert_eq!(
             provider_descriptor("kimi").unwrap().execution_kind,
             ProviderExecutionKind::KimiAcp
@@ -365,6 +381,10 @@ mod tests {
         );
         assert_eq!(
             provider_descriptor("deepseek").unwrap().execution_kind,
+            ProviderExecutionKind::OpenAiCompatibleApi
+        );
+        assert_eq!(
+            provider_descriptor("minimax").unwrap().execution_kind,
             ProviderExecutionKind::OpenAiCompatibleApi
         );
     }
