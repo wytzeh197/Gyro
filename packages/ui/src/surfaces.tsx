@@ -7162,7 +7162,8 @@ export function ChatSurface({
         <section
           className={["gyro-chat-start"].filter(Boolean).join(" ")}
           aria-label="New Chat"
-          style={{ width: "min(860px, 100%)" }}
+          // The project page composer fills its column.
+          style={{ width: composerOnly ? "100%" : "min(860px, 100%)" }}
         >
           {!isTiled && !composerOnly ? welcomeCallout : null}
           {composerOnly ? null : <div className="gyro-chat-start-intro">

@@ -122,6 +122,10 @@ const allowedGradient = [
   /transparent,\s*color-mix\(in srgb, var\(--gyro-chat-(?:media-shade|raised)\)/,
   /radial-gradient\(circle, var\(--gyro-scene-dot\) 1px, transparent 1px\)/,
   /linear-gradient\(var\(--gyro-elevated\), var\(--gyro-control\)\)/,
+  // The running-status shimmer sweeps a highlight across text, not a surface.
+  /90deg, var\(--gyro-run-glow-rest\) 42%/,
+  // A solid single-colour gradient draws the column sash hairline below the header.
+  /linear-gradient\(\s*var\(--gyro-premium-hairline-strong\),\s*var\(--gyro-premium-hairline-strong\)\s*\)/,
 ];
 
 // Parse declarations so continuation lines of geometry masks remain masks,

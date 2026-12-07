@@ -39,7 +39,7 @@
 .gyro-run-segment-head {
   align-items: center;
   display: flex;
-  gap: var(--gyro-chat-space-3, 12px);
+  gap: var(--gyro-chat-space-3);
   min-width: 0;
 }
 .gyro-run-image {
@@ -52,7 +52,7 @@
 }
 .gyro-run-image .gyro-chat-file-card.is-tile {
   border: 1px solid var(--gyro-chat-hairline);
-  border-radius: 4px;
+  border-radius: var(--gyro-radius-xs);
   height: calc(20px * var(--gyro-ui-scale, 1));
   margin: 0;
   overflow: hidden;

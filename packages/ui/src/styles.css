@@ -18700,6 +18700,25 @@ button.gyro-account-menu-row:hover,
  * the group rather than the list means the title leaves once its own chats are
  * past, instead of stacking with every project above it.
  */
+.gyro-sidebar-project-chat-list .gyro-sidebar-project-row {
+  background: var(--gyro-sidebar);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.gyro-sidebar-project-chat-list .gyro-sidebar-project-row:hover {
+  background: var(--gyro-sidebar-soft);
+}
+
+/*
+ * The section titles ride along with the rows they label, so "Pinned" and
+ * "Projects" need the same opaque backing where a sticky title passes them.
+ */
+.gyro-sidebar-project-chat-list .gyro-sidebar-small-title {
+  background: var(--gyro-sidebar);
+}
+
 /* ---- Workspace browser + tool panel: final geometry (do not override below) ---- */
 .gyro-workspace-route.is-code {
   --gyro-ide-tab-height: calc(35px * var(--gyro-ui-scale, 1));
@@ -27913,12 +27932,4 @@ textarea:focus-visible,
 .gyro-workspace-tool-launcher > button:focus-visible {
   outline: 2px solid var(--gyro-accent);
   outline-offset: -2px;
-}
-
-/* Off-screen turns skip style, layout and paint, so typing and streaming in a
-   long chat don't restyle the whole history. `auto` keeps each turn's last
-   real height once it has rendered. */
-.gyro-chat-turn {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 160px;
 }

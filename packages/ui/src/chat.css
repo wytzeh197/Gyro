@@ -6816,7 +6816,7 @@
 .gyro-chat-dependency-notice {
   margin: var(--gyro-chat-space-2) 0 0;
   color: var(--gyro-muted);
-  font-size: 12px;
+  font-size: var(--gyro-font-micro);
 }
 
 .gyro-chat-turn-actions {
@@ -15927,7 +15927,10 @@ button.gyro-response-changed-files:hover {
     .gyro-chat-grid-slot.is-window-origin
     > .gyro-chat-surface.is-tiled
     .gyro-thread-project-icon,
-  :root .gyro-app-shell .gyro-titlebar-pane .gyro-thread-mode-badge,
+  :root
+    .gyro-app-shell
+    .gyro-titlebar-pane
+    :is(.gyro-thread-mode-badge, .gyro-thread-project-icon),
   :root
     .gyro-app-shell
     :is(.gyro-chat-surface.is-thread.is-tiled, .gyro-titlebar-pane)
@@ -19256,4 +19259,22 @@ button.gyro-response-changed-files:hover {
     .gyro-chat-companion-close {
     display: none;
   }
+}
+
+/* Project page composer: the empty-chat hero rendered inside a project. */
+.gyro-project-composer .gyro-chat-surface.is-empty.is-composer-only,
+.gyro-project-composer .is-composer-only .gyro-chat-start {
+  height: auto;
+  min-height: 0;
+  /* Beat the empty-surface page gutter so the composer sits on the column edge. */
+  padding: 0;
+  background: transparent;
+}
+
+/* Off-screen turns skip style, layout and paint, so typing and streaming in a
+   long chat don't restyle the whole history. `auto` keeps each turn's last
+   real height once it has rendered. */
+.gyro-chat-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }

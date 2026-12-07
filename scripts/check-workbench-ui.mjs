@@ -4876,7 +4876,7 @@ expect(
     sourceIncludes(surfaceSource, "const shouldUsePlainText") &&
     sourceIncludes(
       surfaceSource,
-      "visibleMessage.length > ASSISTANT_RESPONSE_RICH_PARSE_MAX_CHARS",
+      "shownMessage.length > ASSISTANT_RESPONSE_RICH_PARSE_MAX_CHARS",
     ) &&
     sourceIncludes(surfaceSource, "gyro-response-streaming-text") &&
     styleSource.includes(".gyro-response-streaming-text") &&
@@ -6507,7 +6507,7 @@ expect(
     ) &&
     styleSource.includes(".gyro-chat-jump-to-bottom") &&
     styleSource.includes("bottom: calc(100% + 10px)") &&
-    sourceIncludes(surfaceSource, 'popoverPlacement="up"') &&
+    sourceIncludes(surfaceSource, 'popoverPlacement={composerOnly ? "down" : "up"}') &&
     sourceIncludes(surfaceSource, 'variant="hero"') &&
     sourceIncludes(surfaceSource, "constrainToParent={Boolean(") &&
     sourceIncludes(
@@ -6900,7 +6900,7 @@ expect(
     sourceIncludes(surfaceSource, "gyro-brand-logo gyro-brand-mark") &&
     sourceIncludes(surfaceSource, "gyroLogoTransparentLight") &&
     sourceIncludes(surfaceSource, "gyro-chat-start-brand-word") &&
-    sourceIncludes(surfaceSource, 'style={{ width: "min(860px, 100%)" }}') &&
+    sourceIncludes(surfaceSource, 'style={{ width: composerOnly ? "100%" : "min(860px, 100%)" }}') &&
     // The composer measure lives in one token now, not in an inline style that
     // silently outranked the stylesheet.
     !sourceIncludes(surfaceSource, '"min(820px, 100%)"') &&
@@ -6942,7 +6942,7 @@ expect(
     // Workspace-mode picker: "Recommended" sits in the trailing slot so it
     // never wraps the title, and goes once Agent workspace is chosen.
     // Whitespace-tolerant: Prettier wraps the tuple once it outgrows a line.
-    /\[\s*"workspace-mode",\s*FolderOpen,\s*modeChipLabel/.test(surfaceSource) &&
+    /\[\s*"workspace-mode",[\s\S]{0,120}?\?\s*GitBranch\s*:\s*FolderOpen,\s*modeChipLabel/.test(surfaceSource) &&
     sourceIncludes(surfaceSource, 'kind: "workspace-mode"') &&
     !sourceIncludes(surfaceSource, 'title="Where the agent works"') &&
     sourceIncludes(surfaceSource, "badge:") &&

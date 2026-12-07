@@ -385,19 +385,6 @@
   margin-top: 28px;
 }
 
-.gyro-project-composer .gyro-chat-surface.is-empty.is-composer-only,
-.gyro-project-composer .is-composer-only .gyro-chat-start {
-  height: auto;
-  min-height: 0;
-  /* Beat the empty-surface page gutter so the composer sits on the column edge. */
-  padding: 0;
-  background: transparent;
-}
-
-.gyro-project-composer .is-composer-only .gyro-chat-start {
-  width: 100% !important; /* beats the hero's inline width */
-}
-
 .gyro-projects-more {
   display: inline-grid;
   place-items: center;

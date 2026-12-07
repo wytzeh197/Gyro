@@ -49,6 +49,12 @@ export function measureChatContract() {
         getComputedStyle(surface).getPropertyValue("--gyro-ui-scale"),
       ) || 1;
     const gutter = (() => {
+      // Narrow tiled panes pad the dock with a smaller gap, so measure the dock itself.
+      const dock = find(".gyro-chat-composer-dock");
+      const dockPad = dock
+        ? parseFloat(getComputedStyle(dock).paddingLeft)
+        : NaN;
+      if (Number.isFinite(dockPad) && dockPad > 0) return dockPad;
       const probe = document.createElement("span");
       probe.style.cssText = "display:none;padding-left:var(--gyro-chat-gutter)";
       surface.append(probe);
@@ -108,6 +114,21 @@ export function measureChatContract() {
         const header = find(".gyro-chat-thread-topbar");
         if (!header) return null;
         const style = getComputedStyle(header);
+        // Tiled panes portal their title and controls into the titlebar lane above them.
+        const own = surface.getBoundingClientRect();
+        const titleRoot = header.querySelector("strong[data-chat-pane-drag]")
+          ? header
+          : ([...document.querySelectorAll(".gyro-titlebar-pane")]
+              .map((lane) => [lane, lane.getBoundingClientRect()])
+              .filter(([, rect]) => {
+                const mid = rect.left + rect.width / 2;
+                return (
+                  mid > own.left &&
+                  mid < own.right &&
+                  rect.bottom <= own.top + 1
+                );
+              })
+              .sort(([, a], [, b]) => b.bottom - a.bottom)[0]?.[0] ?? header);
         // The title strip's toggle replaces the header copy in wide windows,
         // so test whichever one is on screen.
         const launcher = [
@@ -119,8 +140,10 @@ export function measureChatContract() {
         const launcherBox = box(launcher);
         return {
           bounds: box(header),
-          title: box(header.querySelector("strong[data-chat-pane-drag]")),
-          sessions: Boolean(surface.closest(".gyro-app-shell.is-thread-layout")),
+          title: box(titleRoot.querySelector("strong[data-chat-pane-drag]")),
+          sessions: Boolean(
+            surface.closest(".gyro-app-shell.is-thread-layout"),
+          ),
           transparent:
             style.backgroundColor === "rgba(0, 0, 0, 0)" &&
             style.borderBottomColor === "rgba(0, 0, 0, 0)" &&
@@ -134,7 +157,7 @@ export function measureChatContract() {
               ),
             ),
           menuCount: [
-            ...header.querySelectorAll(
+            ...titleRoot.querySelectorAll(
               'button[aria-label="More chat surfaces"]',
             ),
           ].filter((node) => node.getClientRects().length > 0).length,
@@ -143,7 +166,7 @@ export function measureChatContract() {
             (surface.closest(".gyro-chat-grid-slot")?.clientWidth ??
               Infinity) <= 360,
           directToggleCount: [
-            ...header.querySelectorAll(
+            ...titleRoot.querySelectorAll(
               '.gyro-chat-surface-controls > button:not([data-chat-pane-action="close"])',
             ),
           ].filter((node) => node.getClientRects().length > 0).length,
@@ -287,9 +310,15 @@ export function measureChatContract() {
           isSend,
           background: getComputedStyle(node).backgroundColor,
           color: getComputedStyle(node).color,
-          expectedBackground: color(isSend ? "--gyro-hero-send" : "--gyro-ink-bg"),
-          expectedHoverBackground: color(isSend ? "--gyro-hero-send-hover" : "--gyro-ink-hover"),
-          expectedColor: color(isSend ? "--gyro-hero-send-text" : "--gyro-ink-text"),
+          expectedBackground: color(
+            isSend ? "--gyro-hero-send" : "--gyro-ink-bg",
+          ),
+          expectedHoverBackground: color(
+            isSend ? "--gyro-hero-send-hover" : "--gyro-ink-hover",
+          ),
+          expectedColor: color(
+            isSend ? "--gyro-hero-send-text" : "--gyro-ink-text",
+          ),
           childColors: [...node.querySelectorAll("span, small")].map(
             (child) => getComputedStyle(child).color,
           ),
@@ -522,7 +551,9 @@ export function checkChatContract(state, panes) {
         pane.composerFocus.border !== pane.composerFocus.expectedBorder ||
         pane.composerFocus.shellFilter !== "none")
     )
-      failures.push(`${label}: keyboard focus must lift the input border without a shell filter`);
+      failures.push(
+        `${label}: keyboard focus must lift the input border without a shell filter`,
+      );
     for (const action of pane.primaryActions)
       if (
         action.background !==
@@ -532,7 +563,9 @@ export function checkChatContract(state, panes) {
         action.color !== action.expectedColor ||
         action.childColors.some((value) => value !== action.expectedColor)
       )
-        failures.push(`${label}: ${action.isSend ? "Send" : "Environment action"} has the wrong theme colors`);
+        failures.push(
+          `${label}: ${action.isSend ? "Send" : "Environment action"} has the wrong theme colors`,
+        );
     if (pane.composerOverflow || pane.pageOverflow)
       failures.push(`${label}: horizontal overflow`);
     if (pane.emptyComposerClips)
