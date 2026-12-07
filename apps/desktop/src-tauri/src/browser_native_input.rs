@@ -29,14 +29,18 @@ pub(super) enum Step {
     Up(isize),
 }
 
-/// Page scripts often focus a field shortly after a click.
-const FOCUS_GUARD: Duration = Duration::from_secs(1);
+/// How old NSApp's current event may be and still count as the person acting.
+const PERSON_EVENT_AGE: f64 = 1.0;
 /// WebKit's transient activation, during which a page can ask for a file panel.
 const PANEL_GUARD: Duration = Duration::from_secs(5);
 
 /// Webview address and when it last received a model event. Addresses are only
 /// compared, never dereferenced.
 static RECENT: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
+/// Webviews the model clicked since a person last acted in their window. Page
+/// scripts focus fields after a click, and WebKit focuses a new page when a
+/// clicked link finishes loading, however long that takes, so no timer fits.
+static MODEL_TOUCHED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static EVENT_NUMBER: AtomicIsize = AtomicIsize::new(1);
 thread_local!(static PRESSED: Cell<Option<usize>> = const { Cell::new(None) });
 
@@ -44,6 +48,26 @@ fn note(webview: usize) {
     let mut recent = RECENT.lock().unwrap_or_else(|error| error.into_inner());
     recent.retain(|(other, at)| *other != webview && at.elapsed() < PANEL_GUARD);
     recent.push((webview, Instant::now()));
+    let mut touched = MODEL_TOUCHED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !touched.contains(&webview) {
+        touched.push(webview);
+    }
+}
+
+fn model_touched(webview: usize) -> bool {
+    MODEL_TOUCHED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(&webview)
+}
+
+fn release(webview: usize) {
+    MODEL_TOUCHED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .retain(|other| *other != webview);
 }
 
 fn touched_within(webview: usize, window: Duration) -> bool {
@@ -70,21 +94,23 @@ static MAKE_FIRST_RESPONDER: OnceLock<Imp> = OnceLock::new();
 static PRESSED_BUTTONS: OnceLock<Imp> = OnceLock::new();
 static OPEN_PANEL: OnceLock<Imp> = OnceLock::new();
 
-/// WebKit asks for keyboard focus after a click in a field. Refuse it while the
-/// model is clicking, unless the person just clicked in that page themselves.
+/// WebKit asks for keyboard focus after a click in a field or a page load.
+/// Refuse it for a webview the model clicked until the person acts in its
+/// window; their own click or key press hands the webview back to them.
 unsafe extern "C-unwind" fn make_first_responder(
     window: &NSWindow,
     command: Sel,
     responder: *mut AnyObject,
 ) -> Bool {
-    if touched_within(responder as usize, FOCUS_GUARD) {
-        // Only a live WKWebView can be requested at a noted address.
-        let view = &*responder.cast::<NSView>();
+    if let Some(webview) = noted_webview(responder) {
         let already_focused = window
             .firstResponder()
             .is_some_and(|current| Retained::as_ptr(&current).cast::<AnyObject>() == responder);
-        if !already_focused && !person_clicked(window, view) {
-            return Bool::NO;
+        if !already_focused {
+            if !person_acted(window) {
+                return Bool::NO;
+            }
+            release(Retained::as_ptr(&webview) as usize);
         }
     }
     let original: MakeFirstResponder =
@@ -92,21 +118,38 @@ unsafe extern "C-unwind" fn make_first_responder(
     original(window, command, responder)
 }
 
-fn person_clicked(window: &NSWindow, view: &NSView) -> bool {
+/// WebKit usually asks for focus on a view inside the WKWebView, not on the
+/// webview itself, so match the responder or any of its superviews.
+unsafe fn noted_webview(responder: *mut AnyObject) -> Option<Retained<NSView>> {
+    let object = responder.as_ref()?;
+    let is_view: bool = msg_send![object, isKindOfClass: NSView::class()];
+    if !is_view {
+        return None;
+    }
+    let mut view = Retained::retain(responder.cast::<NSView>())?;
+    loop {
+        if model_touched(Retained::as_ptr(&view) as usize) {
+            return Some(view);
+        }
+        view = view.superview()?;
+    }
+}
+
+fn person_acted(window: &NSWindow) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    // Directly delivered model events never become NSApp's current event.
+    // Directly delivered model events never become NSApp's current event, and
+    // a stale one is left over from earlier, not the reason for this request.
     NSApplication::sharedApplication(mtm)
         .currentEvent()
         .is_some_and(|event| {
-            event.r#type() == NSEventType::LeftMouseDown
-                && event.windowNumber() == window.windowNumber()
-                && !view.isHiddenOrHasHiddenAncestor()
-                && {
-                    let point = view.convertPoint_fromView(event.locationInWindow(), None);
-                    view.mouse_inRect(point, view.bounds())
-                }
+            matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::KeyDown
+            ) && event.windowNumber() == window.windowNumber()
+                && NSProcessInfo::processInfo().systemUptime() - event.timestamp()
+                    < PERSON_EVENT_AGE
         })
 }
 
@@ -248,13 +291,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guards_apply_only_to_the_touched_webview_and_expire() {
+    fn guards_apply_only_to_the_touched_webview() {
         note(0x1001);
         note(0x1002);
-        assert!(touched_within(0x1001, FOCUS_GUARD));
+        assert!(model_touched(0x1001));
         assert!(touched_within(0x1002, PANEL_GUARD));
         assert!(!touched_within(0x1003, PANEL_GUARD));
-        assert!(!touched_within(0, PANEL_GUARD));
+        assert!(!model_touched(0x1003));
         assert!(!touched_within(0x1001, Duration::ZERO));
+        // The panel guard expires; the focus guard lasts until the person acts.
+        release(0x1001);
+        assert!(!model_touched(0x1001));
+        assert!(model_touched(0x1002));
     }
 }
