@@ -1193,16 +1193,23 @@ export function upsertStreamingAssistantEvent(
     const blockDelta = startsBlock
       ? separateStreamedTextBlock(existing.message, textDelta)
       : textDelta;
+    const message = appendChatResponseDelta(existing.message, blockDelta);
+    // A message already at the response cap stops taking text. Letting the
+    // block mark through anyway recorded a segment at an offset the message
+    // never reached: the timeline sliced a block out of text that was never
+    // appended, and every later delta was measured against that empty seam.
+    // The block exists only once its text landed.
+    const blockOpened = startsBlock && message !== existing.message;
     const next: SessionEvent = {
       ...existing,
-      message: appendChatResponseDelta(existing.message, blockDelta),
+      message,
       payload: {
         ...existingPayload,
         kind: "provider-stream",
         providerId: streamEvent.providerId,
         modelId: streamEvent.modelId,
         streaming: true,
-        segments: startsBlock
+        segments: blockOpened
           ? [
               ...segments,
               {
@@ -1215,7 +1222,7 @@ export function upsertStreamingAssistantEvent(
           : segments,
       },
     };
-    if (!startsBlock) {
+    if (!blockOpened) {
       const nextEvents = events.slice();
       nextEvents[existingIndex] = next;
       return nextEvents;
@@ -1340,11 +1347,24 @@ export function separateStreamedTextBlock(existing: string, delta: string) {
   return `\n\n${delta}`;
 }
 
+/**
+ * Cut at the shared response cap without leaving a broken glyph behind.
+ *
+ * `slice` counts UTF-16 units, so a cut that lands between the halves of a
+ * surrogate pair emits a lone high surrogate and the rail draws a replacement
+ * glyph where the answer was cut. Backing off one unit keeps the final
+ * character whole; the suffix already says the text was cut.
+ */
 export function truncateChatResponse(value: string) {
   if (value.length <= MAX_CHAT_RESPONSE_CHARS) {
     return value;
   }
-  return `${value.slice(0, MAX_CHAT_RESPONSE_CHARS)}${CHAT_RESPONSE_TRUNCATION_SUFFIX}`;
+  const boundary = value.charCodeAt(MAX_CHAT_RESPONSE_CHARS - 1);
+  const end =
+    boundary >= 0xd800 && boundary <= 0xdbff
+      ? MAX_CHAT_RESPONSE_CHARS - 1
+      : MAX_CHAT_RESPONSE_CHARS;
+  return `${value.slice(0, end)}${CHAT_RESPONSE_TRUNCATION_SUFFIX}`;
 }
 
 function recordFromUnknown(

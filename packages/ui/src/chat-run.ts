@@ -329,8 +329,15 @@ export function partitionSegmentCalls(
   return { summarized, visible };
 }
 
-type SegmentCountKey =
+type SegmentPhraseKey =
   "command" | "read" | "file" | "search" | "browser" | "other";
+/** Path changes count under their own verb; they are not content edits. */
+type SegmentCountKey = SegmentPhraseKey | FileLifecycle;
+
+const segmentPhrase = (key: SegmentCountKey, n: number) =>
+  key in SEGMENT_PHRASES
+    ? SEGMENT_PHRASES[key as SegmentPhraseKey](n)
+    : `${fileChangeVerb(key as FileLifecycle, "done", true)} ${n} ${n === 1 ? "file" : "files"}`;
 
 const SEGMENT_PHRASES = {
   command: (n) => `Ran ${n} ${n === 1 ? "command" : "commands"}`,
@@ -339,7 +346,7 @@ const SEGMENT_PHRASES = {
   search: (n) => `Ran ${n} ${n === 1 ? "search" : "searches"}`,
   browser: (n) => `${n} browser ${n === 1 ? "action" : "actions"}`,
   other: (n) => `${n} other tool ${n === 1 ? "call" : "calls"}`,
-} as const satisfies Record<SegmentCountKey, (count: number) => string>;
+} as const satisfies Record<SegmentPhraseKey, (count: number) => string>;
 
 /** Past this many named kinds the rest fold into "N other tool calls". */
 const SEGMENT_NAMED_PARTS = 3;
@@ -350,14 +357,16 @@ const SEGMENT_NAMED_PARTS = 3;
  * Kinds are named in the order they first happened, so the line retells the
  * stretch rather than sorting it. Edits and reads count distinct paths — two
  * edits to one file are one edited file — while everything else counts calls,
- * folded repeats included. Failed attempts get their own count.
+ * folded repeats included. Created, moved, or trashed paths keep their own
+ * verb, matching the live changed-files count, which holds content edits only.
+ * Failed attempts get their own count.
  */
 export function summarizeSegment(steps: RunStep[]): {
   lead: string;
   failed: number;
 } {
   const counts = new Map<SegmentCountKey, number>();
-  const paths = { file: new Set<string>(), read: new Set<string>() };
+  const paths = new Map<SegmentCountKey, Set<string>>();
   let failed = 0;
   const add = (key: SegmentCountKey, amount: number) =>
     counts.set(key, (counts.get(key) ?? 0) + amount);
@@ -377,14 +386,18 @@ export function summarizeSegment(steps: RunStep[]): {
         break;
       case "file":
       case "read": {
+        const key: SegmentCountKey =
+          item.kind === "file" && item.lifecycle ? item.lifecycle : item.kind;
         const path = item.path;
+        const seen = paths.get(key) ?? new Set<string>();
+        paths.set(key, seen);
         if (!path) {
-          add(item.kind, times);
-        } else if (!paths[item.kind].has(path)) {
-          paths[item.kind].add(path);
-          add(item.kind, 1);
+          add(key, times);
+        } else if (!seen.has(path)) {
+          seen.add(path);
+          add(key, 1);
         } else {
-          add(item.kind, 0);
+          add(key, 0);
         }
         break;
       }
@@ -403,7 +416,7 @@ export function summarizeSegment(steps: RunStep[]): {
     named
       .slice(SEGMENT_NAMED_PARTS)
       .reduce((sum, key) => sum + (counts.get(key) ?? 0), 0);
-  const parts = shown.map((key) => SEGMENT_PHRASES[key](counts.get(key)!));
+  const parts = shown.map((key) => segmentPhrase(key, counts.get(key)!));
   if (folded > 0) {
     parts.push(
       parts.length === 0

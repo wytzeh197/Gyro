@@ -1,0 +1,102 @@
+{
+  "boundary": "provider-event-to-rendered-activity",
+  "contract": "docs/performance-contract.md",
+  "branch": "perf/model-output-performance",
+  "checkout": "798c1ab",
+  "generated": "2026-12-04T10:52:43.993Z",
+  "instrument": "scripts/check-provider-stream-fidelity.mjs",
+  "runtime": {
+    "node": "24.11.0",
+    "command": "node --experimental-strip-types scripts/check-provider-stream-fidelity.mjs --json"
+  },
+  "method": {
+    "clock": "virtual (injected into createProviderStreamDispatcher)",
+    "loss": "seeded frame drop, treated as a lost IPC message",
+    "duplication": "seeded replay of the same frame, delivered 3ms later",
+    "rendered": "applyProviderChatStreamDeltas over delivered delta frames",
+    "seeds": "per-scenario, fixed"
+  },
+  "results": [
+    {
+      "label": "dense text",
+      "dropRate": 0.01,
+      "duplicateRate": 0.01,
+      "deltas": 600,
+      "sentChars": 3600,
+      "renderedChars": 3552,
+      "lostChars": 48,
+      "droppedFrameChars": 48,
+      "duplicateRenders": 0,
+      "orderViolations": 0,
+      "maxHoldMs": 54,
+      "medianHoldMs": 30,
+      "gaps": 8
+    },
+    {
+      "label": "tool-sparse",
+      "dropRate": 0.01,
+      "duplicateRate": 0.01,
+      "deltas": 120,
+      "sentChars": 720,
+      "renderedChars": 714,
+      "lostChars": 6,
+      "droppedFrameChars": 6,
+      "duplicateRenders": 0,
+      "orderViolations": 0,
+      "maxHoldMs": 500,
+      "medianHoldMs": 500,
+      "gaps": 1
+    },
+    {
+      "label": "mixed turns",
+      "dropRate": 0.02,
+      "duplicateRate": 0.01,
+      "deltas": 300,
+      "sentChars": 1800,
+      "renderedChars": 1746,
+      "lostChars": 54,
+      "droppedFrameChars": 54,
+      "duplicateRenders": 0,
+      "orderViolations": 0,
+      "maxHoldMs": 135,
+      "medianHoldMs": 75,
+      "gaps": 9
+    },
+    {
+      "label": "clean stream",
+      "dropRate": 0,
+      "duplicateRate": 0.01,
+      "deltas": 300,
+      "sentChars": 1800,
+      "renderedChars": 1800,
+      "lostChars": 0,
+      "droppedFrameChars": 0,
+      "duplicateRenders": 0,
+      "orderViolations": 0,
+      "maxHoldMs": 0,
+      "medianHoldMs": 0,
+      "gaps": 0
+    }
+  ],
+  "defects": [
+    {
+      "id": "cap-cut-splits-character",
+      "function": "truncateChatResponse",
+      "before": "slice(0, 64000) could end on a lone high surrogate",
+      "after": "back off one unit when the cut lands inside a surrogate pair",
+      "observable": "the final character is whole; no replacement glyph at the cut"
+    },
+    {
+      "id": "block-mark-without-text",
+      "function": "upsertStreamingAssistantEvent",
+      "before": "at the response cap, a block mark and a reorder were recorded for text the message never received",
+      "after": "the block is recorded only when the appended message actually changed",
+      "observable": "payload.segments stays consistent with message length; the event is not moved behind activity for text that did not land"
+    }
+  ],
+  "notMeasured": [
+    "live provider turn",
+    "release build",
+    "real Tauri IPC drop rate"
+  ]
+}

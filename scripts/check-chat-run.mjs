@@ -1762,6 +1762,16 @@ assert.deepEqual(
   "a fourth kind folds into other calls and failures only count toward the trailing total",
 );
 assert.deepEqual(
+  summarizeSegment([
+    call("a", { kind: "file", path: "a.ts", lifecycle: "create" }),
+    call("b", { kind: "file", path: "b.ts", lifecycle: "create" }),
+    call("c", { kind: "file", path: "a.ts" }),
+    call("d", { kind: "file", path: "old.ts", lifecycle: "trash" }),
+  ]),
+  { lead: "Created 2 files · Edited 1 file · Trashed 1 file", failed: 0 },
+  "path changes keep their own verb so 'Edited' matches the live changed-files count",
+);
+assert.deepEqual(
   summarizeSegment([call("a", { kind: "tool", name: "Skill" }, 2)]),
   { lead: "Used 2 tools", failed: 0 },
   "a stretch of only unnamed tools should not read as 'other'",

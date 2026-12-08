@@ -331,6 +331,9 @@
   "check-provider-identity.mjs": {
     "kind": "behavioral"
   },
+  "check-provider-stream-fidelity.mjs": {
+    "kind": "behavioral"
+  },
   "check-provider-stream-ordering.mjs": {
     "kind": "behavioral"
   },
