@@ -1,4 +1,4 @@
-/* Composer: workspace context, rounded input, then an independent toolbar. */
+/* Composer: one tray holds workspace context, a raised input, then its toolbar. */
 .gyro-chat-grid-slot > .gyro-chat-surface {
   animation: gyro-chat-pane-enter var(--gyro-duration-140) var(--gyro-ease-out);
 }
@@ -20,18 +20,24 @@
 :root[data-theme] .gyro-chat-surface .gyro-composer-shell {
   --gyro-composer-action-size: calc(28px * var(--gyro-ui-scale, 1));
   max-width: min(100%, 720px);
-  background: transparent;
-  border: 0;
+  /* Synara's composer tray: one quiet surface groups the context chips, the
+     input and its toolbar; the input keeps its own raised card. */
+  background: color-mix(in oklab, var(--gyro-text) 4%, var(--gyro-pane));
+  border: 1px solid color-mix(in srgb, var(--gyro-text) 7%, transparent);
   box-shadow: none;
-  border-radius: var(--gyro-radius-composer);
+  border-radius: calc(var(--gyro-radius-composer) + 5px);
   min-height: 0;
   overflow: visible;
-  padding: 0;
+  padding: 4px;
+}
+:root[data-theme="light"] .gyro-chat-surface .gyro-composer-shell {
+  background: color-mix(in oklab, var(--gyro-text) 2%, var(--gyro-pane));
+  border-color: color-mix(in srgb, var(--gyro-text) 3.5%, transparent);
 }
 .gyro-composer-input {
   display: grid;
   background: var(--gyro-surface-raised);
-  border: 1px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-composer);
   box-shadow: var(--gyro-shadow-composer);
   box-sizing: border-box;
@@ -59,7 +65,7 @@
   min-height: calc(
     var(--gyro-composer-action-size) + var(--gyro-chat-space-2)
   );
-  padding: var(--gyro-chat-space-2) var(--gyro-chat-space-1) 0;
+  padding: var(--gyro-chat-space-1) var(--gyro-chat-space-1) 0;
 }
 :root[data-theme]
   .gyro-chat-surface
@@ -74,7 +80,7 @@
   backdrop-filter: none;
   box-shadow: none;
   min-height: 0;
-  padding: 0 var(--gyro-space-compact) var(--gyro-space-standard);
+  padding: var(--gyro-space-compact) var(--gyro-space-compact) var(--gyro-space-standard);
   position: relative;
   inset: auto;
 }

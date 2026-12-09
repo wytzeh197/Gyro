@@ -32,7 +32,7 @@
 .gyro-efficiency-input {
   background: var(--gyro-pane);
   color: var(--gyro-text);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   min-height: var(--gyro-control-height);
   padding: 5px 9px;

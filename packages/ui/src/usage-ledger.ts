@@ -72,12 +72,17 @@ export function spendLine(
       detail: `${pluralize(unpriced, "call")} without a price snapshot`,
     };
   }
+  const billed = Math.min(priced, Math.max(0, spend.billedCalls ?? 0));
+  const basis =
+    billed === priced
+      ? "billed by provider"
+      : billed > 0
+        ? `${pluralize(billed, "call")} billed · rest estimated list price`
+        : "estimated list price";
   return {
-    amount: `~${formatSpend(spend.micros, spend.currency)}`,
+    amount: `${billed === priced ? "" : "~"}${formatSpend(spend.micros, spend.currency)}`,
     detail:
-      unpriced > 0
-        ? `estimated list price · ${pluralize(unpriced, "call")} unpriced`
-        : "estimated list price",
+      unpriced > 0 ? `${basis} · ${pluralize(unpriced, "call")} unpriced` : basis,
   };
 }
 

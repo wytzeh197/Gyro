@@ -1594,7 +1594,7 @@ button.gyro-account-menu-row:hover {
 .gyro-terminal-controlbar select,
 .gyro-terminal-controlbar input {
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   min-height: 30px;
@@ -4459,7 +4459,7 @@ button.gyro-account-menu-row:hover {
 .gyro-provider-handoff-form input,
 .gyro-provider-handoff-form select {
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   height: 32px;
@@ -8240,7 +8240,7 @@ textarea:focus-visible {
 
 .gyro-explorer-draft > input {
   background: var(--gyro-app);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   color: var(--gyro-text);
   flex: 1 1 auto;
@@ -8527,7 +8527,7 @@ textarea:focus-visible {
 
 .gyro-sidebar-commit-form input {
   background: var(--gyro-pane);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font: inherit;
@@ -9995,7 +9995,7 @@ body {
   animation: gyro-premium-pop-in var(--gyro-motion-fast)
     var(--gyro-ease) both;
   border-color: var(--gyro-border-heavy);
-  border-width: 0.5px;
+  border-width: 1px;
   box-shadow: var(--gyro-shadow-popover);
 }
 
@@ -10543,7 +10543,7 @@ body {
 }
 
 .gyro-terminal-toolbar select {
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   font: inherit;
   height: 30px;
@@ -10840,7 +10840,7 @@ body {
 
 .gyro-cli-launch-preset-row select {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   flex: 1;
@@ -11124,7 +11124,7 @@ body {
 
 .gyro-sidebar-search-details input {
   background: var(--gyro-app);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   min-height: 26px;
   padding: 0 8px;
@@ -13815,7 +13815,7 @@ textarea:focus-visible,
 
 .gyro-ide-assistant-composer textarea {
   background: var(--gyro-pane);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font: inherit;
@@ -13874,7 +13874,7 @@ textarea:focus-visible,
 .gyro-settings-topbar-search {
   align-items: center;
   background: color-mix(in srgb, var(--gyro-surface-raised) 92%, transparent);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   color: var(--gyro-faint);
   display: grid;
   gap: 8px;
@@ -14295,7 +14295,7 @@ button.gyro-settings-row em::after {
 /* Compact select, sized for a settings row. */
 .gyro-settings-select {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -14363,7 +14363,7 @@ button.gyro-settings-row em::after {
 
 .gyro-provider-api-key-row > input {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   flex: 1 1 180px;
@@ -14471,7 +14471,7 @@ button.gyro-settings-row em::after {
 
 .gyro-provider-custom-form :is(input, textarea) {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -14711,7 +14711,7 @@ button.gyro-settings-row em::after {
 }
 
 .gyro-usage-card {
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-lg);
   display: grid;
   gap: 20px;
@@ -15431,7 +15431,7 @@ button.gyro-settings-row em::after {
       )
       calc(100% - 8px) calc(50% + 1px) / 5px 5px no-repeat,
     var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -21143,7 +21143,7 @@ button.gyro-account-menu-row:hover,
 .gyro-automation-create select,
 .gyro-automation-create textarea {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -23087,7 +23087,7 @@ textarea:focus-visible,
   box-sizing: border-box;
   min-height: 32px;
   padding: 6px 8px;
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   background: var(--gyro-pane);
   color: inherit;
@@ -25401,7 +25401,7 @@ textarea:focus-visible,
 .gyro-project-name-input {
   display: flex;
   align-items: center;
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: var(--gyro-surface-raised);
   overflow: hidden;
@@ -26157,7 +26157,7 @@ textarea:focus-visible,
     .gyro-provider-default-model select
   ) {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font-family: var(--gyro-font-sans);

@@ -254,11 +254,41 @@ pub(super) fn record_provider_usage(
                         model,
                         &chrono::Utc::now().format("%Y-%m-%d").to_string(),
                     )
+                    .cloned()
                 })
             } else {
                 None
             };
-            let _ = store.record_efficiency_metadata(id, price, &attribution);
+            // A provider-billed charge replaces the list-price estimate for this call.
+            let billed = observation
+                .as_ref()
+                .and_then(|summary| summary.reported_cost_micros())
+                .filter(|_| owns_requests);
+            let price =
+                match (billed, request.model_id.as_deref()) {
+                    (Some(micros), Some(model)) => Some(price.unwrap_or_else(|| {
+                        gyro_core::efficiency::pricing::PriceSnapshot {
+                            id: format!("billed:{}:{model}", request.provider_id),
+                            provider: request.provider_id.clone(),
+                            model: model.into(),
+                            effective_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+                            currency: "USD".into(),
+                            input_micros_per_million: 0,
+                            cached_micros_per_million: None,
+                            cache_write_micros_per_million: None,
+                            output_micros_per_million: 0,
+                            reported_cost_micros: None,
+                        }
+                    }))
+                    .map(|snapshot| {
+                        gyro_core::efficiency::pricing::PriceSnapshot {
+                            reported_cost_micros: Some(micros),
+                            ..snapshot
+                        }
+                    }),
+                    _ => price,
+                };
+            let _ = store.record_efficiency_metadata(id, price.as_ref(), &attribution);
             if let Some(turn) = entry.turn_id {
                 let task = efficiency::receipt_task_id(store, session_id).unwrap_or(session_id);
                 let _ = store.link_efficiency_task(task, session_id, turn);
@@ -274,7 +304,7 @@ pub(super) fn record_provider_usage(
                         summary.requests.max(summary.provider_attempts)
                     }
                 });
-                let _ = store.append_event_with_turn_id(session_id,SessionEventKind::SystemEvent,"",serde_json::json!({"kind":"efficiency-receipt","taskId":task,"contextAttribution":attribution,"optimizationOverheadMicros":timing::efficiency_overhead(),"generationRequests":generation_requests,"retryCount":entry.retry_count,"requestedReasoningEffort":request.reasoning_effort,"usageTokens":tokens,"usageAccounting":tokens.effective_accounting(),"estimatedCost":price.and_then(|p|p.price(tokens)),"checkpointRecoveries":checkpoint_recoveries,"taskTotals":totals,"subscriptionBilling":!owns_requests}),Some(turn));
+                let _ = store.append_event_with_turn_id(session_id,SessionEventKind::SystemEvent,"",serde_json::json!({"kind":"efficiency-receipt","taskId":task,"contextAttribution":attribution,"optimizationOverheadMicros":timing::efficiency_overhead(),"generationRequests":generation_requests,"retryCount":entry.retry_count,"requestedReasoningEffort":request.reasoning_effort,"usageTokens":tokens,"usageAccounting":tokens.effective_accounting(),"estimatedCost":price.as_ref().and_then(|p|p.price(tokens)),"checkpointRecoveries":checkpoint_recoveries,"taskTotals":totals,"subscriptionBilling":!owns_requests}),Some(turn));
             }
         }
         Err(error) => eprintln!(

@@ -1001,7 +1001,7 @@
 :root[data-theme]
   .gyro-chat-surface:is(.is-thread, .is-empty)
   :is(.gyro-chat-artifact, .gyro-chat-run-change-summary.is-complete) {
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
 }
 
 :root[data-theme]
@@ -2327,8 +2327,6 @@
     .gyro-canvas-toolbar select,
     .gyro-canvas-preview-tools button:not(.gyro-btn),
     .gyro-canvas-preview-tools select,
-    .gyro-canvas-request button:not(.gyro-btn),
-    .gyro-canvas-request input,
     .gyro-canvas-draft-status button:not(.gyro-btn)
   ) {
   min-height: var(--gyro-companion-control-height);
@@ -2543,8 +2541,7 @@
   :is(
     .gyro-canvas-toolbar,
     .gyro-canvas-preview-tools,
-    .gyro-canvas-draft-status,
-    .gyro-canvas-request
+    .gyro-canvas-draft-status
   ) {
   gap: var(--gyro-space-standard);
   padding: var(--gyro-space-standard) var(--gyro-companion-content-inset);
@@ -2578,15 +2575,6 @@
   background: transparent;
 }
 
-:root[data-theme] .gyro-chat-companion-content .gyro-canvas-request {
-  flex: none;
-  padding-block: var(--gyro-space-card);
-}
-
-:root[data-theme] .gyro-chat-companion-content .gyro-canvas-request > input {
-  flex-basis: 160px;
-  background: color-mix(in srgb, var(--gyro-text) 4%, transparent);
-}
 :root[data-theme]
   .gyro-chat-companion-content
   .gyro-companion-files
@@ -2827,14 +2815,6 @@
 }
 
 @container gyro-companion-content (max-width: 380px) {
-  :root[data-theme] .gyro-chat-companion-content .gyro-canvas-toolbar > select {
-    flex-basis: 100%;
-  }
-
-  :root[data-theme] .gyro-chat-companion-content .gyro-canvas-request > input {
-    min-width: 0;
-  }
-
   :root[data-theme]
     .gyro-chat-companion-content
     .gyro-plain-diff
@@ -2873,7 +2853,6 @@
   .gyro-chat-companion-content
   :is(
     .gyro-canvas-toolbar select,
-    .gyro-canvas-request input,
     .gyro-browser-preview.is-chat .gyro-url-bar
   ) {
   background: var(--gyro-surface-raised);
@@ -2884,8 +2863,7 @@
   .gyro-chat-companion-content
   :is(
     .gyro-recorded-diff-controls select,
-    .gyro-canvas-toolbar select,
-    .gyro-canvas-request input
+    .gyro-canvas-toolbar select
   ):focus-within {
   border-color: var(--gyro-focus-ring);
 }
@@ -4550,12 +4528,11 @@
     color-mix(in srgb, var(--gyro-chat-media-text) 8%, transparent);
   color: var(--gyro-muted);
   font-size: var(--gyro-chat-meta-size);
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  /* Sentence case, like the popover title above it. */
+  font-weight: 500;
   margin-top: calc(var(--gyro-chat-space-1) * 1.25);
   padding: calc(var(--gyro-chat-space-1) * 2.5) var(--gyro-chat-space-2)
     var(--gyro-chat-space-1);
-  text-transform: uppercase;
 }
 
 .gyro-composer-menu-item.is-effort,
@@ -5188,7 +5165,7 @@
 .gyro-chat-start .gyro-composer-shell textarea,
 .gyro-composer-shell.is-hero textarea {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-bottom: 0;
   box-shadow: none;
   color: var(--gyro-text);
@@ -5428,7 +5405,7 @@
 .gyro-provider-picker .gyro-composer-popover {
   animation: gyro-premium-pop-in var(--gyro-premium-motion-fast)
     var(--gyro-premium-ease) both;
-  border-width: 0.5px;
+  border-width: 1px;
 }
 
 .gyro-chat-surface.is-thread.has-plan > .gyro-chat-thread-topbar {
@@ -6784,17 +6761,9 @@
   color: var(--gyro-text);
 }
 
-/* Copy waits for the pointer or the keyboard. Alone, it gets its own 24px row
+/* Copy is always visible. Alone, it gets its own 24px row
    with a small gap above and below, so it never touches the reply or a card. */
 @media (hover: hover) {
-  .gyro-response-actions:not(.gyro-council-actions) .gyro-message-copy {
-    opacity: 0;
-  }
-  .gyro-response:is(:hover, :focus-within)
-    > .gyro-response-actions
-    .gyro-message-copy {
-    opacity: 1;
-  }
   .gyro-response-actions:not(
       .gyro-council-actions,
       :has(.gyro-message-token-count)
@@ -12566,6 +12535,14 @@ button.gyro-response-changed-files:hover {
   box-shadow: inset 0 0 0 1px var(--gyro-premium-hairline-strong);
   outline: 0;
 }
+
+/* A checked row is marked by its check; the fill is for hover alone, so two
+   rows never look selected at once. */
+:root[data-theme]
+  .gyro-composer-popover
+  .gyro-composer-menu-item.is-active:not(:hover):has(svg.lucide-check) {
+  background: transparent;
+}
 .gyro-composer-menu-item.is-setting,
 .gyro-composer-menu-item.is-setting.has-no-icon {
   grid-template-columns: auto minmax(0, 1fr) 14px;
@@ -12713,8 +12690,8 @@ button.gyro-response-changed-files:hover {
   .gyro-chat-surface:is(.is-thread, .is-empty)
   .gyro-chat-run-change-summary.is-complete {
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border);
-  box-shadow: 0 2px 6px var(--gyro-premium-shadow-soft);
+  border: 1px solid var(--gyro-surface-border);
+  box-shadow: 0 4px 18px -6px var(--gyro-premium-shadow-soft);
 }
 
 :root[data-theme]
@@ -12794,8 +12771,7 @@ button.gyro-response-changed-files:hover {
   border-top-color: var(--gyro-border-soft);
   color: var(--gyro-faint);
   font-size: var(--gyro-chat-meta-size);
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 500;
   margin: var(--gyro-chat-space-1) calc(var(--gyro-chat-space-1) * 0.5) 0;
   padding: var(--gyro-chat-space-2) calc(var(--gyro-chat-space-1) * 1.5)
     calc(var(--gyro-chat-space-1) * 0.75);
@@ -14782,7 +14758,8 @@ button.gyro-response-changed-files:hover {
 
 .gyro-composer-popover .gyro-composer-menu-item.is-branch {
   border-radius: var(--gyro-radius-sm);
-  grid-template-columns: 16px minmax(0, 1fr) 14px;
+  /* State column, name, commit age. */
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   min-height: 30px;
   padding: var(--gyro-chat-space-1) var(--gyro-chat-space-2);
 }
@@ -14796,8 +14773,7 @@ button.gyro-response-changed-files:hover {
 .gyro-composer-popover
   .gyro-composer-menu-item.is-branch.has-remove
   > .gyro-composer-menu-primary {
-  /* Worktree rows are never current, so they need no checkmark column. */
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   width: 100%;
 }
 
@@ -15735,8 +15711,7 @@ button.gyro-response-changed-files:hover {
   border-top-color: var(--gyro-border-soft);
   color: var(--gyro-faint);
   font-size: var(--gyro-chat-meta-size);
-  font-weight: 600;
-  letter-spacing: 0.06em;
+  font-weight: 500;
   margin: calc(var(--gyro-chat-space-1) * 1.5)
     calc(var(--gyro-chat-space-1) * 0.5) 0;
   padding: var(--gyro-chat-space-2) var(--gyro-chat-space-2)
@@ -18431,6 +18406,8 @@ button.gyro-response-changed-files:hover {
   color: var(--gyro-muted);
 }
 .gyro-canvas {
+  --gyro-annotation-outline: var(--gyro-blue);
+  --gyro-annotation-ink: var(--gyro-primary-text);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -18440,7 +18417,6 @@ button.gyro-response-changed-files:hover {
   color: var(--gyro-text);
 }
 .gyro-canvas-toolbar,
-.gyro-canvas-request,
 .gyro-canvas-draft-status {
   display: flex;
   align-items: center;
@@ -18448,17 +18424,63 @@ button.gyro-response-changed-files:hover {
   padding: calc(var(--gyro-chat-space-1) * 2.5) var(--gyro-chat-block-gap);
   flex-wrap: wrap;
 }
-.gyro-canvas-toolbar select,
-.gyro-canvas-request input {
+/* One row: the title shrinks before any action wraps. */
+.gyro-canvas-toolbar {
+  flex-wrap: nowrap;
+}
+.gyro-canvas-toolbar select {
   flex: 1;
-  min-width: 120px;
-  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .gyro-canvas-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
   padding: var(--gyro-chat-space-4);
+}
+/* Canvas annotate: marks sit over the preview in body content pixels. */
+.gyro-canvas-annotator {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 2;
+  cursor: crosshair;
+  touch-action: none;
+}
+.gyro-canvas-mark {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--gyro-annotation-outline);
+  border-radius: var(--gyro-radius-sm);
+  pointer-events: none;
+}
+.gyro-canvas-mark-label,
+.gyro-canvas-pin {
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  min-width: 20px;
+  max-width: 240px;
+  overflow: hidden;
+  padding: 0 var(--gyro-chat-space-1);
+  line-height: 20px;
+  border: 0;
+  border-radius: var(--gyro-radius-pill);
+  background: var(--gyro-annotation-outline);
+  color: var(--gyro-annotation-ink);
+  font-size: var(--gyro-chat-meta-size);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.gyro-canvas-annotator[data-capturing]
+  :is(.is-hover, .is-drawing, .is-pending, .gyro-browser-annotation-form) {
+  display: none;
+}
+.gyro-canvas-notes > span {
+  flex: 1;
+  color: var(--gyro-muted);
 }
 .gyro-canvas-editor {
   display: block;
@@ -18491,7 +18513,7 @@ button.gyro-response-changed-files:hover {
 }
 .gyro-canvas :is(select, input) {
   min-height: 1.75rem;
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: transparent;
   color: var(--gyro-text-primary);
@@ -18508,9 +18530,6 @@ button.gyro-response-changed-files:hover {
 }
 .gyro-canvas-toolbar {
   border-bottom: 1px solid var(--gyro-border-soft);
-}
-.gyro-canvas-request {
-  border-top: 1px solid var(--gyro-border-soft);
 }
 .gyro-canvas-view-switch {
   flex: none;

@@ -8,7 +8,9 @@ html, body { margin: 0; padding: 0; }
 body { background: #fff; }
 #gyro-canvas-root { min-height: 100vh; }
 .gyro-canvas-selected { outline: 2px solid #3b82f6 !important; outline-offset: 2px; }
-#gyro-canvas-cursor { position: fixed; left: 0; top: 0; width: 12px; height: 12px; margin: 0; border-radius: 50%; background: #e11d2e; outline: 2px solid #fff; pointer-events: none; z-index: 2147483647; transform: translate(-50%, -50%); }
+#gyro-canvas-cursor { position: fixed; left: 0; top: 0; width: 24px; height: 28px; margin: 0; pointer-events: none; z-index: 2147483647; transform: translate3d(-100px, -100px, 0); transform-origin: 2px 2px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); will-change: transform; }
+#gyro-canvas-cursor svg { display: block; width: 24px; height: 28px; overflow: visible; pointer-events: none; transform-origin: 2px 2px; }
+.gyro-canvas-ripple { position: fixed; left: 0; top: 0; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 2px solid #0874df; background: rgba(8, 116, 223, .18); pointer-events: none; z-index: 2147483646; }
 </style>
 <style id="gyro-canvas-page-styles"></style>
 </head>
@@ -92,8 +94,7 @@ body { background: #fff; }
     text = text.replace(/[ \t]+\n/g, "\n").trim();
     if (text.length > 4000) text = text.slice(0, 4000) + "…";
     var computed = getComputedStyle(document.body || document.documentElement);
-    var cursor = document.getElementById("gyro-canvas-cursor");
-    var cursorBox = cursor ? { x: Math.round(cursor.getBoundingClientRect().x), y: Math.round(cursor.getBoundingClientRect().y) } : undefined;
+    var cursorBox = cursorPoint ? { x: Math.round(cursorPoint.x), y: Math.round(cursorPoint.y) } : undefined;
     return {
       viewport: { width: window.innerWidth, height: window.innerHeight, scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) },
       background: computed.backgroundColor,
@@ -104,20 +105,110 @@ body { background: #fff; }
       cursor: cursorBox
     };
   }
+  /*
+   * The model pointer. It is the same arrow the Browser shows, it glides on
+   * the frame clock, and nothing ever waits for it: every action dispatches at
+   * its real coordinates immediately and the cursor catches up on its own.
+   */
+  var cursorNode = null;
+  var cursorPoint = null;
+  var glide = { id: 0, frame: 0 };
+  var reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+
   function cursor() {
+    if (cursorNode && cursorNode.isConnected) return cursorNode;
     var node = document.getElementById("gyro-canvas-cursor");
     if (!node) {
       node = document.createElement("div");
       node.id = "gyro-canvas-cursor";
       node.setAttribute("aria-hidden", "true");
+      node.innerHTML = '<svg width="24" height="28" viewBox="0 0 24 28"><path d="M2 2 L21 16 L13 17 L9 25 Z" fill="rgb(8,116,223)" stroke="white" stroke-width="2" stroke-linejoin="round"/></svg>';
     }
     (document.body || document.documentElement).appendChild(node);
+    cursorNode = node;
     return node;
   }
-  function placeCursor(x, y) {
+  function paintCursor(x, y) {
     var node = cursor();
-    node.style.left = x + "px";
-    node.style.top = y + "px";
+    cursorPoint = { x: x, y: y };
+    // The arrow's tip is (2,2); align it with the page coordinate.
+    node.style.transform = "translate3d(" + (x - 2) + "px," + (y - 2) + "px,0)";
+  }
+  function stopGlide() {
+    glide.id += 1;
+    if (glide.frame) window.cancelAnimationFrame(glide.frame);
+    glide.frame = 0;
+  }
+  function pulseCursor() {
+    var arrow = cursorNode && cursorNode.firstChild;
+    if (!arrow || !arrow.animate) return;
+    try {
+      arrow.animate(
+        [{ transform: "scale(1)" }, { transform: "scale(.8)" }, { transform: "scale(1)" }],
+        { duration: 240, easing: "ease-out" }
+      );
+    } catch (error) {
+      // Arrival feedback must never interfere with an action.
+    }
+  }
+  function ripple(x, y) {
+    if (reducedMotion && reducedMotion.matches) return;
+    var ring = document.createElement("div");
+    ring.className = "gyro-canvas-ripple";
+    ring.setAttribute("aria-hidden", "true");
+    (document.body || document.documentElement).appendChild(ring);
+    var from = "translate3d(" + x + "px," + y + "px,0) scale(.3)";
+    var to = "translate3d(" + x + "px," + y + "px,0) scale(1.1)";
+    ring.style.transform = from;
+    var done = function () { if (ring.parentNode) ring.parentNode.removeChild(ring); };
+    if (ring.animate) {
+      try {
+        var animation = ring.animate(
+          [{ transform: from, opacity: 0.9 }, { transform: to, opacity: 0 }],
+          { duration: 420, easing: "ease-out" }
+        );
+        animation.onfinish = done;
+        animation.oncancel = done;
+        return;
+      } catch (error) {
+        // Fall through to the timer below.
+      }
+    }
+    window.setTimeout(done, 420);
+  }
+  function glideCursor(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!cursorPoint || !window.requestAnimationFrame || (reducedMotion && reducedMotion.matches)) {
+      stopGlide();
+      paintCursor(x, y);
+      return;
+    }
+    var from = cursorPoint;
+    var dx = x - from.x;
+    var dy = y - from.y;
+    var distance = Math.sqrt(dx * dx + dy * dy);
+    if (distance < 1) {
+      stopGlide();
+      paintCursor(x, y);
+      return;
+    }
+    stopGlide();
+    var id = glide.id;
+    var start = window.performance.now();
+    var duration = Math.min(160, Math.max(70, 60 + distance * 0.12));
+    var tick = function (now) {
+      if (id !== glide.id) return;
+      var progress = Math.min(1, Math.max(0, (now - start) / duration));
+      var eased = 1 - Math.pow(1 - progress, 3);
+      if (progress === 1) paintCursor(x, y);
+      else paintCursor(from.x + dx * eased, from.y + dy * eased);
+      if (progress < 1) glide.frame = window.requestAnimationFrame(tick);
+      else {
+        glide.frame = 0;
+        pulseCursor();
+      }
+    };
+    glide.frame = window.requestAnimationFrame(tick);
   }
   function target(ref, x, y) {
     if (ref) {
@@ -140,17 +231,18 @@ body { background: #fff; }
     node.dispatchEvent(new MouseEvent(type, common));
   }
   function pointer(action, ref, x, y, toX, toY, dx, dy) {
+    if (designMode) return designPointer(action, ref, x, y, toX, toY);
     if (action === "scroll") {
       var scroller = ref ? target(ref) : (document.scrollingElement || document.documentElement);
       if (scroller && scroller !== document.body && scroller.scrollHeight > scroller.clientHeight + 1) scroller.scrollBy(dx || 0, dy || 0);
       else window.scrollBy(dx || 0, dy || 0);
       var origin = scroller && scroller.getBoundingClientRect ? scroller.getBoundingClientRect() : { x: 8, y: 8 };
-      placeCursor(origin.x + 8, origin.y + 8);
+      glideCursor(origin.x + 8, origin.y + 8);
       return read();
     }
     var node = target(ref, x, y);
     var from = point(node, x, y);
-    placeCursor(from.x, from.y);
+    glideCursor(from.x, from.y);
     if (action === "move" || action === "hover") {
       fire(node, "mouseover", from.x, from.y, 0);
       fire(node, "mousemove", from.x, from.y, 0);
@@ -160,16 +252,16 @@ body { background: #fff; }
     var dest = action === "drag" ? { x: Number(toX), y: Number(toY) } : from;
     if (action === "drag" && (!isFinite(dest.x) || !isFinite(dest.y))) throw new Error("Drag requires toX and toY.");
     fire(node, "mousedown", from.x, from.y, button);
+    ripple(from.x, from.y);
     if (action === "drag") {
       for (var step = 1; step <= 8; step++) {
         var px = from.x + (dest.x - from.x) * step / 8;
         var py = from.y + (dest.y - from.y) * step / 8;
-        placeCursor(px, py);
         fire(document.elementFromPoint(px, py) || node, "mousemove", px, py, button);
       }
     }
     var landed = document.elementFromPoint(dest.x, dest.y) || node;
-    placeCursor(dest.x, dest.y);
+    glideCursor(dest.x, dest.y);
     fire(landed, "mouseup", dest.x, dest.y, button);
     if (action === "secondary-click") {
       landed.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: dest.x, clientY: dest.y, button: 2 }));
@@ -205,8 +297,132 @@ body { background: #fff; }
       if (node.form && node.form.requestSubmit) node.form.requestSubmit();
     }
     var rect = node.getBoundingClientRect();
-    placeCursor(rect.x + Math.min(12, rect.width / 2), rect.y + rect.height / 2);
+    glideCursor(rect.x + Math.min(12, rect.width / 2), rect.y + rect.height / 2);
     return read();
+  }
+  /*
+   * Design pointer. A design has no free coordinates: a node's place is its
+   * parent and its order among its siblings. So a click selects a node, and a
+   * drag reports where the node would land — the frame that would hold it and
+   * the index among that frame's other children. The pane turns that into one
+   * move op, and the scene repaints.
+   */
+  function designNode(id) {
+    var nodes = root.querySelectorAll("[data-gyro-node]");
+    for (var i = 0; i < nodes.length; i++) {
+      if (nodes[i].getAttribute("data-gyro-node") === id) return nodes[i];
+    }
+    return null;
+  }
+  function designHit(x, y) {
+    var hit = document.elementFromPoint(x, y);
+    return hit && hit.closest ? hit.closest("[data-gyro-node]") : null;
+  }
+  function designBox(node, origin) {
+    var rect = node.getBoundingClientRect();
+    return [Math.round(rect.x - origin.x), Math.round(rect.y - origin.y), Math.round(rect.width), Math.round(rect.height)];
+  }
+  function designCenter(node) {
+    var rect = node.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  }
+  function designParentOf(node, design) {
+    var holder = node.parentElement && node.parentElement.closest ? node.parentElement.closest("[data-gyro-node]") : null;
+    if (!holder || holder === design) return null;
+    return holder.getAttribute("data-gyro-node");
+  }
+  function designIndexOf(node) {
+    var index = 0;
+    for (var sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      if (sibling.hasAttribute("data-gyro-node")) index += 1;
+    }
+    return index;
+  }
+  /*
+   * Where a drop lands. Dropping onto a node places the dragged node beside it,
+   * in that node's frame; dropping onto a frame's own space, or into a gap
+   * between its children, places it inside that frame. Either way the index
+   * comes from where the pointer sits among the frame's other children, so a
+   * drag reads the way a person would describe it.
+   */
+  function designDrop(source, design, x, y) {
+    var hit = document.elementFromPoint(x, y);
+    var under = hit && hit.closest ? hit.closest("[data-gyro-node]") : null;
+    var holder = null;
+    if (!under || under === source || source.contains(under)) {
+      // Nothing there, or the dragged node itself: use the frame around it.
+      holder = hit && hit.closest ? hit.closest("[data-gyro-node]") : null;
+    } else if (hit === under && under.getAttribute("data-gyro-type") === "frame") {
+      holder = under;
+    } else {
+      holder = under.parentElement && under.parentElement.closest ? under.parentElement.closest("[data-gyro-node]") : null;
+    }
+    // Never into itself or its own subtree, and only frames hold children.
+    while (holder && (holder === source || source.contains(holder))) {
+      holder = holder.parentElement && holder.parentElement.closest ? holder.parentElement.closest("[data-gyro-node]") : null;
+    }
+    while (holder && holder !== design && holder.getAttribute("data-gyro-type") !== "frame") {
+      holder = holder.parentElement && holder.parentElement.closest ? holder.parentElement.closest("[data-gyro-node]") : null;
+    }
+    if (!holder) holder = design;
+    var row = getComputedStyle(holder).flexDirection.indexOf("row") === 0;
+    var index = 0;
+    for (var child = holder.firstElementChild; child; child = child.nextElementSibling) {
+      if (child === source || !child.hasAttribute("data-gyro-node")) continue;
+      var rect = child.getBoundingClientRect();
+      var middle = row ? rect.x + rect.width / 2 : rect.y + rect.height / 2;
+      if ((row ? x : y) > middle) index += 1;
+    }
+    return {
+      id: source.getAttribute("data-gyro-node"),
+      parent: holder === design ? null : holder.getAttribute("data-gyro-node"),
+      index: index
+    };
+  }
+  function designPointer(action, ref, x, y, toX, toY) {
+    var design = root.querySelector("[data-gyro-design]");
+    if (!design) throw new Error("This preview is not a design canvas.");
+    if (action === "scroll") throw new Error("Scroll the page with gyro_canvas_read instead; a design has no scroll target.");
+    var origin = design.getBoundingClientRect();
+    var source = null;
+    if (ref) {
+      source = designNode(ref);
+      if (!source) throw new Error("Node " + ref + " is not in this design. Call gyro_canvas_read again.");
+      if (source === design) throw new Error("The design root cannot be selected or moved.");
+    } else if (typeof x === "number" && typeof y === "number") {
+      source = designHit(x, y);
+    } else {
+      throw new Error("Pass a node id as ref, or x and y in preview pixels.");
+    }
+    var at = source ? designCenter(source) : { x: x, y: y };
+    glideCursor(at.x, at.y);
+    var result = { design: true, revision: revision, selected: null, box: null, drag: null };
+    if (!source) {
+      select(null);
+      parent.postMessage({ type: "gyro.canvas.selected", id: null }, "*");
+      result.note = "No design node at that point.";
+      return result;
+    }
+    var id = source.getAttribute("data-gyro-node");
+    result.box = designBox(source, origin);
+    if (action === "move" || action === "hover") {
+      result.hover = id;
+      return result;
+    }
+    select(id);
+    parent.postMessage({ type: "gyro.canvas.selected", id: id }, "*");
+    result.selected = id;
+    ripple(at.x, at.y);
+    if (action !== "drag") return result;
+    if (!Number.isFinite(toX) || !Number.isFinite(toY)) throw new Error("Drag requires toX and toY.");
+    glideCursor(toX, toY);
+    var drop = designDrop(source, design, toX, toY);
+    if (drop.parent === designParentOf(source, design) && drop.index === designIndexOf(source)) {
+      result.note = "That node is already there.";
+      return result;
+    }
+    result.drag = drop;
+    return result;
   }
   /*
    * Design canvases: where each node landed, relative to the design's top-left,
@@ -366,6 +582,30 @@ body { background: #fff; }
     designMode = !!root.querySelector("[data-gyro-design]");
     if (selectedId) select(selectedId);
   }
+  // Annotate: what sits under a preview point. Design nodes by id, HTML by a short selector.
+  function selectorOf(node) {
+    var parts = [];
+    for (var n = node; n && n !== root && n.nodeType === 1 && parts.length < 4; n = n.parentElement) {
+      if (n.id) { parts.unshift("#" + n.id); break; }
+      var part = n.tagName.toLowerCase();
+      if (n.classList[0]) part += "." + n.classList[0];
+      var index = 1;
+      for (var s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) index += 1;
+      if (index > 1) part += ":nth-of-type(" + index + ")";
+      parts.unshift(part);
+    }
+    return parts.join(" > ");
+  }
+  function hitAt(x, y) {
+    var node = document.elementFromPoint(Number(x) || 0, Number(y) || 0);
+    if (!node || node === root || node === document.body || node === document.documentElement) return null;
+    if (designMode) {
+      var design = node.closest("[data-gyro-node]");
+      if (!design) return null;
+      return { id: design.getAttribute("data-gyro-node"), type: design.getAttribute("data-gyro-type") || undefined, name: textOf(design).slice(0, 60), box: boxOf(design) };
+    }
+    return { tag: node.tagName.toLowerCase(), selector: selectorOf(node), name: textOf(node).slice(0, 60), box: boxOf(node) };
+  }
   function select(id) {
     selectedId = id;
     var marked = root.querySelectorAll(".gyro-canvas-selected");
@@ -413,6 +653,7 @@ body { background: #fff; }
     var result;
     try {
       if (data.op === "read") result = { ok: true, snapshot: read() };
+      else if (data.op === "hit") result = { ok: true, snapshot: hitAt(data.x, data.y) };
       else if (data.op === "layout") result = { ok: true, snapshot: layout() };
       else if (data.op === "pointer") result = { ok: true, snapshot: pointer(data.action, data.ref, data.x, data.y, data.toX, data.toY, data.dx, data.dy) };
       else if (data.op === "type") result = { ok: true, snapshot: typeInto(data.ref, data.text, !!data.submit) };

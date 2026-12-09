@@ -11,6 +11,16 @@ import {
 import type { ArtifactRevision, ArtifactsRuntime } from "./artifacts/types";
 import "./canvas-design.css";
 
+export type DesignMenu = {
+  caption: string;
+  otherScheme: "Light" | "Dark";
+  toggleScheme: () => void;
+  exportPage: () => void;
+  nodes: { id: string; label: string }[];
+  selectedId: string | null;
+  selectNode: (id: string) => void;
+};
+
 /**
  * A design canvas is a scene, not a document: select a node, scrub history,
  * export the page. The iframe is keyed by artifact id, so a model edit patches
@@ -24,6 +34,7 @@ export function DesignCanvas({
   sessionId,
   artifactsRuntime,
   frameRef,
+  menuRef,
 }: {
   content: string;
   artifactId: string;
@@ -32,6 +43,8 @@ export function DesignCanvas({
   sessionId?: string;
   artifactsRuntime?: ArtifactsRuntime;
   frameRef?: React.Ref<HTMLIFrameElement>;
+  /** The host's ⋯ menu reads the design's actions from here. */
+  menuRef?: React.MutableRefObject<DesignMenu | undefined>;
 }) {
   const parsed = useMemo(() => parseDesignDoc(content), [content]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -112,6 +125,33 @@ export function DesignCanvas({
     }
   };
 
+  const scheme =
+    previewScheme ?? (doc?.colorScheme === "dark" ? "dark" : "light");
+  useEffect(() => {
+    if (!menuRef) return;
+    menuRef.current = doc
+      ? {
+          caption: `${nodes.length} nodes · ${doc.colorScheme === "dark" ? "dark" : "light"} · ${Math.round(doc.width ?? 1200)}×${Math.round(doc.height ?? 800)}`,
+          otherScheme: scheme === "dark" ? "Light" : "Dark",
+          toggleScheme: () =>
+            setPreviewScheme(scheme === "dark" ? "light" : "dark"),
+          exportPage: () => void exportPage(),
+          nodes: nodes.map((node) => ({
+            id: node.id,
+            label: `${"— ".repeat(node.depth)}${node.name?.trim() || node.id}`,
+          })),
+          selectedId,
+          selectNode: setSelectedId,
+        }
+      : undefined;
+  });
+  useEffect(
+    () => () => {
+      if (menuRef) menuRef.current = undefined;
+    },
+    [menuRef],
+  );
+
   if (!doc) {
     return (
       <div className="gyro-design-view">
@@ -128,82 +168,8 @@ export function DesignCanvas({
     );
   }
 
-  const label = (doc.name ?? "").trim() || title;
   return (
     <div className="gyro-design-view">
-      <div className="gyro-design-toolbar">
-        <div className="gyro-design-meta">
-          <strong>{label}</strong>
-          <span>
-            {nodes.length} nodes ·{" "}
-            {doc.colorScheme === "dark" ? "dark" : "light"} ·{" "}
-            {Math.round(doc.width ?? 1200)}×{Math.round(doc.height ?? 800)}
-          </span>
-        </div>
-        <label className="gyro-design-field">
-          <span>Node</span>
-          <select
-            aria-label="Select a design node"
-            value={selectedId ?? ""}
-            onChange={(event) => setSelectedId(event.target.value || null)}
-          >
-            <option value="">Nothing selected</option>
-            {nodes.map((node) => (
-              <option key={node.id} value={node.id}>
-                {`${"— ".repeat(node.depth)}${node.name?.trim() || node.id}`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="gyro-design-field">
-          <span>Version</span>
-          <input
-            aria-label="Design revision"
-            max={Math.max(latest, 1)}
-            min={1}
-            onChange={(event) => {
-              const next = Number(event.target.value);
-              setViewing(next >= latest ? "live" : next);
-            }}
-            type="range"
-            value={viewing === "live" ? latest : viewing}
-          />
-          <span className="gyro-design-version">
-            {viewing === "live" ? `v${latest}` : `v${viewing}`}
-          </span>
-        </label>
-        <div className="gyro-design-actions">
-          {viewing !== "live" ? (
-            <Button
-              onClick={() => setViewing("live")}
-              size="sm"
-              variant="outline"
-            >
-              Live
-            </Button>
-          ) : null}
-          <Button
-            onClick={() =>
-              setPreviewScheme((current) => {
-                const scheme =
-                  current ?? (doc.colorScheme === "dark" ? "dark" : "light");
-                return scheme === "dark" ? "light" : "dark";
-              })
-            }
-            size="sm"
-            variant="ghost"
-            title="Preview the other color scheme; the stored scene is unchanged"
-          >
-            {(previewScheme ??
-              (doc.colorScheme === "dark" ? "dark" : "light")) === "dark"
-              ? "Light"
-              : "Dark"}
-          </Button>
-          <Button onClick={() => void exportPage()} size="sm" variant="outline">
-            Export HTML
-          </Button>
-        </div>
-      </div>
       <div className="gyro-design-stage">
         <CanvasSurface
           artifactKey={artifactId}
@@ -216,36 +182,62 @@ export function DesignCanvas({
           width="100%"
         />
       </div>
-      <div className="gyro-design-footer">
-        {selected ? (
-          <span className="gyro-design-selection">
-            <code>{selected.id}</code>
-            <span>
-              {selected.type}
-              {selected.text ? ` · ${selected.text.slice(0, 48)}` : ""}
+      {selected || status || latest > 1 ? (
+        <div className="gyro-design-footer">
+          {selected ? (
+            <span className="gyro-design-selection">
+              <code>{selected.id}</code>
+              <span>
+                {selected.type}
+                {selected.text ? ` · ${selected.text.slice(0, 48)}` : ""}
+              </span>
+              <Button
+                onClick={() => {
+                  void navigator.clipboard?.writeText(selected.id);
+                  setStatus(`Copied ${selected.id}.`);
+                }}
+                size="sm"
+                variant="ghost"
+              >
+                Copy id
+              </Button>
             </span>
-            <Button
-              onClick={() => {
-                void navigator.clipboard?.writeText(selected.id);
-                setStatus(`Copied ${selected.id}.`);
-              }}
-              size="sm"
-              variant="ghost"
-            >
-              Copy id
-            </Button>
-          </span>
-        ) : (
-          <span>
-            Click a node in the design, or pick one above to name it in chat.
-          </span>
-        )}
-        {status ? (
-          <span className="gyro-design-status" role="status">
-            {status}
-          </span>
-        ) : null}
-      </div>
+          ) : null}
+          {latest > 1 ? (
+            <label className="gyro-design-field">
+              <span>Version</span>
+              <input
+                aria-label="Design revision"
+                max={latest}
+                min={1}
+                onChange={(event) => {
+                  const next = Number(event.target.value);
+                  setViewing(next >= latest ? "live" : next);
+                }}
+                type="range"
+                value={viewing === "live" ? latest : viewing}
+              />
+              <span className="gyro-design-version">
+                {viewing === "live" ? `v${latest}` : `v${viewing}`}
+              </span>
+              {viewing !== "live" ? (
+                <Button
+                  onClick={() => setViewing("live")}
+                  size="sm"
+                  variant="ghost"
+                >
+                  Live
+                </Button>
+              ) : null}
+            </label>
+          ) : null}
+          {status ? (
+            <span className="gyro-design-status" role="status">
+              {status}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

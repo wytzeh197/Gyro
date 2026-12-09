@@ -63,7 +63,7 @@
 .gyro-usage-provider-card {
   align-items: center;
   background: color-mix(in srgb, var(--gyro-text) 3%, transparent);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-lg);
   display: grid;
   gap: 12px;
@@ -135,7 +135,7 @@
 .gyro-usage-provider-select > span {
   align-items: center;
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   display: inline-flex;

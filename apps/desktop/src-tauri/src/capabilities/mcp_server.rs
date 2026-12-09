@@ -445,9 +445,9 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
         }),
         CapabilityId::BrowserMouse => serde_json::json!({
             "action": { "type": "string", "enum": ["move", "hover", "click", "double-click", "secondary-click", "drag"], "description": "Use move to glide the model's pointer, hover for CSS hover, or click, double-click, secondary-click, or drag to press a button." },
-            "captureId": { "type": "string", "description": "Filename from a recent screenshot of this chat's browser" },
-            "x": { "type": "number", "description": "Start X in browser CSS pixels from the screenshot's top-left" },
-            "y": { "type": "number", "description": "Start Y in browser CSS pixels from the screenshot's top-left" },
+            "captureId": { "type": "string", "description": "Optional filename from a recent screenshot of this chat's browser, for aiming at pixels from that picture; omit it to aim with coordinates from read_page or find." },
+            "x": { "type": "number", "description": "Start X in browser CSS pixels from the page's top-left" },
+            "y": { "type": "number", "description": "Start Y in browser CSS pixels from the page's top-left" },
             "toX": { "type": "number", "description": "Required destination X for drag" },
             "toY": { "type": "number", "description": "Required destination Y for drag" }
         }),
@@ -499,7 +499,7 @@ fn desktop_capability_tool_schema_inner(id: CapabilityId) -> serde_json::Value {
         CapabilityId::BrowserSelectTarget => vec!["targetId"],
         CapabilityId::BrowserPreviewClick => vec!["captureId", "x", "y"],
         CapabilityId::BrowserClick => vec!["ref"],
-        CapabilityId::BrowserMouse => vec!["action", "captureId", "x", "y"],
+        CapabilityId::BrowserMouse => vec!["action", "x", "y"],
         CapabilityId::BrowserType => vec!["text"],
         CapabilityId::BrowserFormInput => vec!["ref", "value"],
         CapabilityId::GithubWorkflowLogs | CapabilityId::GithubRerunWorkflow => vec!["runId"],

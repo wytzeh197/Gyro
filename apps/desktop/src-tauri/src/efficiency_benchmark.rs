@@ -389,6 +389,7 @@ fn validate(spec: &Spec) -> anyhow::Result<()> {
                     | "recoverable-evidence"
                     | "tight-evidence"
                     | "batch-reads"
+                    | "batch-reads-compact-catalog"
                     | "compact-cli-catalog"
                     | "catalog-retention"
                     | "routine-profile"
@@ -783,12 +784,14 @@ fn apply_efficiency_variant(e: &mut gyro_core::efficiency::Config, variant: &str
     e.task_state = variant == "combined" || variant == "task-state";
     e.repository_retrieval = variant == "combined" || variant == "retrieval";
     e.progress_detection = variant == "combined" || variant == "progress-detection";
-    e.compact_tool_catalog = variant == "combined" || variant == "compact-tool-catalog";
+    // The paired variant measures whether fewer requests and a smaller schema add up.
+    let paired = variant == "batch-reads-compact-catalog";
+    e.compact_tool_catalog = paired || variant == "combined" || variant == "compact-tool-catalog";
     e.focused_workspace_catalog = variant == "focused-workspace-catalog";
     e.recoverable_evidence = variant == "combined" || variant == "recoverable-evidence";
     // Keep mutually exclusive evidence policies separate from the combined candidate.
     e.tight_evidence = variant == "tight-evidence";
-    e.batch_reads = variant == "batch-reads";
+    e.batch_reads = paired || variant == "batch-reads";
     e.compact_cli_catalog = variant == "compact-cli-catalog";
     e.retain_tool_catalog = variant == "combined" || variant == "catalog-retention";
     e.fresh_read_inline_bytes = match variant {
@@ -1828,6 +1831,17 @@ mod tests {
             assert_eq!(actual, expected, "{variant} changed an unrelated policy");
             assert!(!actual.policies());
         }
+    }
+
+    #[test]
+    fn batch_reads_compact_catalog_turns_on_exactly_both() {
+        let mut expected = gyro_core::efficiency::Config::default();
+        apply_efficiency_variant(&mut expected, "batch-reads");
+        expected.compact_tool_catalog = true;
+        let mut actual = gyro_core::efficiency::Config::default();
+        apply_efficiency_variant(&mut actual, "batch-reads-compact-catalog");
+        assert_eq!(actual, expected);
+        assert!(actual.policies());
     }
 
     #[test]

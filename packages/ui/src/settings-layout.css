@@ -1020,7 +1020,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
 
 :root[data-theme] .gyro-provider-api-key-row > input {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   flex: 1 1 200px;
@@ -1183,7 +1183,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
 
 :root[data-theme] .gyro-provider-custom-form :is(input, textarea) {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font-size: var(--gyro-font-micro);
@@ -1347,7 +1347,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
   --gyro-provider-columns: minmax(0, 0.95fr) minmax(0, 1fr) minmax(0, 1.2fr)
     calc(180px * var(--gyro-ui-scale, 1));
   background: color-mix(in srgb, var(--gyro-text) 1.6%, transparent);
-  border: var(--gyro-hairline) solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-lg);
   gap: 0;
   overflow: hidden;
@@ -1706,7 +1706,7 @@ html:root[data-theme] .gyro-settings-surface .gyro-workspace-contribution-title 
 :root[data-theme]
   .gyro-settings-group-rows:has(> .gyro-provider-custom-section) {
   background: color-mix(in srgb, var(--gyro-text) 1.6%, transparent);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: 14px;
   gap: 0;
   overflow: hidden;

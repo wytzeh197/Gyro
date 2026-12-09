@@ -43,7 +43,8 @@ const probe = `<!doctype html><html><head><meta charset="utf-8"></head>
       resolve(event.data);
     };
     addEventListener("message", onResult);
-    frame.contentWindow.postMessage({ type: "gyro.canvas.agent", id, op }, "*");
+    const message = typeof op === "string" ? { op } : op;
+    frame.contentWindow.postMessage({ type: "gyro.canvas.agent", id, ...message }, "*");
   });
   window.designNode = (id) => frame.contentDocument.querySelector('[data-gyro-node="' + id + '"]');
 </script></body></html>`;
@@ -256,8 +257,93 @@ try {
   // The hero centers its children, so 2000 px spills about 650 px a side.
   assert.ok(flagged.by[0] > 600, `names how far it spills: ${JSON.stringify(flagged)}`);
 
+  // The design pointer: a click selects a node, a drag says where it lands.
+  await evaluate(`window.paint(${JSON.stringify(second)}, 5)`);
+  await until(() => evaluate("window.__painted === 5"), "the pointer paint");
+  const byRef = await evaluate(
+    `window.ask({ op: "pointer", action: "click", ref: "title" })`,
+  );
+  assert.equal(byRef.ok, true, byRef.error);
+  assert.equal(byRef.snapshot.design, true);
+  assert.equal(byRef.snapshot.selected, "title");
+  assert.equal(byRef.snapshot.box.length, 4);
+  assert.equal(
+    await evaluate(
+      "window.designNode('title').classList.contains('gyro-canvas-selected')",
+    ),
+    true,
+    "a pointer click selects the node it names",
+  );
+  const point = await evaluate(
+    `(() => { const r = window.designNode('card-fast-title').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
+  );
+  const byPoint = await evaluate(
+    `window.ask({ op: "pointer", action: "click", x: ${point.x}, y: ${point.y} })`,
+  );
+  assert.equal(byPoint.snapshot.selected, "card-fast-title");
+  // Dropping into the gap before the first card reorders inside its frame.
+  const gap = await evaluate(
+    `(() => { const r = window.designNode('features').getBoundingClientRect(); return { x: r.x + 6, y: r.y + r.height / 2 }; })()`,
+  );
+  const reordered = await evaluate(
+    `window.ask({ op: "pointer", action: "drag", ref: "card-cheap", x: ${gap.x}, y: ${gap.y}, toX: ${gap.x}, toY: ${gap.y} })`,
+  );
+  assert.equal(reordered.ok, true, reordered.error);
+  assert.deepEqual(reordered.snapshot.drag, {
+    id: "card-cheap",
+    parent: "features",
+    index: 0,
+  });
+  // The frame only reports; the host commits the op. Once the scene shows the
+  // node there, the same drag has nothing left to do.
+  const moved = {
+    ...retitled,
+    nodes: [
+      ...retitled.nodes.filter((node) => node.id === "card-cheap"),
+      ...retitled.nodes.filter((node) => node.id !== "card-cheap"),
+    ],
+  };
+  await evaluate(`window.paint(${JSON.stringify(designToHtml(moved))}, 6)`);
+  await until(() => evaluate("window.__painted === 6"), "the reordered paint");
+  const still = await evaluate(
+    `window.ask({ op: "pointer", action: "drag", ref: "card-cheap", x: ${gap.x}, y: ${gap.y}, toX: ${gap.x}, toY: ${gap.y} })`,
+  );
+  assert.equal(still.ok, true, still.error);
+  assert.equal(still.snapshot.drag, null, "a node already there is not moved again");
+  assert.ok(String(still.snapshot.note).includes("already"), still.snapshot.note);
+
+  // The HTML pointer: the click lands at once, the cursor glides after it.
+  const page = `<div style="padding:40px"><button id="go" style="width:200px;height:60px">Go</button><p id="out">idle</p></div>
+<script>document.getElementById("go").addEventListener("click", () => { document.getElementById("out").textContent = "clicked"; });</script>`;
+  await evaluate(`window.paint(${JSON.stringify(page)}, 7)`);
+  await until(() => evaluate("window.__painted === 7"), "the html paint");
+  const pressed = await evaluate(
+    `window.ask({ op: "pointer", action: "click", x: 140, y: 70 })`,
+  );
+  assert.equal(pressed.ok, true, pressed.error);
+  assert.equal(
+    await evaluate(
+      "window.frameWindow().document.getElementById('out').textContent",
+    ),
+    "clicked",
+    "the click landed without waiting for the cursor to arrive",
+  );
+  assert.ok(
+    await evaluate(
+      "!!window.frameWindow().document.getElementById('gyro-canvas-cursor')",
+    ),
+    "the model pointer is visible",
+  );
+  await until(
+    () =>
+      evaluate(
+        `(() => { const c = window.frameWindow().document.getElementById('gyro-canvas-cursor'); return !!c && c.style.transform.includes('translate3d(138px, 68px'); })()`,
+      ),
+    "the cursor gliding to the click point",
+  );
+
   console.log(
-    "Canvas runtime probe passed: patched a design with no frame reload, kept an untouched node element and a frame marker, outlined a selected node, repainted in place, and measured a layout that flags a node outside its parent.",
+    "Canvas runtime probe passed: patched a design with no frame reload, kept an untouched node element and a frame marker, outlined a selected node, repainted in place, measured a layout that flags a node outside its parent, selected and dragged design nodes with the pointer, and clicked an HTML control while the cursor glided behind it.",
   );
 } finally {
   ws?.close();

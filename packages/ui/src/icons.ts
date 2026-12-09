@@ -302,6 +302,9 @@ export const Circle = /* @__PURE__ */ createLucideIcon("Circle", [
   ["circle", { cx: "12", cy: "12", r: "8.5", key: "0" }],
 ]);
 
+/** Empty glyph: keeps an icon column aligned where a row has no mark. */
+export const Blank = /* @__PURE__ */ createLucideIcon("Blank", []);
+
 export const CircleAlert = /* @__PURE__ */ createLucideIcon("CircleAlert", [
   ["circle", { cx: "12", cy: "12", r: "8.5", key: "0" }],
   ["path", { d: "M12 7.75V12.5", key: "1" }],
@@ -479,6 +482,10 @@ export const Command = /* @__PURE__ */ createLucideIcon("Command", [
       key: "0",
     },
   ],
+]);
+
+export const Dot = /* @__PURE__ */ createLucideIcon("Dot", [
+  ["circle", { cx: "12", cy: "12", r: "3", fill: "currentColor", key: "0" }],
 ]);
 
 export const Copy = /* @__PURE__ */ createLucideIcon("Copy", [

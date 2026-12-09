@@ -1008,6 +1008,34 @@ fn command_output_with_limits_scoped(
                 .map(|(key, value)| (key.to_owned(), value.map(OsString::from))),
         );
     }
+    if provider_id == "anthropic" {
+        let mut command = std::process::Command::new("claude");
+        if let Some(source) = data_home {
+            command.env("CLAUDE_CONFIG_DIR", source);
+        }
+        let paths = crate::GyroPaths::for_current_user()
+            .map_err(|error| CommandOutputError::Unavailable(error.to_string()))?;
+        let home = crate::provider_runtime::claude_home::configure(&mut command, &paths)
+            .map_err(|error| CommandOutputError::Unavailable(error.to_string()))?;
+        request
+            .env
+            .push(("CLAUDE_CONFIG_DIR".into(), Some(home.into_os_string())));
+    }
+    if provider_id == "xai" {
+        let mut command = std::process::Command::new("grok");
+        if let Some(source) = data_home {
+            command.env("GROK_HOME", source);
+        }
+        let paths = crate::GyroPaths::for_current_user()
+            .map_err(|error| CommandOutputError::Unavailable(error.to_string()))?;
+        crate::provider_runtime::grok_home::configure(&mut command, &paths)
+            .map_err(|error| CommandOutputError::Unavailable(error.to_string()))?;
+        request.env.extend(
+            command
+                .get_envs()
+                .map(|(key, value)| (key.to_owned(), value.map(OsString::from))),
+        );
+    }
     let outcome = run_command(request, CancellationToken::default(), |_| {})
         .map_err(|error| CommandOutputError::Unavailable(error.to_string()))?;
     match &outcome.termination {

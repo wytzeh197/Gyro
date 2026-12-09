@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 
 import {
   branchChipFromHeads,
+  branchChipText,
   environmentActions,
   environmentNotice,
   environmentSync,
   middleTruncate,
   projectFolderBranches,
+  toggleOpenFolder,
 } from "../packages/ui/src/environment-actions.ts";
 
 const repo = (overrides = {}) => ({
@@ -418,4 +420,20 @@ console.log("environment actions checks passed");
     }),
     { branch: "v0.2.2", otherCount: 0 },
   );
+}
+
+{
+  // The chip names what +N counts, and caps at +9; the tooltip has the rest.
+  assert.equal(branchChipText({ branch: "main", otherCount: 0 }), "main");
+  assert.equal(branchChipText({ branch: "main", otherCount: 1 }), "main +1 folder");
+  assert.equal(branchChipText({ branch: "main", otherCount: 2 }), "main +2 folders");
+  assert.equal(branchChipText({ branch: "main", otherCount: 14 }), "main +9 folders");
+}
+
+{
+  // Folder groups open and close on their own, so several stay open.
+  const open = toggleOpenFolder(["/w/web"], "/w/api");
+  assert.deepEqual(open, ["/w/web", "/w/api"]);
+  assert.deepEqual(toggleOpenFolder(open, "/w/web"), ["/w/api"]);
+  assert.deepEqual(toggleOpenFolder([], "/w/docs"), ["/w/docs"]);
 }

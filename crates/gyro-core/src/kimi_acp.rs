@@ -219,6 +219,8 @@ pub struct KimiAcpRequest {
     pub provider_label: String,
     pub program: OsString,
     pub program_args: Vec<OsString>,
+    /// Extra env for the agent, such as a private provider home.
+    pub env: Vec<(OsString, OsString)>,
     pub auth_method_ids: Vec<String>,
     pub workspace: PathBuf,
     pub prompt: Vec<Value>,
@@ -362,8 +364,18 @@ impl KimiAcpConnection {
         for (key, _) in request.credentials.env_overrides() {
             command.env_remove(key);
         }
+        command.envs(request.env.iter().map(|(key, value)| (key, value)));
         if let Some(provider_id) = provider_id_from_program(&request.program.to_string_lossy()) {
             try_apply_stored_provider_api_key(&mut command, provider_id)?;
+            // Health checks and model discovery open sessions too; keep every
+            // Grok session out of `~/.grok`. Unit fakes stay off the real data dir.
+            #[cfg(not(test))]
+            if provider_id == "xai" {
+                crate::provider_runtime::grok_home::configure(
+                    &mut command,
+                    &crate::GyroPaths::for_current_user()?,
+                )?;
+            }
         }
         let managed_mode = if profile.managed_agent {
             Some(crate::opencode_policy::configure(
@@ -3305,6 +3317,7 @@ pub fn discover_acp_models(
         provider_label: provider_label.into(),
         program: program.into(),
         program_args,
+        env: Vec::new(),
         auth_method_ids: auth_method_ids.iter().map(ToString::to_string).collect(),
         workspace: std::env::temp_dir(),
         prompt: Vec::new(),
@@ -3375,6 +3388,7 @@ pub fn check_acp_health(
         provider_label: provider_label.into(),
         program: program.into(),
         program_args,
+        env: Vec::new(),
         auth_method_ids: auth_method_ids.iter().map(ToString::to_string).collect(),
         workspace: std::env::temp_dir(),
         prompt: Vec::new(),
@@ -4689,6 +4703,7 @@ done
             provider_label: "Kimi".into(),
             program: program.into_os_string(),
             program_args: Vec::new(),
+            env: Vec::new(),
             auth_method_ids: vec!["login".into()],
             workspace,
             prompt: vec![json!({"type": "text", "text": "hello"})],

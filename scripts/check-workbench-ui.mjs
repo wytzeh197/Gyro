@@ -4912,13 +4912,8 @@ expect(
     sourceIncludes(surfaceSource, '"task-check-recorded"') &&
     sourceIncludes(surfaceSource, '"project-import-metadata"') &&
     styleSource.includes(".gyro-response-actions .gyro-message-token-count") &&
-    // Copy is quiet until hover or focus; touch screens always show it.
-    /@media \(hover: hover\) \{\s*\.gyro-response-actions:not\(\.gyro-council-actions\) \.gyro-message-copy \{\s*opacity: 0;/.test(
-      styleSource,
-    ) &&
-    /\.gyro-response:is\(:hover, :focus-within\)\s*> \.gyro-response-actions\s*\.gyro-message-copy \{\s*opacity: 1;/.test(
-      styleSource,
-    ) &&
+    // Copy stays visible; it never hides until hover.
+    !/\.gyro-message-copy \{\s*opacity: 0;/.test(styleSource) &&
     typeSource.includes("ProviderChatStreamEvent") &&
     typeSource.includes("ProviderResumeCursor") &&
     sourceIncludes(tauriSource, "SessionEventKind::AssistantMessage") &&
@@ -8004,7 +7999,8 @@ expect(
       (providerId) => sourceIncludes(surfaceSource, `case "${providerId}":`),
     ) &&
     sourceIncludes(surfaceSource, "detail: approvalCopy.gatedDetail") &&
-    sourceIncludes(surfaceSource, "detail: approvalCopy.autoDetail") &&
+    // Approve for Me shows a short line; the per-provider rules sit in its tooltip.
+    sourceIncludes(surfaceSource, "tooltip: approvalCopy.autoDetail") &&
     sourceIncludes(surfaceSource, "detail: approvalCopy.directDetail") &&
     sourceIncludes(
       surfaceSource,

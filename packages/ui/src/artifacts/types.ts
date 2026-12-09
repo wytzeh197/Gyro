@@ -142,4 +142,13 @@ export type ArtifactsRuntime = {
     bytes: number;
   }>;
   subscribe: (listener: (event: ArtifactUpdatedEvent) => void) => () => void;
+  /** Native picture of the visible canvas preview, in window coordinates. */
+  capturePreview?: (box: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  }) => Promise<{ path: string; width: number; height: number }>;
 };
