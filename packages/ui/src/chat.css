@@ -9378,11 +9378,11 @@ button.gyro-response-changed-files:hover {
   > p:last-child::after {
   animation: gyro-run-breathe var(--gyro-chat-motion-spin) ease-in-out infinite;
   background: var(--gyro-accent);
-  border-radius: 1px;
+  border-radius: var(--gyro-radius-pill);
   content: "";
   display: inline-block;
   height: 1em;
-  margin-inline-start: 2px;
+  margin-inline-start: calc(var(--gyro-chat-space-1) / 2);
   vertical-align: -0.15em;
   width: 2px;
 }
@@ -12721,7 +12721,7 @@ button.gyro-response-changed-files:hover {
   .gyro-chat-run-change-summary.is-complete {
   background: var(--gyro-surface);
   border: 1px solid var(--gyro-surface-border);
-  box-shadow: 0 4px 18px -6px var(--gyro-premium-shadow-soft);
+  box-shadow: var(--gyro-shadow-composer);
 }
 
 :root[data-theme]
@@ -19290,8 +19290,10 @@ button.gyro-response-changed-files:hover {
 }
 
 .gyro-titlebar-title .gyro-chat-thread-identity > strong {
+  flex: 1 1 auto;
   font-size: inherit;
   font-weight: inherit;
+  min-width: calc(80px * var(--gyro-ui-scale, 1));
 }
 
 .gyro-titlebar-title .gyro-thread-project-icon {

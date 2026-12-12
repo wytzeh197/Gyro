@@ -25,10 +25,11 @@
   background: color-mix(in oklab, var(--gyro-text) 4%, var(--gyro-pane));
   border: 1px solid color-mix(in srgb, var(--gyro-text) 7%, transparent);
   box-shadow: none;
-  border-radius: calc(var(--gyro-radius-composer) + 5px);
+  --gyro-composer-tray-radius: calc(var(--gyro-radius-composer) + 5px);
+  border-radius: var(--gyro-composer-tray-radius);
   min-height: 0;
   overflow: visible;
-  padding: 4px;
+  padding: var(--gyro-chat-space-1);
 }
 :root[data-theme="light"] .gyro-chat-surface .gyro-composer-shell {
   background: color-mix(in oklab, var(--gyro-text) 2%, var(--gyro-pane));
@@ -80,7 +81,7 @@
   backdrop-filter: none;
   box-shadow: none;
   min-height: 0;
-  padding: var(--gyro-space-compact) var(--gyro-space-compact) var(--gyro-space-standard);
+  padding: var(--gyro-space-compact) 0 var(--gyro-space-standard);
   position: relative;
   inset: auto;
 }

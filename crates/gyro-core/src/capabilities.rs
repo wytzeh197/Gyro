@@ -1218,7 +1218,7 @@ pub const CAPABILITY_DESCRIPTORS: &[CapabilityDescriptor] = &[
     CapabilityDescriptor {
         id: CapabilityId::CanvasPointer,
         class: CapabilityClass::WorkspaceInspect,
-        description: "Click, move, drag, or scroll an HTML canvas with gyro_canvas_pointer after gyro_canvas_read, or set a field with gyro_canvas_type. Pass action move, hover, click, secondary-click, drag, or scroll. Use a ref from the latest readout, or x and y in preview CSS pixels. Drag requires toX and toY. A stale ref changes nothing, so read again. On a design canvas, pass a node id as ref: click selects the node and drag moves it to the frame and order under the drop point, which commits one revision. The result is a fresh readout, with a screenshot only if asked.",
+        description: "Click, move, drag, or scroll an HTML canvas with gyro_canvas_pointer after gyro_canvas_read, set a field with gyro_canvas_type, or change a design with gyro_canvas_apply. Pass action move, hover, click, secondary-click, drag, or scroll. Use a ref from the latest readout, or x and y in preview CSS pixels. Drag requires toX and toY. A stale ref changes nothing, so read again. On a design canvas, pass a node id as ref: click selects the node and drag moves it to the frame and order under the drop point, which commits one revision. The result is a fresh readout, with a screenshot only if asked.",
     },
     CapabilityDescriptor {
         id: CapabilityId::CanvasType,

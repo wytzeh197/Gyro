@@ -7028,17 +7028,21 @@ done
         assert!(error.contains("invalid Kimi ACP JSON"), "{error}");
 
         let blocks = super::ACP_MAX_FRAME_BYTES / 65_536 + 1;
-        let script = format!(
-            "read line\nprintf '{{\\\"payload\\\":\\\"'\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null | LC_ALL=C tr '\\000' x\nprintf '\\\"}}\\n'"
-        );
+        // Zeros and no newline, same as the frame-limit test that does not
+        // depend on tr. The reader stops at the cap while the writer is open.
+        let script =
+            format!("read line\ndd if=/dev/zero bs=65536 count={blocks} 2>/dev/null\nsleep 10");
         let (temp, program) = acp_fixture(&script);
+        let mut request = fixture_request(
+            program,
+            temp.path().to_path_buf(),
+            CancellationToken::default(),
+            None,
+        );
+        request.timeout = Duration::from_secs(6);
+        request.inactivity_timeout = Duration::from_secs(6);
         let oversized = run_kimi_acp(
-            fixture_request(
-                program,
-                temp.path().to_path_buf(),
-                CancellationToken::default(),
-                None,
-            ),
+            request,
             |_| {},
             |_| {},
             |_| Ok(KimiAcpApprovalDecision::RejectOnce),
@@ -7046,7 +7050,7 @@ done
         )
         .unwrap_err()
         .to_string();
-        assert!(oversized.contains("size limit"));
+        assert!(oversized.contains("size limit"), "{oversized}");
 
         let health = check_kimi_acp_health(
             OsString::from("/definitely/missing/gyro-kimi"),
