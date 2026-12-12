@@ -4,7 +4,7 @@
   "contextVerification": "OpenAI signed-in model cache; Claude Code model-config documentation; Kimi Code models; Grok Build slash-command docs; DeepSeek pricing; Mistral known-limitations; all 12 curated OpenRouter ids matched /api/v1/models. These are connection baselines; runtime allocations override them. Mistral's Large 4 card advertises 1M but does not establish the latest alias target; live endpoint metadata remains authoritative. MiniMax's OpenAI-compatible chat reference was rechecked 2026-12-07.",
   "vocabulary": "Gyro's positive effort levels only. none/minimal and thinking toggles are not exposed.",
   "sources": {
-    "openai": "Codex 0.169.0 signed-in catalog on 2026-11-17: GPT-6.2 Astra serves 272000 and GPT-6.2 Sol serves 500000 by default. Both default to low and support low through ultra. Codex signed-in model cache checked 2026-10-30: gpt-6.1-terra has a 500000 context window, low default effort, and low through ultra effort levels. Codex 0.163.0 signed-in catalog rechecked 2026-10-23: 500000 for gpt-6.1-sol, 272000 for the other models then available. A logged-out `codex debug models` prints the bundled 272000 stub for Sol. API maxima are separate. https://learn.chatgpt.com/docs/models",
+    "openai": "Codex signed-in model cache checked 2026-12-12: GPT-6.3 Astra serves 272000 by default, defaults to low, and supports low through ultra plus persistent, which Gyro does not expose. Codex 0.169.0 signed-in catalog on 2026-11-17: GPT-6.2 Astra serves 272000 and GPT-6.2 Sol serves 500000 by default. Both default to low and support low through ultra. Codex signed-in model cache checked 2026-10-30: gpt-6.1-terra has a 500000 context window, low default effort, and low through ultra effort levels. Codex 0.163.0 signed-in catalog rechecked 2026-10-23: 500000 for gpt-6.1-sol, 272000 for the other models then available. A logged-out `codex debug models` prints the bundled 272000 stub for Sol. API maxima are separate. https://learn.chatgpt.com/docs/models",
     "anthropic": "https://code.claude.com/docs/en/model-config checked 2026-11-30: Fable models, Sonnet 5 and later, Haiku 5.5, and Opus 4.7 and later use native 1M context without a [1m] suffix. Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 default to medium. Claude Code 2.1.332 reports context.window 1e6 (1000000) for claude-fable-5-2. Builds 2.1.319, 2.1.322, and 2.1.325 reported 200000. Fable is included on Max, Ultra, and Team Premium up to half the weekly limit, and bills to usage credits on Pro and Team Standard. Runtime reports preserve smaller limits.",
     "kimi": "https://www.kimi.com/code/docs/en/kimi-code/models.html rechecked 2026-11-30. Current plans are Plus, Pro, Max, and Ultra. Legacy plans remain Moderato, Allegretto, and above. k3 and k3.1-pro are 262144 on Plus and Moderato, and 1048576 on Pro and above and on Allegretto and above. k3.1-pro-highspeed is those higher tiers at 1048576. k3-256k is a fixed 262144 on Plus and Moderato and above. kimi-for-coding is 1048576 on Plus and above. kimi-for-coding-highspeed is 262144 on Pro and above and on Allegretto and above. K3.1 defaults to high. The offline baseline for the plan-split models is the lower ceiling.",
     "xai": "Grok Build CLI 1.0.67 models cache, fetched 2026-10-23 from https://cli-chat-proxy.grok.com/v1/models. context_window is 256000 for grok-4.7, grok-4.6, grok-4.5, and grok-4.7-build-fast. 500000 is only the optional larger CLI window. This connection is not the public API.",
@@ -23,6 +23,13 @@
     "defaultReasoningEffort"
   ],
   "models": [
+    [
+      "openai",
+      "gpt-6.3-astra",
+      272000,
+      ["low", "medium", "high", "xhigh", "max", "ultra"],
+      "low"
+    ],
     [
       "openai",
       "gpt-6.2-astra",

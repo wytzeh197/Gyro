@@ -128,6 +128,24 @@ export function projectFolderForPath(project: GyroProject, path: string) {
   return project.folders.find((folder) => isPathInFolder(path, folder));
 }
 
+/**
+ * The project a chat started from `sourceSessionId` belongs to: the project
+ * listing the source chat, or the project whose folder holds the new chat.
+ * Chats started outside a project's own new-chat flow still land where the
+ * user looks for them instead of only under a folder group.
+ */
+export function projectForStartedSession(
+  projects: readonly GyroProject[] | undefined,
+  sourceSessionId: string | undefined,
+  workspacePath: string,
+) {
+  const list = projects ?? [];
+  return (
+    projectForSession(list, sourceSessionId) ??
+    list.find((project) => projectFolderForPath(project, workspacePath))
+  );
+}
+
 function validPath(value: unknown): value is string {
   return (
     typeof value === "string" &&

@@ -102,6 +102,7 @@ function Fixture() {
     effort: "high" as const,
   });
   const [draft, setDraft] = useState("");
+  const [continuedEvents, setContinuedEvents] = useState<SessionEvent[]>([]);
 
   const newChatEvents: SessionEvent[] = [
     {
@@ -154,7 +155,7 @@ function Fixture() {
               ? []
               : stage === "new-chat"
                 ? newChatEvents
-                : sourceEvents
+                : [...sourceEvents, ...continuedEvents]
           }
           sessionTitle={stage === "new-chat" ? started.title : sourceTitle}
           paneKey="task-handoff-preview"
@@ -180,6 +181,29 @@ function Fixture() {
                 modelId: start.modelId,
                 effort: (start.reasoningEffort ?? "high") as "high",
               });
+            },
+            onContinueHere: ({ task, start }) => {
+              setContinuedEvents((current) => [
+                ...current,
+                {
+                  id: `continued-${current.length}`,
+                  sessionId: "source",
+                  turnId: `continue-${current.length}`,
+                  kind: "user-message",
+                  createdAt: new Date().toISOString(),
+                  message: start.prompt,
+                  payload: {},
+                },
+              ]);
+              setStatuses((current) => ({
+                ...current,
+                [task.id]: {
+                  status: "started",
+                  chat: "current",
+                  sessionId: "source",
+                  chatTitle: sourceTitle,
+                },
+              }));
             },
             onDismiss: (task) =>
               setStatuses((current) => ({

@@ -9368,6 +9368,32 @@ button.gyro-response-changed-files:hover {
   gap: var(--gyro-chat-block-gap);
   padding-top: 0;
 }
+
+/* While the answer is still being written, the live state sits on the text
+   itself: a breathing caret at the tail of the last paragraph. Without it a
+   pause between steps — a tool call, a long thought — reads as the end of the
+   message, and whatever the model writes next looks like a second reply. */
+.gyro-chat-run-timeline.is-final-response.is-live
+  .gyro-response-body
+  > p:last-child::after {
+  animation: gyro-run-breathe var(--gyro-chat-motion-spin) ease-in-out infinite;
+  background: var(--gyro-accent);
+  border-radius: 1px;
+  content: "";
+  display: inline-block;
+  height: 1em;
+  margin-inline-start: 2px;
+  vertical-align: -0.15em;
+  width: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gyro-chat-run-timeline.is-final-response.is-live
+    .gyro-response-body
+    > p:last-child::after {
+    animation: none;
+  }
+}
 .gyro-chat-turn > .gyro-message.is-user {
   justify-content: stretch;
 }
@@ -10438,23 +10464,24 @@ button.gyro-response-changed-files:hover {
   transform: translateX(-50%);
   width: 1px;
 }
-/* The split seam starts under the top bar. The bar itself stays clear. */
+/* Split columns read as separate panes: the gap between them is the seam, and
+   its hairline runs the full height so the boundary also shows in the top bars. */
 .gyro-chat-grid.has-multiple-panes[data-arrangement="columns"] {
   background: var(--gyro-app);
 }
-.gyro-chat-grid[data-arrangement="columns"] > .gyro-chat-grid-sash:not(:hover, :focus-visible)::after {
-  background: linear-gradient(
-      var(--gyro-premium-hairline-strong),
-      var(--gyro-premium-hairline-strong)
-    )
-    0 var(--gyro-window-header-height) / 1px 100% no-repeat;
+.gyro-chat-grid[data-arrangement="columns"]
+  > .gyro-chat-grid-sash:not(:hover, :focus-visible)::after {
+  background: var(--gyro-premium-hairline-strong);
 }
 .gyro-chat-grid.is-split-resizing[data-arrangement] > .gyro-chat-grid-sash::after {
   background: var(--gyro-accent);
 }
 .gyro-chat-grid-sash:hover::after,
 .gyro-chat-grid-sash:focus-visible::after,
-.gyro-chat-grid.is-split-resizing > .gyro-chat-grid-sash::after {
+.gyro-chat-grid.is-split-resizing > .gyro-chat-grid-sash::after,
+/* The bar's seam brightens with the sash while the boundary is dragged. */
+.gyro-app-shell:has(.gyro-chat-grid.is-split-resizing)
+  .gyro-titlebar-pane[data-seam]::before {
   background: var(--gyro-accent);
 }
 .gyro-chat-grid-sash:focus-visible {
@@ -11413,7 +11440,10 @@ button.gyro-response-changed-files:hover {
   .gyro-chat-surface.is-thread
   .gyro-chat-thread-canvas
   > .gyro-chat-composer-dock {
-  --gyro-composer-dock-fade: 52px;
+  /* The scrim is solid from the card upward, so this band is only the room the
+     last line of the transcript needs to dissolve into it. Keep it short: the
+     cut-off sits just above the card rather than a full line above it. */
+  --gyro-composer-dock-fade: 46px;
 }
 
 :root[data-theme="dark"]
@@ -11437,7 +11467,7 @@ button.gyro-response-changed-files:hover {
   background: linear-gradient(
     to bottom,
     transparent 0%,
-    var(--gyro-composer-scrim) 68%
+    var(--gyro-composer-scrim) 84%
   );
   pointer-events: none;
 }
@@ -16959,9 +16989,11 @@ button.gyro-response-changed-files:hover {
 .gyro-task-suggestion-bar {
   align-items: center;
   display: flex;
+  flex-wrap: wrap;
   gap: calc(var(--gyro-chat-space-1) * 0.5);
   margin-top: calc(var(--gyro-chat-space-1) * 0.5);
   min-width: 0;
+  row-gap: calc(var(--gyro-chat-space-1) * 0.75);
 }
 .gyro-task-suggestion-bar > .gyro-composer-control {
   position: relative;
@@ -16974,6 +17006,34 @@ button.gyro-response-changed-files:hover {
   background: var(--gyro-control-hover);
   color: var(--gyro-text);
 }
+.gyro-task-suggestion-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--gyro-chat-space-1) * 0.75);
+  margin-left: auto;
+}
+.gyro-task-suggestion-continue {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--gyro-border-soft);
+  border-radius: var(--gyro-radius-pill);
+  color: var(--gyro-text);
+  cursor: pointer;
+  display: inline-flex;
+  font: 500 var(--gyro-chat-small-size) / 1 var(--gyro-font-sans);
+  min-height: 28px;
+  padding: 0 calc(var(--gyro-chat-space-1) * 2.5);
+  white-space: nowrap;
+}
+.gyro-task-suggestion-continue:hover {
+  background: var(--gyro-control-hover);
+}
+.gyro-task-suggestion-continue:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
 .gyro-task-suggestion-start {
   align-items: center;
   appearance: none;
@@ -16985,7 +17045,6 @@ button.gyro-response-changed-files:hover {
   display: inline-flex;
   font: 500 var(--gyro-chat-small-size) / 1 var(--gyro-font-sans);
   gap: calc(var(--gyro-chat-space-1) * 1.25);
-  margin-left: auto;
   min-height: 28px;
   padding: 0 calc(var(--gyro-chat-space-1) * 2.5) 0 var(--gyro-chat-block-gap);
   white-space: nowrap;

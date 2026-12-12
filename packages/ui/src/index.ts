@@ -780,6 +780,7 @@ export {
   projectFolderForPath,
   projectForChat,
   projectForSession,
+  projectForStartedSession,
   projectIdFromDraftKey,
   projectSessionRoots,
 } from "./projects/model";
@@ -847,6 +848,7 @@ export {
   ChatTaskSuggestions,
   ChatTaskSuggestionsContext,
   chatTaskSuggestionsFromEvent,
+  type ChatTaskModelChoice,
   type ChatTaskOrigin,
   type ChatTaskStart,
   type ChatTaskStatus,

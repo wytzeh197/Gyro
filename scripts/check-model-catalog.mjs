@@ -514,8 +514,8 @@ assert.throws(() =>
     "ultra",
   ]);
   assert.deepEqual(
-    provider.models.slice(0, 4).map((model) => model.id),
-    ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"],
+    provider.models.slice(0, 5).map((model) => model.id),
+    ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"],
   );
   const solEntry = published.models.find((model) => model.id === "gpt-6.1-sol");
   assert.equal(solEntry?.minClientRevision, 2);

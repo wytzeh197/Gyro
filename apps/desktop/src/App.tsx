@@ -444,6 +444,7 @@ import {
   projectFolderForPath,
   projectForChat,
   projectForSession,
+  projectForStartedSession,
   projectIdFromDraftKey,
   projectSessionRoots,
   normalizedWorkspaceFolderPath,
@@ -9232,18 +9233,22 @@ export function App() {
 
       // What the popover shows comes from what the CLI printed. A device code
       // page is opened once on the person's behalf, since those CLIs don't.
-      let openedDevicePage = false;
+      // Claude opens its own localhost-callback page; opening its printed
+      // fallback URL too would add a second tab that needs a pasted code.
+      let openedSignInPage = false;
       const showSignInProgress = (output?: string | null) => {
-        if (!inline || !output) return;
+        if (!output) return;
         const progress = parseProviderLoginProgress(output);
-        patchProviderSignIn(providerId, {
-          phase: "waiting",
-          ...(progress.url ? { url: progress.url } : {}),
-          ...(progress.deviceCode ? { deviceCode: progress.deviceCode } : {}),
-          ...(progress.acceptsCode ? { acceptsCode: true } : {}),
-        });
-        if (progress.deviceCode && progress.url && !openedDevicePage) {
-          openedDevicePage = true;
+        if (inline) {
+          patchProviderSignIn(providerId, {
+            phase: "waiting",
+            ...(progress.url ? { url: progress.url } : {}),
+            ...(progress.deviceCode ? { deviceCode: progress.deviceCode } : {}),
+            ...(progress.acceptsCode ? { acceptsCode: true } : {}),
+          });
+        }
+        if (progress.deviceCode && progress.url && !openedSignInPage) {
+          openedSignInPage = true;
           void openUrl(progress.url).catch(() => undefined);
         }
       };
@@ -9282,10 +9287,9 @@ export function App() {
         terminalOutputRevisionRef.current[snapshot.paneId] =
           snapshot.outputRevision;
         setTerminalOutput(snapshot.output ?? "");
-        if (inline) {
-          patchProviderSignIn(providerId, { phase: "waiting" });
-          showSignInProgress(snapshot.output);
-        } else {
+        if (inline) patchProviderSignIn(providerId, { phase: "waiting" });
+        showSignInProgress(snapshot.output);
+        if (!inline) {
           notify(
             "provider",
             "Finish provider sign-in",
@@ -13580,12 +13584,33 @@ export function App() {
         );
     },
   });
+  // A suggested task opens its chat the same way any other chat starts: in the
+  // project its source chat belongs to, or in the project whose folder holds
+  // the new chat. Without this the chat only exists under a collapsed folder,
+  // where it looks missing.
+  const linkStartedSession = useCallback(
+    (sessionId: string, sourceSessionId: string, workspacePath: string) => {
+      const project = projectForStartedSession(
+        workbench.preferences.projects,
+        sourceSessionId,
+        workspacePath,
+      );
+      if (!project) return;
+      dispatchWorkbench({
+        type: "link-project-session",
+        projectId: project.id,
+        sessionId,
+      });
+    },
+    [dispatchWorkbench, workbench.preferences.projects],
+  );
   const taskHandoff = useTaskHandoff({
     config,
     sessions,
     send: (message, context) => sendDraftRef.current(message, context).then(chatSendAccepted),
     refreshSessions,
     selectSession,
+    onStartedSession: linkStartedSession,
     notify,
   });
 

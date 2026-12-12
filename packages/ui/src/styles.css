@@ -18219,7 +18219,11 @@ button.gyro-account-menu-row:hover,
 }
 
 .gyro-app-shell.is-workspace-shell > .gyro-workspace-activity-rail {
+  /* The hidden rail still holds a cell while the IDE is closed, so it has to
+     share the content row with the sidebar. On its own row it would push the
+     sidebar and the page down by its own height. */
   grid-column: 1;
+  grid-row: 1;
 }
 
 .gyro-app-shell.is-workspace-shell > .gyro-sidebar,
@@ -19853,24 +19857,41 @@ button.gyro-account-menu-row:hover,
 }
 
 /* The file name keeps its width for as long as it can; the folder path is
-   what gives way first, the way VS Code truncates these rows. */
+   what gives way first, the way VS Code truncates these rows. Weighted shrink
+   rather than two intrinsic grid tracks: a grid grows both of them in
+   parallel, so the name gets cut while the folder still holds width. */
 .gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-identity {
-  display: grid;
-  gap: 5px;
+  align-items: center;
+  display: flex;
+  gap: 4px;
   min-width: 0;
-  grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr);
-  column-gap: 4px;
-  row-gap: 2px;
 }
 
 .gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-filename {
+  align-items: baseline;
+  display: flex;
+  flex: 0 1 auto;
   min-width: 0;
   font-size: var(--gyro-font-support);
 }
 
-.gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-directory {
+/* Truncation cuts the stem's tail, never the extension. */
+.gyro-sidebar-scm-filename-stem {
   min-width: 0;
-  grid-column: auto;
+  overflow: hidden;
+  text-decoration: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-sidebar-scm-filename-extension {
+  flex: 0 0 auto;
+  text-decoration: inherit;
+}
+
+.gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-directory {
+  flex: 0 100 auto;
+  min-width: 3ch;
   font-size: var(--gyro-font-micro);
 }
 
@@ -22846,19 +22867,22 @@ textarea:focus-visible,
 .gyro-sidebar-section .gyro-scm-panel > .gyro-sidebar-action {
   margin-bottom: var(--gyro-space-compact);
 }
+/* The action columns stay in the grid while the buttons are transparent:
+   opening a track on hover takes 40px from the name and re-truncates it as
+   the pointer moves down the list. */
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row {
   min-height: 23px;
   height: 23px;
   padding: 1px 4px;
   gap: 3px;
-  grid-template-columns: minmax(0, 1fr) 0 0 12px;
+  grid-template-columns: minmax(0, 1fr) 20px 20px 12px;
   position: relative;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row > input {
   display: none;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row.is-selecting {
-  grid-template-columns: 14px minmax(0, 1fr) 0 0 12px;
+  grid-template-columns: 14px minmax(0, 1fr) 20px 20px 12px;
 }
 .gyro-sidebar-section
   .gyro-scm-panel
@@ -22869,20 +22893,10 @@ textarea:focus-visible,
   height: 12px;
   margin: 0;
 }
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row:is(:hover, :focus-within),
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row:has(
-    .gyro-scm-file-actions-trigger[aria-expanded="true"]
-  ) {
-  grid-template-columns: minmax(0, 1fr) 20px 20px 12px;
-}
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row.is-selecting:is(:hover, :focus-within) {
-  grid-template-columns: 14px minmax(0, 1fr) 20px 20px 12px;
+/* The rows already sit inside their own margin; the shared 1px hover nudge
+   would drag them out of line with the group label above them. */
+.gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row:hover {
+  transform: none;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row.is-active {
   background: color-mix(in srgb, var(--gyro-text) 12%, transparent);
@@ -26404,6 +26418,11 @@ textarea:focus-visible,
     right: 10px;
     top: 8px;
     z-index: 100;
+  }
+
+  /* Reserve the close button's corner so it never covers the Chat/Code switch. */
+  .gyro-app-shell.is-compact-navigation-open .gyro-sidebar-windowbar:not(.is-settings) {
+    padding-right: 48px;
   }
 
   .gyro-app-shell.is-compact-navigation-open .gyro-ide-sidebar-resizer {

@@ -1076,7 +1076,8 @@ fn run(app: &tauri::AppHandle, root: &Path, spec: Spec) -> anyhow::Result<()> {
                                 spent = spent.saturating_add(tokens.total_tokens);
                                 usage = Some(usage.map_or(tokens, |u| u.combine(tokens)));
                                 if !tokens.measured && !native {
-                                    unknown = true;
+                                    record["usageEstimated"] = json!(true);
+                                    unknown |= unmeasured_usage_halts(&provider.id);
                                 }
                             } else if !native {
                                 unknown = true;
@@ -1284,11 +1285,16 @@ fn persist(root: &Path, records: &[Value]) -> anyhow::Result<()> {
     fs::write(
         root.join("efficiency-results.json"),
         serde_json::to_vec_pretty(
-            &json!({"schema":"gyro.efficiency-results.v2","records":records,"limitations":["Observed limits can be exceeded by an in-flight request; configure provider-side caps for hard monetary limits.","Unknown consumption stops further generations.","Resumed sessions do not establish warm-cache conditions.","Native command comparisons require reviewed equivalence and currently have unknown usage coverage."]}),
+            &json!({"schema":"gyro.efficiency-results.v2","records":records,"limitations":["Observed limits can be exceeded by an in-flight request; configure provider-side caps for hard monetary limits.","Unknown consumption stops further generations on paid routes.","Resumed sessions do not establish warm-cache conditions.","Native command comparisons require reviewed equivalence and currently have unknown usage coverage."]}),
         )?,
     )?;
     Ok(())
 }
+/// A cancelled call leaves uncounted tokens; only a paid route can overspend on them.
+fn unmeasured_usage_halts(provider_id: &str) -> bool {
+    provider_id != "ollama"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,6 +1411,12 @@ mod tests {
             .unwrap();
         assert_eq!(tokens.total_tokens, 730);
         assert!(!tokens.measured);
+    }
+
+    #[test]
+    fn unmeasured_usage_stops_only_paid_routes() {
+        assert!(!unmeasured_usage_halts("ollama"));
+        assert!(unmeasured_usage_halts("deepseek"));
     }
 
     #[test]

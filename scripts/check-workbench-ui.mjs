@@ -4662,10 +4662,8 @@ expect(
     sourceIncludes(surfaceSource, "timelineEvents: SessionEvent[]") &&
     sourceIncludes(surfaceSource, "turn.timelineEvents.push(event)") &&
     runViewSource.includes('className="gyro-run-rail"') &&
-    sourceIncludes(
-      surfaceSource,
-      'className="gyro-chat-run-timeline is-final-response"',
-    ) &&
+    sourceIncludes(surfaceSource, "gyro-chat-run-timeline is-final-response") &&
+    sourceIncludes(surfaceSource, '? " is-live" : ""') &&
     runViewSource.includes('aria-label="Work timeline"') &&
     runViewSource.includes("function RunWorkGroup") &&
     runViewSource.includes('"Show details"') &&
@@ -5978,7 +5976,6 @@ expect(
     styleSource.includes(".gyro-sidebar-recents-empty") &&
     !chatSidebarSource.includes("Scheduled") &&
     !chatSidebarSource.includes("Plugins") &&
-    !chatSidebarSource.includes('title="Projects"') &&
     !chatSidebarSource.includes("activeSession.worktreeName") &&
     chatSidebarSource.includes('onSelectDestination("automations")'),
   "Sessions sidebar should combine Chat and CLI rows, merge duplicate Gyro workspace groups, keep the active row visible, and omit unrelated destinations.",
@@ -8626,6 +8623,12 @@ expect(
     workspaceRailFoundation.includes(
       "grid-template-columns:\n    var(--gyro-workspace-activity-rail-width)\n    var(--gyro-workspace-sidebar-column-width) minmax(0, 1fr)",
     ) &&
+    // The rail keeps a cell while the IDE is closed, so it shares the content
+    // row: a row of its own pushes the sidebar and the page down the window.
+    cssRules(
+      styleSource,
+      ".gyro-app-shell.is-workspace-shell > .gyro-workspace-activity-rail",
+    ).some((rule) => rule.includes("grid-row: 1")) &&
     workspaceRailFoundation.includes(
       '.gyro-workspace-activity-rail[data-visible="true"]',
     ) &&

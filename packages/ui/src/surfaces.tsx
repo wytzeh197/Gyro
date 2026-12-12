@@ -2101,6 +2101,12 @@ function ChatGridPane({
       const right = Math.min(bar.width, bounds.right - bar.left);
       lane.style.left = `${left}px`;
       lane.style.width = `${Math.max(0, right - left)}px`;
+      // A pane that starts mid-row continues the split seam up into the bar.
+      const grid = pane.parentElement?.getBoundingClientRect();
+      lane.toggleAttribute(
+        "data-seam",
+        grid !== undefined && bounds.left - grid.left > 1,
+      );
     };
     align();
     const observer = new ResizeObserver(align);
@@ -2431,6 +2437,42 @@ export function AppChrome({
   const [isCompactWindow, setIsCompactWindow] = useState(
     () => window.matchMedia("(max-width: 780px)").matches,
   );
+  // One Settings entry for the shell. The left rail carries it, pinned to the
+  // bottom of the surround; the sidebar footer carries it only where the rail
+  // is not drawn (compact windows and the workspace surface). Both places
+  // render the same node, never a copy, so it cannot appear twice.
+  const showsRailSettings =
+    !isCompactWindow && !isIdeSurface && activeDestination !== "settings";
+  const settingsButton = (
+    <button
+      className="gyro-account-button"
+      disabled={isShellOptimizing}
+      onClick={() => {
+        if (isShellOptimizing) {
+          return;
+        }
+        if (onOpenSettingsSection) {
+          onOpenSettingsSection("general");
+          return;
+        }
+        onOpenSettings();
+      }}
+      title={
+        isShellOptimizing
+          ? "Settings unlock when optimization finishes"
+          : "Settings"
+      }
+      type="button"
+    >
+      <Settings size={16} />
+      <span className="gyro-account-name">
+        <strong>Settings</strong>
+      </span>
+    </button>
+  );
+  // The surround's left rail; the sidebar's top actions portal into it.
+  const [navRailElement, setNavRailSlot] = useState<HTMLElement | null>(null);
+  const navRailSlot = isCompactNavigationOpen ? null : navRailElement;
   const [titlebarTitleSlot, setTitlebarTitleSlot] =
     useState<HTMLElement | null>(null);
   const compactNavigationId = useId();
@@ -2954,6 +2996,9 @@ export function AppChrome({
           type="button"
         />
       ) : null}
+      <div className="gyro-nav-rail" ref={setNavRailSlot}>
+        {showsRailSettings ? settingsButton : null}
+      </div>
       <WorkspaceActivityRail
         activeView={ide?.activeView ?? "explorer"}
         artifactsActive={Boolean(artifactsTabWorkspace(ide?.activePath))}
@@ -3069,8 +3114,12 @@ export function AppChrome({
           ) : null}
         </div>
       ) : null}
-      {!isSidebarHidden || isCompactNavigationOpen ? (
+      {!isSidebarHidden ||
+      isCompactNavigationOpen ||
+      // Stays mounted, hidden, so the rail keeps its actions.
+      (navRailSlot && !isIdeSurface && activeDestination !== "settings") ? (
         <aside
+          hidden={isSidebarHidden && !isCompactNavigationOpen}
           aria-label={isCompactNavigationOpen ? "Navigation" : undefined}
           aria-modal={isCompactNavigationOpen ? true : undefined}
           className="gyro-sidebar"
@@ -3235,6 +3284,7 @@ export function AppChrome({
             />
           ) : (
             <WorkspaceSidebarContent
+              navRailSlot={navRailSlot}
               renderAiChat={renderAiChat}
               activeDestination={activeDestination}
               activePaneTab={activePaneTab}
@@ -3364,31 +3414,7 @@ export function AppChrome({
                 />
               ) : null}
               <div className="gyro-sidebar-footer-row">
-                <button
-                  className="gyro-account-button"
-                  disabled={isShellOptimizing}
-                  onClick={() => {
-                    if (isShellOptimizing) {
-                      return;
-                    }
-                    if (onOpenSettingsSection) {
-                      onOpenSettingsSection("general");
-                      return;
-                    }
-                    onOpenSettings();
-                  }}
-                  title={
-                    isShellOptimizing
-                      ? "Settings unlock when optimization finishes"
-                      : "Settings"
-                  }
-                  type="button"
-                >
-                  <Settings size={16} />
-                  <span className="gyro-account-name">
-                    <strong>Settings</strong>
-                  </span>
-                </button>
+                {showsRailSettings ? null : settingsButton}
                 {isShellOptimizing ? (
                   <span
                     className="gyro-shell-optimizing"
@@ -27011,7 +27037,7 @@ function ChatTurnView({
           >
             <div
               aria-label={isRunning ? "Assistant update" : "Final response"}
-              className="gyro-chat-run-timeline is-final-response"
+              className={`gyro-chat-run-timeline is-final-response${isRunning ? " is-live" : ""}`}
               key={responseEvent.id}
             >
               <article className="gyro-message is-assistant">
