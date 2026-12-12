@@ -1648,6 +1648,8 @@ export type SpendTotals = {
   micros: number;
   pricedCalls?: number;
   unpricedCalls?: number;
+  /** Priced calls the provider billed rather than Gyro estimated. */
+  billedCalls?: number;
 };
 
 export type SessionUsageTotals = {

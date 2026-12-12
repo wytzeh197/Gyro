@@ -13,6 +13,10 @@ pub struct PriceSnapshot {
     pub cached_micros_per_million: Option<u64>,
     pub cache_write_micros_per_million: Option<u64>,
     pub output_micros_per_million: u64,
+    /// What the provider billed for this call (OpenRouter `usage.cost`); only on
+    /// call receipts, never on configured rate rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_micros: Option<u64>,
 }
 impl PriceSnapshot {
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -32,9 +36,21 @@ impl PriceSnapshot {
             self.currency.len() == 3 && self.currency.bytes().all(|b| b.is_ascii_uppercase()),
             "Currency must be a three-letter uppercase code"
         );
+        anyhow::ensure!(
+            self.reported_cost_micros.is_none(),
+            "A billed cost belongs to one call, not to a price row"
+        );
         Ok(())
     }
     pub fn price(&self, tokens: UsageTokens) -> Option<Cost> {
+        if let Some(micros) = self.reported_cost_micros {
+            return Some(Cost {
+                snapshot_id: self.id.clone(),
+                currency: self.currency.clone(),
+                micros,
+                estimated: false,
+            });
+        }
         let accounting = tokens.effective_accounting();
         if !matches!(
             accounting.coverage,
@@ -280,6 +296,7 @@ pub fn bundled_prices() -> Vec<PriceSnapshot> {
                 cached_micros_per_million: cached,
                 cache_write_micros_per_million: write,
                 output_micros_per_million: output,
+                reported_cost_micros: None,
             },
         )
         .collect()
@@ -318,6 +335,9 @@ pub struct Spend {
     pub priced_calls: u32,
     /// Calls Gyro could not price: no snapshot, or tokens it could not cover.
     pub unpriced_calls: u32,
+    /// Priced calls whose amount the provider billed rather than Gyro estimated.
+    #[serde(default)]
+    pub billed_calls: u32,
 }
 
 impl Spend {
@@ -337,6 +357,7 @@ impl Spend {
         self.currency = cost.currency.clone();
         self.micros = self.micros.saturating_add(cost.micros);
         self.priced_calls += 1;
+        self.billed_calls += u32::from(!cost.estimated);
     }
 
     pub fn add_unpriced(&mut self) {
@@ -372,7 +393,21 @@ mod tests {
             cached_micros_per_million: Some(100_000),
             cache_write_micros_per_million: Some(2_000_000),
             output_micros_per_million: 2_000_000,
+            reported_cost_micros: None,
         }
+    }
+    #[test]
+    fn a_billed_cost_wins_and_never_sits_in_a_rate_row() {
+        let billed = PriceSnapshot {
+            reported_cost_micros: Some(4_321),
+            ..p()
+        };
+        let cost = billed.price(UsageTokens::default()).unwrap();
+        assert_eq!((cost.micros, cost.estimated), (4_321, false));
+        let mut spend = Spend::default();
+        spend.add(&cost);
+        assert_eq!(spend.billed_calls, 1);
+        assert!(billed.validate().is_err());
     }
     #[test]
     fn subsets_are_not_double_counted() {

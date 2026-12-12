@@ -272,6 +272,9 @@ impl RunnerHost for CliRunnerHost {
         }
         #[cfg(not(test))]
         gyro_core::try_apply_stored_provider_api_key(&mut command, provider)?;
+        if provider == "xai" {
+            gyro_core::provider_runtime::grok_home::configure(&mut command, &self.paths)?;
+        }
         Ok(command)
     }
     fn apply_session_environment(

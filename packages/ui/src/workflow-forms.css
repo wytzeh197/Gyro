@@ -43,7 +43,7 @@
   padding: 9px 10px;
   color: var(--gyro-text);
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   font: inherit;
 }

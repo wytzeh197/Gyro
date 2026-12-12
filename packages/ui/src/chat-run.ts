@@ -1189,6 +1189,26 @@ type ClosingResponse = {
 };
 
 /**
+ * The stream recorded that the turn worked on after this block.
+ *
+ * Wording was the only signal before this mark, and a block that reads like a
+ * summary is still narration while the tools it promised have not run. The mark
+ * is the turn's own state, so it outranks prose shape.
+ */
+function turnMovedOnAfter(event: SessionEvent): boolean {
+  const payload = record(event.payload);
+  if (text(payload, "closedBy") === "activity") {
+    return true;
+  }
+  // An assistant reply that was not split into blocks keeps its marks here.
+  const segments = payload?.segments;
+  if (!Array.isArray(segments) || segments.length === 0) {
+    return false;
+  }
+  return text(record(segments.at(-1)), "closedBy") === "activity";
+}
+
+/**
  * The closing assistant message, when it is the answer rather than a preamble.
  *
  * A message only reads as the answer once it is the last thing in the turn.
@@ -1276,7 +1296,8 @@ function partitionClosingResponse(
   // build config." becomes the response body and reports the turn as
   // finalizing. A settled turn still needs something to answer with, so the
   // rule is scoped to live runs.
-  if (isRunning && trailing.every(isNarrationOnly)) {
+  const narrated = turnMovedOnAfter(trailing.at(-1)!);
+  if (isRunning && (narrated || trailing.every(isNarrationOnly))) {
     return undefined;
   }
 

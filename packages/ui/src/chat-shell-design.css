@@ -74,6 +74,15 @@
   border-color: transparent;
 }
 
+/* The narrow-window menu floats over the page, so it needs its own fill. */
+@media (max-width: 780px) {
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-compact-navigation-open:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout)
+    > .gyro-sidebar {
+    background: var(--gyro-chat-surround);
+  }
+}
+
 :root[data-theme] .gyro-app-shell:is(.is-thread-layout, .is-settings-layout, .is-artifacts-layout, .is-workspace-chrome-active, .is-terminal-grid-layout) > .gyro-main {
   background: transparent;
   clip-path: none;

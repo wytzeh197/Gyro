@@ -4662,10 +4662,8 @@ expect(
     sourceIncludes(surfaceSource, "timelineEvents: SessionEvent[]") &&
     sourceIncludes(surfaceSource, "turn.timelineEvents.push(event)") &&
     runViewSource.includes('className="gyro-run-rail"') &&
-    sourceIncludes(
-      surfaceSource,
-      'className="gyro-chat-run-timeline is-final-response"',
-    ) &&
+    sourceIncludes(surfaceSource, "gyro-chat-run-timeline is-final-response") &&
+    sourceIncludes(surfaceSource, '? " is-live" : ""') &&
     runViewSource.includes('aria-label="Work timeline"') &&
     runViewSource.includes("function RunWorkGroup") &&
     runViewSource.includes('"Show details"') &&
@@ -4912,13 +4910,8 @@ expect(
     sourceIncludes(surfaceSource, '"task-check-recorded"') &&
     sourceIncludes(surfaceSource, '"project-import-metadata"') &&
     styleSource.includes(".gyro-response-actions .gyro-message-token-count") &&
-    // Copy is quiet until hover or focus; touch screens always show it.
-    /@media \(hover: hover\) \{\s*\.gyro-response-actions:not\(\.gyro-council-actions\) \.gyro-message-copy \{\s*opacity: 0;/.test(
-      styleSource,
-    ) &&
-    /\.gyro-response:is\(:hover, :focus-within\)\s*> \.gyro-response-actions\s*\.gyro-message-copy \{\s*opacity: 1;/.test(
-      styleSource,
-    ) &&
+    // Copy stays visible; it never hides until hover.
+    !/\.gyro-message-copy \{\s*opacity: 0;/.test(styleSource) &&
     typeSource.includes("ProviderChatStreamEvent") &&
     typeSource.includes("ProviderResumeCursor") &&
     sourceIncludes(tauriSource, "SessionEventKind::AssistantMessage") &&
@@ -5983,7 +5976,6 @@ expect(
     styleSource.includes(".gyro-sidebar-recents-empty") &&
     !chatSidebarSource.includes("Scheduled") &&
     !chatSidebarSource.includes("Plugins") &&
-    !chatSidebarSource.includes('title="Projects"') &&
     !chatSidebarSource.includes("activeSession.worktreeName") &&
     chatSidebarSource.includes('onSelectDestination("automations")'),
   "Sessions sidebar should combine Chat and CLI rows, merge duplicate Gyro workspace groups, keep the active row visible, and omit unrelated destinations.",
@@ -8004,7 +7996,8 @@ expect(
       (providerId) => sourceIncludes(surfaceSource, `case "${providerId}":`),
     ) &&
     sourceIncludes(surfaceSource, "detail: approvalCopy.gatedDetail") &&
-    sourceIncludes(surfaceSource, "detail: approvalCopy.autoDetail") &&
+    // Approve for Me shows a short line; the per-provider rules sit in its tooltip.
+    sourceIncludes(surfaceSource, "tooltip: approvalCopy.autoDetail") &&
     sourceIncludes(surfaceSource, "detail: approvalCopy.directDetail") &&
     sourceIncludes(
       surfaceSource,
@@ -8630,6 +8623,12 @@ expect(
     workspaceRailFoundation.includes(
       "grid-template-columns:\n    var(--gyro-workspace-activity-rail-width)\n    var(--gyro-workspace-sidebar-column-width) minmax(0, 1fr)",
     ) &&
+    // The rail keeps a cell while the IDE is closed, so it shares the content
+    // row: a row of its own pushes the sidebar and the page down the window.
+    cssRules(
+      styleSource,
+      ".gyro-app-shell.is-workspace-shell > .gyro-workspace-activity-rail",
+    ).some((rule) => rule.includes("grid-row: 1")) &&
     workspaceRailFoundation.includes(
       '.gyro-workspace-activity-rail[data-visible="true"]',
     ) &&

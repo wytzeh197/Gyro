@@ -113,15 +113,25 @@ export function observeGlassOverlays(shell: HTMLElement) {
     const enabled =
       documentElement.dataset.nativeMaterial === "sidebar" &&
       !reducedTransparency.matches;
-    const popups = enabled
+    // A popup only hides the hole while it is fully painted. While it fades in
+    // or out it is see-through, so the hole would show as a rectangle left
+    // behind on the sidebar; a popup that already unmounted must drop it too.
+    const candidates = enabled
       ? [
           ...body.querySelectorAll<HTMLElement>(
-            ".gyro-popup[data-open], .gyro-popup[data-ending-style]",
+            ".gyro-popup[data-open], .gyro-popup[data-starting-style], .gyro-popup[data-ending-style]",
           ),
-        ].filter(
-          (popup) => !shell.contains(popup) && popup.getClientRects().length,
-        )
+        ].filter((popup) => !shell.contains(popup))
       : [];
+    const popups = candidates.filter(
+      (popup) =>
+        popup.hasAttribute("data-open") &&
+        !popup.hasAttribute("data-ending-style") &&
+        popup.getClientRects().length > 0 &&
+        // The entrance still reports opacity 0 for a frame after its
+        // starting style clears, so read the painted value, not the flag.
+        Number(getComputedStyle(popup).opacity) >= 0.99,
+    );
     const cutouts: Cutout[] = popups.map((popup) => ({
       rect: popup.getBoundingClientRect(),
       radius: parseFloat(window.getComputedStyle(popup).borderTopLeftRadius) || 0,
@@ -151,7 +161,8 @@ export function observeGlassOverlays(shell: HTMLElement) {
       else shell.style.removeProperty(property);
       previous = clip;
     }
-    if (popups.length) schedule();
+    // Keep watching through a fade so the hole follows the popup's own state.
+    if (candidates.length) schedule();
   };
   const schedule = () => {
     if (!frame) frame = window.requestAnimationFrame(render);

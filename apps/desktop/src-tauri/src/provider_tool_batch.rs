@@ -452,12 +452,12 @@ mod tests {
             (
                 "gyro_browser_mouse",
                 "captureId",
-                "Filename from a recent screenshot of this chat's browser",
+                "Optional filename from a recent screenshot of this chat's browser, for aiming at pixels from that picture; omit it to aim with coordinates from read_page or find.",
             ),
             (
                 "gyro_browser_mouse",
                 "x",
-                "Start X in browser CSS pixels from the screenshot's top-left",
+                "Start X in browser CSS pixels from the page's top-left",
             ),
             (
                 "gyro_browser_mouse",

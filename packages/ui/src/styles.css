@@ -1594,7 +1594,7 @@ button.gyro-account-menu-row:hover {
 .gyro-terminal-controlbar select,
 .gyro-terminal-controlbar input {
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   min-height: 30px;
@@ -4459,7 +4459,7 @@ button.gyro-account-menu-row:hover {
 .gyro-provider-handoff-form input,
 .gyro-provider-handoff-form select {
   background: var(--gyro-surface);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   height: 32px;
@@ -8240,7 +8240,7 @@ textarea:focus-visible {
 
 .gyro-explorer-draft > input {
   background: var(--gyro-app);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   color: var(--gyro-text);
   flex: 1 1 auto;
@@ -8527,7 +8527,7 @@ textarea:focus-visible {
 
 .gyro-sidebar-commit-form input {
   background: var(--gyro-pane);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font: inherit;
@@ -9995,7 +9995,7 @@ body {
   animation: gyro-premium-pop-in var(--gyro-motion-fast)
     var(--gyro-ease) both;
   border-color: var(--gyro-border-heavy);
-  border-width: 0.5px;
+  border-width: 1px;
   box-shadow: var(--gyro-shadow-popover);
 }
 
@@ -10543,7 +10543,7 @@ body {
 }
 
 .gyro-terminal-toolbar select {
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   font: inherit;
   height: 30px;
@@ -10840,7 +10840,7 @@ body {
 
 .gyro-cli-launch-preset-row select {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   flex: 1;
@@ -11124,7 +11124,7 @@ body {
 
 .gyro-sidebar-search-details input {
   background: var(--gyro-app);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   min-height: 26px;
   padding: 0 8px;
@@ -13815,7 +13815,7 @@ textarea:focus-visible,
 
 .gyro-ide-assistant-composer textarea {
   background: var(--gyro-pane);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font: inherit;
@@ -13874,7 +13874,7 @@ textarea:focus-visible,
 .gyro-settings-topbar-search {
   align-items: center;
   background: color-mix(in srgb, var(--gyro-surface-raised) 92%, transparent);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   color: var(--gyro-faint);
   display: grid;
   gap: 8px;
@@ -14295,7 +14295,7 @@ button.gyro-settings-row em::after {
 /* Compact select, sized for a settings row. */
 .gyro-settings-select {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -14363,7 +14363,7 @@ button.gyro-settings-row em::after {
 
 .gyro-provider-api-key-row > input {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   flex: 1 1 180px;
@@ -14471,7 +14471,7 @@ button.gyro-settings-row em::after {
 
 .gyro-provider-custom-form :is(input, textarea) {
   background: var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -14711,7 +14711,7 @@ button.gyro-settings-row em::after {
 }
 
 .gyro-usage-card {
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-lg);
   display: grid;
   gap: 20px;
@@ -15431,7 +15431,7 @@ button.gyro-settings-row em::after {
       )
       calc(100% - 8px) calc(50% + 1px) / 5px 5px no-repeat,
     var(--gyro-control);
-  border: 0.5px solid var(--gyro-border-heavy);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -18219,7 +18219,11 @@ button.gyro-account-menu-row:hover,
 }
 
 .gyro-app-shell.is-workspace-shell > .gyro-workspace-activity-rail {
+  /* The hidden rail still holds a cell while the IDE is closed, so it has to
+     share the content row with the sidebar. On its own row it would push the
+     sidebar and the page down by its own height. */
   grid-column: 1;
+  grid-row: 1;
 }
 
 .gyro-app-shell.is-workspace-shell > .gyro-sidebar,
@@ -19853,24 +19857,41 @@ button.gyro-account-menu-row:hover,
 }
 
 /* The file name keeps its width for as long as it can; the folder path is
-   what gives way first, the way VS Code truncates these rows. */
+   what gives way first, the way VS Code truncates these rows. Weighted shrink
+   rather than two intrinsic grid tracks: a grid grows both of them in
+   parallel, so the name gets cut while the folder still holds width. */
 .gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-identity {
-  display: grid;
-  gap: 5px;
+  align-items: center;
+  display: flex;
+  gap: 4px;
   min-width: 0;
-  grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr);
-  column-gap: 4px;
-  row-gap: 2px;
 }
 
 .gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-filename {
+  align-items: baseline;
+  display: flex;
+  flex: 0 1 auto;
   min-width: 0;
   font-size: var(--gyro-font-support);
 }
 
-.gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-directory {
+/* Truncation cuts the stem's tail, never the extension. */
+.gyro-sidebar-scm-filename-stem {
   min-width: 0;
-  grid-column: auto;
+  overflow: hidden;
+  text-decoration: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gyro-sidebar-scm-filename-extension {
+  flex: 0 0 auto;
+  text-decoration: inherit;
+}
+
+.gyro-scm-panel .gyro-sidebar-scm-row .gyro-sidebar-scm-directory {
+  flex: 0 100 auto;
+  min-width: 3ch;
   font-size: var(--gyro-font-micro);
 }
 
@@ -21143,7 +21164,7 @@ button.gyro-account-menu-row:hover,
 .gyro-automation-create select,
 .gyro-automation-create textarea {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   color: var(--gyro-text);
   font: inherit;
@@ -22846,19 +22867,22 @@ textarea:focus-visible,
 .gyro-sidebar-section .gyro-scm-panel > .gyro-sidebar-action {
   margin-bottom: var(--gyro-space-compact);
 }
+/* The action columns stay in the grid while the buttons are transparent:
+   opening a track on hover takes 40px from the name and re-truncates it as
+   the pointer moves down the list. */
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row {
   min-height: 23px;
   height: 23px;
   padding: 1px 4px;
   gap: 3px;
-  grid-template-columns: minmax(0, 1fr) 0 0 12px;
+  grid-template-columns: minmax(0, 1fr) 20px 20px 12px;
   position: relative;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row > input {
   display: none;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row.is-selecting {
-  grid-template-columns: 14px minmax(0, 1fr) 0 0 12px;
+  grid-template-columns: 14px minmax(0, 1fr) 20px 20px 12px;
 }
 .gyro-sidebar-section
   .gyro-scm-panel
@@ -22869,20 +22893,10 @@ textarea:focus-visible,
   height: 12px;
   margin: 0;
 }
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row:is(:hover, :focus-within),
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row:has(
-    .gyro-scm-file-actions-trigger[aria-expanded="true"]
-  ) {
-  grid-template-columns: minmax(0, 1fr) 20px 20px 12px;
-}
-.gyro-sidebar-section
-  .gyro-scm-panel
-  .gyro-sidebar-scm-row.is-selecting:is(:hover, :focus-within) {
-  grid-template-columns: 14px minmax(0, 1fr) 20px 20px 12px;
+/* The rows already sit inside their own margin; the shared 1px hover nudge
+   would drag them out of line with the group label above them. */
+.gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row:hover {
+  transform: none;
 }
 .gyro-sidebar-section .gyro-scm-panel .gyro-sidebar-scm-row.is-active {
   background: color-mix(in srgb, var(--gyro-text) 12%, transparent);
@@ -23087,7 +23101,7 @@ textarea:focus-visible,
   box-sizing: border-box;
   min-height: 32px;
   padding: 6px 8px;
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-xs);
   background: var(--gyro-pane);
   color: inherit;
@@ -25401,7 +25415,7 @@ textarea:focus-visible,
 .gyro-project-name-input {
   display: flex;
   align-items: center;
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: var(--gyro-surface-raised);
   overflow: hidden;
@@ -26157,7 +26171,7 @@ textarea:focus-visible,
     .gyro-provider-default-model select
   ) {
   background: var(--gyro-control-bg);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   font-family: var(--gyro-font-sans);
@@ -26404,6 +26418,11 @@ textarea:focus-visible,
     right: 10px;
     top: 8px;
     z-index: 100;
+  }
+
+  /* Reserve the close button's corner so it never covers the Chat/Code switch. */
+  .gyro-app-shell.is-compact-navigation-open .gyro-sidebar-windowbar:not(.is-settings) {
+    padding-right: 48px;
   }
 
   .gyro-app-shell.is-compact-navigation-open .gyro-ide-sidebar-resizer {

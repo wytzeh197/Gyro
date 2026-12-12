@@ -1469,6 +1469,8 @@ struct WireOpenRouterGeneration {
     native_tokens_cached: Option<u64>,
     #[serde(default, deserialize_with = "optional_receipt_count")]
     native_tokens_reasoning: Option<u64>,
+    #[serde(default)]
+    total_cost: Option<f64>,
 }
 
 impl WireOpenRouterGeneration {
@@ -1503,6 +1505,7 @@ impl WireOpenRouterGeneration {
                         ..Default::default()
                     }
                 }),
+                cost: self.total_cost,
                 ..Default::default()
             },
         })
@@ -1647,6 +1650,9 @@ struct WireUsage {
     prompt_tokens_details: Option<WireTokenDetails>,
     #[serde(default)]
     completion_tokens_details: Option<WireTokenDetails>,
+    /// OpenRouter's billed charge for this request, in USD.
+    #[serde(default)]
+    cost: Option<f64>,
 }
 #[derive(Clone, Default, Deserialize)]
 struct WireTokenDetails {
@@ -1698,6 +1704,7 @@ impl WireUsage {
             || self.reasoning().is_some()
     }
     fn merge(&mut self, other: Self) {
+        self.cost = other.cost.or(self.cost);
         // Compare normalized aliases too: switching from DeepSeek's cache split
         // to prompt_tokens/cached_tokens must not hide a smaller snapshot.
         self.regressed |= other.regressed
@@ -1817,11 +1824,17 @@ impl WireUsage {
             tokens
         }
     }
+    fn cost_micros(&self) -> Option<u64> {
+        let micros = (self.cost? * 1_000_000.0).round();
+        // shortcut: a charge above $1,000 for one request is treated as malformed.
+        (micros.is_finite() && (0.0..=1e9).contains(&micros)).then_some(micros as u64)
+    }
     fn observe(&self, observation: &mut crate::provider_observation::Request) {
         observation.details(self.cached(), self.reasoning());
         observation.reported(self.input(), self.completion_tokens);
         observation.reported_total(self.total_tokens);
         observation.cache_write_details(self.cache_write());
+        observation.reported_cost(self.cost_micros());
         if self.regressed {
             // Early cancellation/parse errors still retain both the lower bound
             // and the contradiction; they must not reconstruct Complete usage.
@@ -2496,6 +2509,36 @@ mod tests {
             tokens.accounting.unwrap().reason,
             Some(UsageReason::Interrupted)
         );
+    }
+
+    #[test]
+    fn openrouter_billed_cost_counts_only_when_every_request_reports_one() {
+        let _scope = crate::provider_observation::Scope::start();
+        for frames in [
+            vec![
+                serde_json::json!({"prompt_tokens": 10}),
+                serde_json::json!({"completion_tokens": 2, "cost": 0.001234}),
+            ],
+            vec![serde_json::json!({"prompt_tokens": 10, "cost": 0.001})],
+        ] {
+            let mut observation =
+                crate::provider_observation::Request::start(&serde_json::json!([]));
+            let mut usage = WireUsage::default();
+            for frame in frames {
+                usage.merge(serde_json::from_value(frame).unwrap());
+            }
+            usage.observe(&mut observation);
+            observation.complete(None, None, 0);
+        }
+        let summary = crate::provider_observation::snapshot().unwrap();
+        assert_eq!(summary.reported_cost_micros(), Some(2_234));
+        {
+            let mut observation =
+                crate::provider_observation::Request::start(&serde_json::json!([]));
+            observation.complete(None, None, 0);
+        }
+        let summary = crate::provider_observation::snapshot().unwrap();
+        assert_eq!(summary.reported_cost_micros(), None);
     }
 
     #[test]

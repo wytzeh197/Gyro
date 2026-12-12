@@ -257,17 +257,89 @@ try {
     true,
     "A model revision preserves an unsent draft",
   );
-  await click("Send to chat");
+  // Annotate: pick the heading, box a second area, send both numbered notes.
+  const mouse = async (type, x, y, held = type === "mousePressed") =>
+    call("Input.dispatchMouseEvent", {
+      type,
+      x,
+      y,
+      button: type === "mouseMoved" && !held ? "none" : "left",
+      buttons: held ? 1 : 0,
+      clickCount: 1,
+    });
+  const note = async (text) => {
+    await until(() =>
+      evaluate(
+        "document.activeElement?.getAttribute('aria-label') === 'What should change?'",
+      ),
+    );
+    await call("Input.insertText", { text });
+    await call("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    });
+    await call("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    });
+  };
+  await click("Annotate");
   await until(() =>
-    evaluate(
-      "document.querySelector('output')?.textContent.includes('My edited UI')",
-    ),
+    evaluate("!!document.querySelector('.gyro-canvas-annotator')"),
+  );
+  const frameBox = await evaluate(
+    "JSON.parse(JSON.stringify(document.querySelector('.gyro-canvas iframe').getBoundingClientRect()))",
+  );
+  const heading = await evaluate(
+    "JSON.parse(JSON.stringify(document.querySelector('h1').getBoundingClientRect()))",
+    context,
+  );
+  const hx = frameBox.x + heading.x + 8;
+  const hy = frameBox.y + heading.y + heading.height / 2;
+  await mouse("mouseMoved", hx, hy);
+  await until(() =>
+    evaluate("!!document.querySelector('.gyro-canvas-mark.is-hover')"),
+  );
+  await mouse("mousePressed", hx, hy);
+  await mouse("mouseReleased", hx, hy);
+  await note("make this bolder");
+  // A box in the visible top-left of the panel (the fixture panel is short).
+  const panel = await evaluate(
+    "document.querySelector('.gyro-canvas-body').getBoundingClientRect().toJSON()",
+  );
+  const bx = panel.x + 20;
+  const by = panel.y + 10;
+  await mouse("mousePressed", bx, by);
+  await mouse("mouseMoved", bx + 30, by + 20, true);
+  await mouse("mouseMoved", bx + 60, by + 40, true);
+  await mouse("mouseReleased", bx + 60, by + 40);
+  await note("too much space here");
+  await until(() =>
+    evaluate("document.querySelectorAll('.gyro-canvas-pin').length === 2"),
+  );
+  await click("Send to chat");
+  const composer = `document.querySelector('textarea[data-tour="composer.input"]')`;
+  await until(() =>
+    evaluate(`${composer}?.value.includes('too much space here')`),
+  );
+  const message = await evaluate(`${composer}.value`);
+  assert.ok(message.includes("keeping its id"), message);
+  assert.ok(message.includes("My edited UI"), message);
+  assert.ok(
+    /\u2460 element `[^`]*h1[^`]*`.*: make this bolder/.test(message),
+    message,
+  );
+  assert.ok(
+    /\u2461 box \d+×\d+ at \(-?\d+, -?\d+\): too much space here/.test(message),
+    message,
   );
   assert.equal(
-    await evaluate(
-      "document.querySelector('output').textContent.includes('My edited UI')",
-    ),
-    true,
+    await evaluate("document.querySelectorAll('.gyro-canvas-pin').length"),
+    0,
   );
   await click("Use model version");
   context = await waitForFrame(

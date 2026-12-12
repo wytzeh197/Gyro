@@ -50,6 +50,12 @@ pub async fn set_efficiency_config(
         let mut next = value;
         next.adopt_bundled_prices();
         GyroConfig::update(&paths, |current| {
+            // Live rates may have been appended since this client loaded; keep them.
+            for kept in &current.efficiency.prices {
+                if !next.prices.iter().any(|p| p.id == kept.id) {
+                    next.prices.push(kept.clone());
+                }
+            }
             gyro_core::efficiency::pricing::validate_append(
                 &current.efficiency.prices,
                 &next.prices,

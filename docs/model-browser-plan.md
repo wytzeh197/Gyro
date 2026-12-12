@@ -87,6 +87,20 @@ the Browser context attachment UX, and complete the acceptance matrix below.
   [product knowledge](product-knowledge/README.md) for the guide, drift checks,
   and adapter-level verification policy.
 
+### Model mouse without a screenshot — 2026-12-09
+
+`gyro_browser_mouse` no longer requires a screenshot. Coordinates are checked
+against the live page instead: URL and viewport at the start of the gesture,
+the element under each point, and the page guards re-check the target token at
+the press itself. A capture stays supported through `captureId` for pixels
+nothing in the DOM describes. The reply names which one was used in
+`verifiedBy`.
+
+The gesture no longer blocks on travel. The old path slept in Rust and sent one
+`movePointer` round trip per 16 ms sample, up to 280 ms plus a second probe. It
+now sends the pointer where it is going and lets the page animate: one call for
+`move`, one probe for a press, and the cursor glides on the page's own frames.
+A click costs the same whether the pointer crosses the page or is already there.
 ### Background browsing in split view — 2026-09-19
 
 A model navigating used to reveal the Browser panel every time. In a split

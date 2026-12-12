@@ -48,6 +48,7 @@ export const artifactsClient: ArtifactsRuntime = {
       relativePath: string;
       bytes: number;
     }>("export_to_workspace", input),
+  capturePreview: (rect) => invoke("canvas_preview_capture", { rect }),
   subscribe: (listener) => {
     let disposed = false;
     const subscription = listen<ArtifactUpdatedEvent>(

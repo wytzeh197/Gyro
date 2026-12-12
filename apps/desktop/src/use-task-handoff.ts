@@ -4,6 +4,7 @@ import {
   getProviderModel,
   providersForConfig,
   type ChatMode,
+  type ChatTaskModelChoice,
   type ChatTaskOrigin,
   type ChatTaskStart,
   type ChatTaskStatus,
@@ -93,11 +94,30 @@ type TaskSend = (
     sessionId: string;
     sessionModel: SessionModelSelection;
     workspacePath: string;
-    mode: ChatMode;
+    /** A new chat starts normal; continuing here keeps the chat's own mode. */
+    mode?: ChatMode;
     preserveDraft: boolean;
     consumeDraftMode: boolean;
   },
 ) => Promise<boolean | void>;
+
+/** The model and effort the card picked, resolved against this config. */
+function sessionModelFor(
+  config: GyroConfig,
+  start: ChatTaskModelChoice,
+): SessionModelSelection {
+  const provider = providersForConfig(config).find(
+    (item) => item.id === start.providerId,
+  );
+  const model = provider ? getProviderModel(provider, start.modelId) : undefined;
+  return {
+    providerId: start.providerId as ProviderId,
+    providerLabel: provider?.displayName,
+    modelId: start.modelId,
+    modelLabel: model?.displayName ?? start.modelId,
+    reasoningEffort: start.reasoningEffort as ReasoningEffort | undefined,
+  };
+}
 
 export function useTaskHandoff({
   config,
@@ -105,6 +125,7 @@ export function useTaskHandoff({
   send,
   refreshSessions,
   selectSession,
+  onStartedSession,
   notify,
 }: {
   config: GyroConfig;
@@ -112,6 +133,12 @@ export function useTaskHandoff({
   send: TaskSend;
   refreshSessions: () => Promise<unknown>;
   selectSession: (sessionId: string) => void;
+  /** Put a chat the task started where the source chat is listed. */
+  onStartedSession?: (
+    sessionId: string,
+    sourceSessionId: string,
+    workspacePath: string,
+  ) => void;
   notify: (kind: "command-failed", title: string, detail: string) => void;
 }) {
   const [stored, setStored] = useState(readStored);
@@ -141,19 +168,7 @@ export function useTaskHandoff({
         );
         return;
       }
-      const provider = providersForConfig(config).find(
-        (item) => item.id === start.providerId,
-      );
-      const model = provider
-        ? getProviderModel(provider, start.modelId)
-        : undefined;
-      const sessionModel: SessionModelSelection = {
-        providerId: start.providerId as ProviderId,
-        providerLabel: provider?.displayName,
-        modelId: start.modelId,
-        modelLabel: model?.displayName ?? start.modelId,
-        reasoningEffort: start.reasoningEffort as ReasoningEffort | undefined,
-      };
+      const sessionModel = sessionModelFor(config, start);
       try {
         const session = await invoke<Session>("create_desktop_session", {
           ...sessionModel,
@@ -167,6 +182,7 @@ export function useTaskHandoff({
               status: "started",
               sessionId: session.id,
               chatTitle: task.title,
+              chat: "new",
             },
           },
           origins: {
@@ -179,6 +195,7 @@ export function useTaskHandoff({
           },
         }));
         await refreshSessions();
+        onStartedSession?.(session.id, source.id, source.workspacePath);
         const sent = await send(
           start.includeContext
             ? taskPromptWithContext(start.prompt, source.title, reply)
@@ -205,7 +222,58 @@ export function useTaskHandoff({
         return undefined;
       }
     },
-    [config, notify, refreshSessions, send, update],
+    [config, notify, onStartedSession, refreshSessions, send, update],
+  );
+
+  const continueHere = useCallback(
+    async (
+      session: Session,
+      request: { task: ChatTaskSuggestion; start: ChatTaskStart },
+    ) => {
+      const { task, start } = request;
+      const prompt = start.prompt.trim();
+      if (!prompt) return;
+      if (!isTauriRuntime()) {
+        notify(
+          "command-failed",
+          "Task not started",
+          "Suggested tasks run in the desktop app.",
+        );
+        return;
+      }
+      try {
+        const sent = await send(prompt, {
+          sessionId: session.id,
+          sessionModel: sessionModelFor(config, start),
+          workspacePath: session.workspacePath,
+          preserveDraft: true,
+          consumeDraftMode: false,
+        });
+        if (sent === false) {
+          notify(
+            "command-failed",
+            "Task not sent",
+            "This chat is busy or its model is unavailable. Send the task here once it is idle.",
+          );
+          return;
+        }
+        update((current) => ({
+          ...current,
+          tasks: {
+            ...current.tasks,
+            [task.id]: {
+              status: "started",
+              chat: "current",
+              sessionId: session.id,
+              chatTitle: session.title,
+            },
+          },
+        }));
+      } catch (error) {
+        notify("command-failed", "Task not started", String(error));
+      }
+    },
+    [config, notify, send, update],
   );
 
   const dismissTask = useCallback(
@@ -252,6 +320,8 @@ export function useTaskHandoff({
               reply: request.event.message,
             },
           ),
+        onContinueHere: ({ task, start }) =>
+          void continueHere(session, { task, start }),
         onDismiss: dismissTask,
         onOpenStarted: (task) => {
           const sessionId = stored.tasks[task.id]?.sessionId;

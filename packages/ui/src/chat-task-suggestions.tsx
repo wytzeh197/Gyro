@@ -46,7 +46,9 @@ export type ChatTaskStart = ChatTaskModelChoice & {
 
 export type ChatTaskStatus = {
   status: "started" | "dismissed";
-  /** The chat a started task opened. */
+  /** Which chat the task runs in; older records mean the new one. */
+  chat?: "new" | "current";
+  /** The chat a started task opened, or the chat it continued in. */
   sessionId?: string;
   chatTitle?: string;
 };
@@ -60,6 +62,11 @@ export type ChatTaskSuggestionHandlers = {
     task: ChatTaskSuggestion;
     start: ChatTaskStart;
     event: SessionEvent;
+  }) => void;
+  /** Run the task in the chat the card sits in instead of opening a new one. */
+  onContinueHere: (request: {
+    task: ChatTaskSuggestion;
+    start: ChatTaskStart;
   }) => void;
   onDismiss: (task: ChatTaskSuggestion) => void;
   onOpenStarted: (task: ChatTaskSuggestion) => void;
@@ -150,7 +157,9 @@ export function ChatTaskSuggestions({
           <div className="gyro-task-suggestion is-started" key={task.id}>
             <Check aria-hidden="true" size={14} />
             <span className="gyro-task-suggestion-started-label">
-              Started in a new chat
+              {status.chat === "current"
+                ? "Continued in this chat"
+                : "Started in a new chat"}
             </span>
             <span className="gyro-task-suggestion-started-title">
               {status.chatTitle ?? task.title}
@@ -169,6 +178,7 @@ export function ChatTaskSuggestions({
             controller={controller}
             defaultChoice={defaultChoice}
             key={task.id}
+            onContinue={(start) => controller.onContinueHere({ task, start })}
             onStart={(start) => controller.onStart({ task, start, event })}
             task={task}
           />
@@ -209,11 +219,13 @@ function TaskCard({
   task,
   controller,
   defaultChoice,
+  onContinue,
   onStart,
 }: {
   task: ChatTaskSuggestion;
   controller: ChatTaskSuggestionsController;
   defaultChoice: ChatTaskModelChoice;
+  onContinue: (start: ChatTaskStart) => void;
   onStart: (start: ChatTaskStart) => void;
 }) {
   const baseId = useId();
@@ -285,7 +297,7 @@ function TaskCard({
       {editing ? (
         <div className="gyro-task-suggestion-editor">
           <textarea
-            aria-label="Prompt for the new chat"
+            aria-label="Prompt for the task"
             onChange={(event) => setPrompt(event.target.value)}
             rows={4}
             value={prompt}
@@ -375,22 +387,39 @@ function TaskCard({
             ) : null}
           </div>
         ) : null}
-        <button
-          className="gyro-task-suggestion-start"
-          disabled={!prompt.trim()}
-          onClick={() =>
-            onStart({
-              ...choice,
-              reasoningEffort: effort,
-              prompt: prompt.trim(),
-              includeContext,
-            })
-          }
-          type="button"
-        >
-          Start in new chat
-          <ArrowUpRight aria-hidden="true" size={14} />
-        </button>
+        <div className="gyro-task-suggestion-actions">
+          <button
+            className="gyro-task-suggestion-continue"
+            disabled={!prompt.trim()}
+            onClick={() =>
+              onContinue({
+                ...choice,
+                reasoningEffort: effort,
+                prompt: prompt.trim(),
+                includeContext: false,
+              })
+            }
+            type="button"
+          >
+            Do it in this chat
+          </button>
+          <button
+            className="gyro-task-suggestion-start"
+            disabled={!prompt.trim()}
+            onClick={() =>
+              onStart({
+                ...choice,
+                reasoningEffort: effort,
+                prompt: prompt.trim(),
+                includeContext,
+              })
+            }
+            type="button"
+          >
+            Start in new chat
+            <ArrowUpRight aria-hidden="true" size={14} />
+          </button>
+        </div>
       </div>
     </article>
   );
