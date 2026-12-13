@@ -127,7 +127,7 @@ const BROWSER_TOOLS = [
     id: "BrowserMouse",
     tool: "gyro_browser_mouse",
     class: "BrowserNavigate",
-    required: ["action", "captureId", "x", "y"],
+    required: ["action", "x", "y"],
   },
   {
     id: "BrowserType",

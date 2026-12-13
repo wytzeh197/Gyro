@@ -12,7 +12,7 @@ HTML path keeps its pointer/type channel for prototypes.
 | Stored as         | HTML fragment                                   | `gyro.design.v1` JSON                       |
 | Model writes with | `gyro_artifact_create` / `gyro_artifact_update` | `gyro_canvas_apply` (ops)                   |
 | Model reads with  | `gyro_canvas_read` (text, refs, boxes)          | `gyro_canvas_read` (ids, tree, full, or a delta since a revision) |
-| Probes with       | `gyro_canvas_pointer` / `gyro_canvas_type`      | selection, revision scrubber                |
+| Probes with       | `gyro_canvas_pointer` / `gyro_canvas_type`      | `gyro_canvas_pointer` (select, drag), revision scrubber |
 | Update cost       | whole document + paint                          | one op batch, patched nodes                 |
 
 `gyro_canvas_apply` never asks a panel for anything: it opens the session store,
@@ -91,6 +91,34 @@ The reply is a diff, not the document:
 ```
 
 `expectedRevision` is the CAS token.
+
+## The model pointer
+
+Both canvases show the same pointer the Browser shows: a Gyro arrow that glides
+on the frame clock, with an arrival pulse and a ripple where a button went
+down. Nothing waits for it. An action dispatches at its real coordinates
+immediately and the cursor catches up on its own frames, so a click costs the
+same whether the pointer crosses the page or is already there.
+
+`gyro_canvas_pointer` works on a design as well as an HTML prototype. A design
+has no free coordinates — a node's place is its parent and its order among its
+siblings — so the pointer speaks in those terms:
+
+| Action            | Effect on a design                                                |
+| ----------------- | ----------------------------------------------------------------- |
+| `click`           | Selects the node under the point, or the node named by `ref`      |
+| `move` / `hover`  | Glides to the node and names it, without selecting                |
+| `drag`            | Reports where the node would land; the host commits one `move` op |
+| `scroll`          | Refused: a design has no scroll target                            |
+
+A drop onto a node places the dragged node beside it, in that node's frame; a
+drop onto a frame's own space, or into a gap between its children, places it
+inside that frame. The index comes from where the pointer sits among the
+frame's other children. A drag that would not change anything reports that and
+commits nothing. The frame never rewrites the scene itself: it answers with the
+node, the drop frame, and the index, and `canvas_design::apply_pointer_move`
+commits it through the ordinary op path, so a dragged node is a normal revision
+with the same history, undo, and reply as any other apply.
 
 ## Cost
 

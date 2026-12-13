@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { harnessPlans } from "./prepare-efficiency-harness.mjs";
+import { reductionPlans } from "./prepare-efficiency-reduction.mjs";
 import { report } from "./efficiency-report.mjs";
 import { verifyFrozenHoldout } from "./efficiency-holdout.mjs";
 
@@ -198,6 +199,17 @@ const legacyPrefixCounter = asReport({
 });
 assert.equal(legacyPrefixCounter.attemptsWithConfirmedPrefixReuse, 0);
 assert.equal(legacyPrefixCounter.gate, "holdout-not-qualified");
+const reduction = reductionPlans();
+for (const plan of Object.values(reduction)) {
+  assert.equal(plan.executionBudget.maxCalls, 0);
+  assert.equal(plan.timeoutSeconds, 600);
+  assert.deepEqual(plan.prices, []);
+  assert.equal(plan.heldOut, undefined);
+  assert.ok(plan.tasks.every((task) => !Object.hasOwn(task, "referenceSolution")));
+}
+assert.equal(reduction.cohort.tasks.length, 24);
+assert.equal(reduction.development.trials, 3);
+assert.deepEqual(reduction.interaction.variants, ["baseline", "batch-reads-compact-catalog"]);
 console.log(
   "24 historical scenarios and API/native qualification gates passed offline.",
 );

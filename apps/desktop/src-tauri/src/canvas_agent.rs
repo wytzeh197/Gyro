@@ -79,11 +79,11 @@ pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
                 "action": {
                     "type": "string",
                     "enum": ["move", "hover", "click", "secondary-click", "drag", "scroll"],
-                    "description": "move or hover glides the pointer, click and secondary-click press, drag presses from the start point to toX and toY, and scroll moves the preview by dx and dy."
+                    "description": "move or hover glides the pointer, click and secondary-click press, drag presses from the start point to toX and toY, and scroll moves the preview by dx and dy. On a design canvas, click selects a node and drag moves it to the frame and order under the drop point."
                 },
                 "ref": {
                     "type": "string",
-                    "description": "Control ref from the latest gyro_canvas_read. A stale ref changes nothing."
+                    "description": "Control ref from the latest gyro_canvas_read. A stale ref changes nothing. On a design canvas, pass the node id."
                 },
                 "x": { "type": "number", "description": "Horizontal CSS pixel in the preview, from the left. Used when ref is omitted, or as the drag start." },
                 "y": { "type": "number", "description": "Vertical CSS pixel in the preview, from the top." },
@@ -119,8 +119,8 @@ pub(crate) fn schema(id: CapabilityId) -> Option<(Value, Vec<&'static str>)> {
     })
 }
 
-pub(crate) fn execute<R: Runtime>(
-    app: &AppHandle<R>,
+pub(crate) fn execute(
+    app: &AppHandle,
     bound: &BoundProviderCapabilityContext,
     request: &CapabilityRequest,
 ) -> Result<(String, Value, Option<CapabilityResourceRef>)> {
@@ -169,7 +169,127 @@ pub(crate) fn execute<R: Runtime>(
         arguments,
         Duration::from_secs(12),
     )?;
+    if request.capability_id == CapabilityId::CanvasPointer {
+        if let Some(result) = design_pointer(app, bound, &reply)? {
+            return Ok(result);
+        }
+    }
     from_reply(op, &reply)
+}
+
+/// The pointer on a design canvas. The pane resolved which node sits under the
+/// point and where a drop would land; a drag becomes one move op, committed
+/// like any other design revision, and a click is a selection.
+fn design_pointer(
+    app: &AppHandle,
+    bound: &BoundProviderCapabilityContext,
+    reply: &Value,
+) -> Result<Option<(String, Value, Option<CapabilityResourceRef>)>> {
+    let Some(reply) = reply.as_object() else {
+        return Ok(None);
+    };
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        // Let the shared reply reader report the failure.
+        return Ok(None);
+    }
+    let Some(snapshot) = reply
+        .get("snapshot")
+        .and_then(Value::as_object)
+        .filter(|snapshot| snapshot.get("design").and_then(Value::as_bool) == Some(true))
+    else {
+        return Ok(None);
+    };
+    let artifact = reply.get("artifact").and_then(Value::as_object);
+    let artifact_id = artifact
+        .and_then(|artifact| artifact.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| anyhow!("the design pointer named no canvas"))?;
+    let title = artifact
+        .and_then(|artifact| artifact.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("the canvas");
+    let node = |key: &str| {
+        snapshot
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|id| bounded(id, 80))
+    };
+    let selected = node("selected");
+    let hover = node("hover");
+    let box_value = snapshot
+        .get("box")
+        .and_then(Value::as_array)
+        .filter(|rect| rect.len() == 4)
+        .map(|rect| {
+            rect.iter()
+                .map(|value| {
+                    value
+                        .as_f64()
+                        .filter(|number| number.is_finite())
+                        .map(|number| number.round() as i64)
+                        .unwrap_or(0)
+                })
+                .collect::<Vec<i64>>()
+        });
+    let note = snapshot
+        .get("note")
+        .and_then(Value::as_str)
+        .map(|note| bounded(note, 200));
+
+    if let Some(drag) = snapshot.get("drag").and_then(Value::as_object) {
+        let id = drag
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("the drag named no node"))?;
+        let parent = drag.get("parent").and_then(Value::as_str);
+        let index = drag.get("index").and_then(Value::as_u64);
+        let ops = gyro_core::design::parse_ops(&json!([{
+            "op": "move",
+            "id": id,
+            "parent": parent,
+            "index": index,
+        }]))?;
+        let (summary, mut data, resource) = crate::canvas_design::apply_pointer_move(
+            app,
+            bound,
+            artifact_id,
+            &ops,
+            &format!("Pointer drag: {id}"),
+        )?;
+        data["pointer"] = json!({
+            "selected": selected,
+            "box": box_value,
+            "moved": { "id": bounded(id, 80), "parent": parent.map(|id| bounded(id, 80)), "index": index },
+        });
+        if let Some(note) = note {
+            data["pointer"]["note"] = json!(note);
+        }
+        return Ok(Some((summary, data, resource)));
+    }
+
+    let mut data = json!({
+        "artifactId": bounded(artifact_id, 120),
+        "title": bounded(title, 200),
+        "format": "design",
+        "selected": selected,
+        "hover": hover,
+        "box": box_value,
+    });
+    if let Some(note) = note {
+        data["note"] = json!(note);
+    }
+    let summary = match (&selected, &hover) {
+        (Some(id), _) => format!("Selected {id} in {title}"),
+        (None, Some(id)) => format!("Hovered {id} in {title}"),
+        (None, None) => format!("No design node at that point in {title}"),
+    };
+    let resource = CapabilityResourceRef {
+        id: artifact_id.to_string(),
+        kind: "canvas".into(),
+        label: title.to_string(),
+    };
+    Ok(Some((summary, data, Some(resource))))
 }
 
 /// One read for every canvas. A named design reads from the store with no

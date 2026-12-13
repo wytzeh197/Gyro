@@ -843,7 +843,8 @@ fn real_binary_setup_blocks_an_enabled_claude_provider_without_authentication() 
         .find(|check| check["id"] == "provider:anthropic")
         .unwrap();
     assert_eq!(provider["status"], "blocked");
-    assert_eq!(provider["next"], "run `claude auth login`");
+    let next = provider["next"].as_str().unwrap();
+    assert!(next.contains("CLAUDE_CONFIG_DIR='") && next.ends_with(" claude auth login`"));
     assert!(provider["message"].as_str().unwrap().contains("[REDACTED]"));
     assert!(!provider["message"]
         .as_str()
@@ -1946,6 +1947,13 @@ printf '%s\n' '{"type":"item.completed","session_id":"claude-recovered","item":{
             None,
         )
         .unwrap();
+
+    // Only cursors minted inside Gyro's private Claude home are resumed.
+    let source = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    let isolated = gyro_core::provider_runtime::claude_home::prepare(&paths, &source).unwrap();
+    gyro_core::provider_runtime::claude_home::remember_session(&isolated, "claude-stale").unwrap();
 
     let stale_resume = gyro_command(&home, &workspace)
         .env("GYRO_TEST_MARKER", &attempts)

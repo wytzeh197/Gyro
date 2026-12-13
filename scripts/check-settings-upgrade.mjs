@@ -7,7 +7,10 @@ import {
   createInitialWorkbenchState,
   workbenchReducer,
 } from "../packages/ui/src/workbench-state.ts";
-import { newChatDefaultSelection } from "../apps/desktop/src/new-chat-defaults.ts";
+import {
+  carryDraftModelSelection,
+  newChatDefaultSelection,
+} from "../apps/desktop/src/new-chat-defaults.ts";
 import {
   applyChatAccessToConfig,
   configWithDefaultApprovalMode,
@@ -189,6 +192,103 @@ assert.equal(
   }).modelId,
   "",
   "missing fixed provider stays invalid",
+);
+
+// Changing the composer's folder re-binds it to a different draft, which must
+// not quietly revert a model picked before the switch to the new-chat default.
+const opusPick = {
+  providerId: "anthropic",
+  modelId: "claude-opus-5",
+  modelLabel: "Claude Opus 5.5",
+  reasoningEffort: "medium",
+};
+const automaticPick = {
+  providerId: "openai",
+  modelId: "gpt-6",
+  modelLabel: "GPT-6",
+  reasoningEffort: "high",
+};
+const switchedModels = carryDraftModelSelection(
+  {
+    new: opusPick,
+    "new:gyro": { ...automaticPick },
+  },
+  {
+    targetDraftKey: "new:gyro",
+    sourceDraftKeys: ["new"],
+    automatic: automaticPick,
+  },
+);
+assert.equal(
+  switchedModels["new:gyro"].modelId,
+  "claude-opus-5",
+  "folder switch keeps the composer's model pick",
+);
+assert.equal(switchedModels["new:gyro"].reasoningEffort, "medium");
+assert.equal(
+  switchedModels.new.modelId,
+  "claude-opus-5",
+  "the draft switched from keeps its pick",
+);
+const deliberatePick = {
+  providerId: "google",
+  modelId: "gemini-3-pro",
+  reasoningEffort: "low",
+};
+assert.deepEqual(
+  carryDraftModelSelection(
+    { new: opusPick, "new:gyro": deliberatePick },
+    {
+      targetDraftKey: "new:gyro",
+      sourceDraftKeys: ["new"],
+      automatic: automaticPick,
+    },
+  )["new:gyro"],
+  deliberatePick,
+  "a target draft with its own model pick keeps it",
+);
+assert.equal(
+  carryDraftModelSelection(
+    { new: opusPick },
+    {
+      targetDraftKey: "new:gyro",
+      sourceDraftKeys: ["new"],
+      automatic: automaticPick,
+    },
+  )["new:gyro"].modelId,
+  "claude-opus-5",
+  "an unseeded target draft receives the pick",
+);
+const chatPick = {
+  providerId: "anthropic",
+  modelId: "claude-opus-5",
+  reasoningEffort: "high",
+};
+assert.equal(
+  carryDraftModelSelection(
+    {},
+    {
+      targetDraftKey: "new:gyro",
+      sourceDraftKeys: ["chat"],
+      fallbackSource: chatPick,
+      automatic: automaticPick,
+    },
+  )["new:gyro"].reasoningEffort,
+  "high",
+  "the chat being left hands its model to the new folder's draft",
+);
+assert.equal(
+  carryDraftModelSelection(
+    { new: opusPick },
+    {
+      targetDraftKey: "new:gyro",
+      sourceDraftKeys: ["new"],
+      fallbackSource: chatPick,
+      automatic: automaticPick,
+    },
+  )["new:gyro"].reasoningEffort,
+  "medium",
+  "a draft's own pick outranks the chat being left",
 );
 
 const at = (n) => new Date(n).toISOString();
@@ -380,29 +480,50 @@ await assert.rejects(() =>
   let overrides = withChatAccessOverride({}, sessionA.id, { mode: "auto" });
   assert.deepEqual(
     resolveEffectiveChatAccess(askDefault, overrides, sessionA, sessionA.id),
-    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: false },
+    {
+      requireCommandApproval: false,
+      requireFileEditApproval: false,
+      fullAccess: false,
+    },
   );
   assert.deepEqual(
     resolveEffectiveChatAccess(askDefault, overrides, sessionB, sessionB.id),
-    { requireCommandApproval: true, requireFileEditApproval: true, fullAccess: false },
+    {
+      requireCommandApproval: true,
+      requireFileEditApproval: true,
+      fullAccess: false,
+    },
   );
   assert.deepEqual(
     resolveEffectiveChatAccess(fullDefault, overrides, sessionB, sessionB.id),
-    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: true },
+    {
+      requireCommandApproval: false,
+      requireFileEditApproval: false,
+      fullAccess: true,
+    },
   );
   // Explicit per-chat override survives global default change.
   assert.deepEqual(
     resolveEffectiveChatAccess(fullDefault, overrides, sessionA, sessionA.id),
-    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: false },
+    {
+      requireCommandApproval: false,
+      requireFileEditApproval: false,
+      fullAccess: false,
+    },
   );
 
   // Per-chat Full Access grant is bound to provider + workspace + revision.
   overrides = withChatAccessOverride({}, sessionA.id, {
     mode: "direct",
-    grant: { providerId: "openai", workspacePath: "/repo/a", workspaceRevision: 1 },
+    grant: {
+      providerId: "openai",
+      workspacePath: "/repo/a",
+      workspaceRevision: 1,
+    },
   });
   assert.equal(
-    applyChatAccessToConfig(askDefault, overrides, sessionA, sessionA.id).fullAccess,
+    applyChatAccessToConfig(askDefault, overrides, sessionA, sessionA.id)
+      .fullAccess,
     true,
   );
   assert.equal(
@@ -421,18 +542,32 @@ await assert.rejects(() =>
     resolveTurnChatAccess(askDefault, overrides, sessionA, sessionA.id, {
       queuedDelivery: true,
     }),
-    { requireCommandApproval: true, requireFileEditApproval: true, fullAccess: false },
+    {
+      requireCommandApproval: true,
+      requireFileEditApproval: true,
+      fullAccess: false,
+    },
   );
   assert.deepEqual(
     resolveTurnChatAccess(fullDefault, {}, sessionB, sessionB.id, {
       queuedDelivery: true,
     }),
-    { requireCommandApproval: false, requireFileEditApproval: false, fullAccess: true },
+    {
+      requireCommandApproval: false,
+      requireFileEditApproval: false,
+      fullAccess: true,
+    },
   );
 
   // Draft override migrates to persisted session ID and clears the draft key.
-  const draftOverrides = withChatAccessOverride({}, "draft:1", { mode: "auto" });
-  const migrated = migrateDraftAccessOverride(draftOverrides, "draft:1", sessionA.id);
+  const draftOverrides = withChatAccessOverride({}, "draft:1", {
+    mode: "auto",
+  });
+  const migrated = migrateDraftAccessOverride(
+    draftOverrides,
+    "draft:1",
+    sessionA.id,
+  );
   assert.equal(migrated["draft:1"], undefined);
   assert.deepEqual(migrated[sessionA.id], { mode: "auto" });
 }

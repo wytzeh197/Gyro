@@ -3,6 +3,8 @@
 //! The design document lives in the artifact store, so an apply is a store
 //! transaction plus a broadcast. No iframe, host discovery, or timeout is on
 //! this path: the Canvas pane observes the new revision and repaints itself.
+//! The design pointer commits through the same path, so a dragged node is an
+//! ordinary revision with the same history, undo, and reply.
 use crate::{
     features::artifacts::emit_artifacts_updated,
     state::provider_run::BoundProviderCapabilityContext, stores::open_store,
@@ -13,7 +15,10 @@ use gyro_core::{
         normalize_artifact_id, ArtifactCreateInput, ArtifactListFilter, ArtifactUpdateInput,
         StoredArtifact,
     },
-    design::{diff_values, parse_ops, DesignDoc, DesignView, DESIGN_SCHEMA_V1, READ_BUDGET_BYTES},
+    design::{
+        diff_values, parse_ops, DesignDoc, DesignOp, DesignView, DESIGN_SCHEMA_V1,
+        READ_BUDGET_BYTES,
+    },
     CapabilityId, CapabilityRequest, CapabilityResourceRef,
 };
 use serde_json::{json, Value};
@@ -74,18 +79,87 @@ pub(crate) fn execute(
         request.capability_id == CapabilityId::CanvasApply,
         "canvas design tool"
     );
-    let started = std::time::Instant::now();
     let args = &request.arguments;
     let ops = parse_ops(args.get("ops").unwrap_or(&Value::Null))?;
+    commit_ops(
+        app,
+        bound,
+        Commit {
+            requested_id: args
+                .get("artifactId")
+                .and_then(Value::as_str)
+                .map(normalize_artifact_id)
+                .transpose()?,
+            expected_revision: args.get("expectedRevision").and_then(Value::as_i64),
+            title: args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .map(ToString::to_string),
+            name: args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(ToString::to_string),
+            change_note: args
+                .get("changeNote")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|note| !note.is_empty())
+                .map(ToString::to_string),
+            reveal: args.get("reveal").and_then(Value::as_bool).unwrap_or(false),
+        },
+        &ops,
+    )
+}
+
+/// The design pointer's drag: one move op against a canvas the pane already
+/// resolved, committed exactly like a model-authored batch.
+pub(crate) fn apply_pointer_move(
+    app: &tauri::AppHandle,
+    bound: &BoundProviderCapabilityContext,
+    artifact_id: &str,
+    ops: &[DesignOp],
+    change_note: &str,
+) -> Result<(String, Value, Option<CapabilityResourceRef>)> {
+    commit_ops(
+        app,
+        bound,
+        Commit {
+            requested_id: Some(normalize_artifact_id(artifact_id)?),
+            expected_revision: None,
+            title: None,
+            name: None,
+            change_note: Some(change_note.to_string()),
+            reveal: false,
+        },
+        ops,
+    )
+}
+
+struct Commit {
+    requested_id: Option<String>,
+    expected_revision: Option<i64>,
+    title: Option<String>,
+    name: Option<String>,
+    change_note: Option<String>,
+    reveal: bool,
+}
+
+/// Validate, apply, store, and broadcast one op batch.
+fn commit_ops(
+    app: &tauri::AppHandle,
+    bound: &BoundProviderCapabilityContext,
+    commit: Commit,
+    ops: &[DesignOp],
+) -> Result<(String, Value, Option<CapabilityResourceRef>)> {
+    let started = std::time::Instant::now();
     let session_id = Uuid::parse_str(&bound.session_id)
         .map_err(|_| anyhow!("invalid session id for canvas design"))?;
     let store = open_store().map_err(anyhow::Error::msg)?;
-    let requested_id = args
-        .get("artifactId")
-        .and_then(Value::as_str)
-        .map(normalize_artifact_id)
-        .transpose()?;
-    let existing = match &requested_id {
+    let existing = match &commit.requested_id {
         Some(id) => store.get_artifact(session_id, id, false)?,
         None => newest_design(&store, session_id)?,
     };
@@ -97,7 +171,7 @@ pub(crate) fn execute(
                 "canvas item {:?} is not a design document; gyro_canvas_apply authors designs, while gyro_artifact_update edits other formats",
                 artifact.artifact_id
             );
-            if let Some(expected) = args.get("expectedRevision").and_then(Value::as_i64) {
+            if let Some(expected) = commit.expected_revision {
                 ensure!(
                     artifact.revision == expected,
                     "canvas {:?} is at revision {} (expected {expected}); read it with gyro_canvas_read before applying",
@@ -106,7 +180,7 @@ pub(crate) fn execute(
                 );
             }
             let doc = DesignDoc::parse(&artifact.content)?;
-            let (next, applied) = doc.apply_ops(&ops)?;
+            let (next, applied) = doc.apply_ops(ops)?;
             (
                 next,
                 applied,
@@ -116,21 +190,18 @@ pub(crate) fn execute(
             )
         }
         None => {
-            let id = requested_id.ok_or_else(|| {
+            let id = commit.requested_id.clone().ok_or_else(|| {
                 anyhow!(
                     "this chat has no design canvas yet; pass artifactId (for example \"landing-page\") to create one"
                 )
             })?;
-            let name = args
-                .get("name")
-                .or_else(|| args.get("title"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .unwrap_or("Untitled design")
-                .to_string();
+            let name = commit
+                .name
+                .clone()
+                .or_else(|| commit.title.clone())
+                .unwrap_or_else(|| "Untitled design".to_string());
             let blank = DesignDoc::empty(name);
-            let (next, applied) = blank.apply_ops(&ops)?;
+            let (next, applied) = blank.apply_ops(ops)?;
             (
                 next,
                 applied,
@@ -142,25 +213,14 @@ pub(crate) fn execute(
     };
 
     let content = next.to_json()?;
-    let requested_title = args
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(ToString::to_string);
-    let change_note = args
-        .get("changeNote")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|note| !note.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            format!(
-                "{} design op{}",
-                ops.len(),
-                if ops.len() == 1 { "" } else { "s" }
-            )
-        });
+    let requested_title = commit.title.clone();
+    let change_note = commit.change_note.clone().unwrap_or_else(|| {
+        format!(
+            "{} design op{}",
+            ops.len(),
+            if ops.len() == 1 { "" } else { "s" }
+        )
+    });
     let stored = if created {
         let title = requested_title.unwrap_or_else(|| next.name.clone());
         let title = if title.trim().is_empty() {
@@ -198,7 +258,7 @@ pub(crate) fn execute(
             old_string: None,
             new_string: None,
             replace_all: false,
-            expected_revision: args.get("expectedRevision").and_then(Value::as_i64),
+            expected_revision: commit.expected_revision,
             // Several op batches can land in one turn; the pane and the history
             // both prefer one revision per turn.
             coalesce_turn: true,
@@ -214,7 +274,7 @@ pub(crate) fn execute(
         &stored.workspace_path,
         &stored.artifact_id,
         if created { "created" } else { "updated" },
-        args.get("reveal").and_then(Value::as_bool).unwrap_or(false),
+        commit.reveal,
     );
 
     let mut data = json!({

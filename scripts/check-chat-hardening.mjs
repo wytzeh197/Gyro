@@ -913,3 +913,93 @@ assert.equal(
 console.log(
   "Missing final reply checks passed: empty replies, reload, live turns, failures, short answers.",
 );
+
+// Block marks record what the turn did next. A block the turn worked on after
+// is narration, and that mark must outrank how the words happen to read.
+{
+  const ref = { current: new Map() };
+  const sessionId = "marked-blocks";
+  const turnId = "marked-turn";
+  const frame = (sequence, timelineOrder, extra) => ({
+    providerId: "deepseek",
+    sessionId,
+    turnId,
+    sequence,
+    eventId: `marked-frame-${sequence}`,
+    timelineOrder,
+    timelineCreatedAt: `2026-09-21T09:00:0${sequence}.000Z`,
+    ...extra,
+  });
+  applyProviderChatStreamDeltas(ref, () => {}, [
+    frame(1, 0, { phase: "delta", textDelta: "Both checks pass." }),
+  ]);
+  const work = {
+    ...event("marked-work", "system-event", "Ran tests", {
+      kind: "provider-activity",
+      activityKind: "command",
+      activityId: "marked-tool",
+      label: "Ran tests",
+      status: "running",
+      timelineOrder: 1,
+      timelineCreatedAt: "2026-09-21T09:00:01.500Z",
+    }),
+    sessionId,
+    turnId,
+  };
+  ref.current.set(
+    sessionId,
+    mergeLiveCapabilityEvent(ref.current.get(sessionId), work),
+  );
+  applyProviderChatStreamDeltas(ref, () => {}, [
+    frame(2, 2, { phase: "delta", textDelta: "\n\nStill running the suite." }),
+  ]);
+  const liveReply = ref.current
+    .get(sessionId)
+    .find((item) => item.kind === "assistant-message");
+  const liveMarks = liveReply.payload.segments;
+  assert.equal(liveMarks.length, 2, "the live reply keeps one mark per block");
+  assert.equal(
+    liveMarks[0].closedBy,
+    "activity",
+    "the block the work followed is marked as narration",
+  );
+  assert.equal(
+    liveMarks[1].closedBy,
+    undefined,
+    "the block still being spoken carries no mark",
+  );
+
+  const narration = event(
+    "marked-narration",
+    "assistant-message",
+    "Both checks pass.",
+    {
+      kind: "provider-response",
+      status: "done",
+      segments: [
+        { start: 0, sequence: 0, afterActivityId: null, closedBy: "activity" },
+      ],
+    },
+  );
+  const followUp = event("marked-follow-up", "system-event", "Ran tests", {
+    kind: "provider-activity",
+    activityKind: "command",
+    activityId: "follow-up",
+    label: "Ran tests",
+    status: "running",
+  });
+  assert.equal(
+    buildRunModel([narration, followUp], { isRunning: true }).response,
+    undefined,
+    "a marked narration block is not painted as the answer while work runs",
+  );
+  assert.equal(
+    buildRunModel(
+      [{ ...narration, payload: { ...narration.payload, segments: undefined } }, followUp],
+      { isRunning: true },
+    ).response?.message,
+    "Both checks pass.",
+    "without the mark the same text still closes the turn",
+  );
+  console.log("Block-mark narration checks passed.");
+}

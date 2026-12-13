@@ -37,6 +37,18 @@ pub(crate) fn command_for_provider(command: &str, provider_id: &str) -> anyhow::
             &gyro_core::GyroPaths::for_current_user()?,
         )?;
     }
+    if provider_id == "anthropic" {
+        gyro_core::provider_runtime::claude_home::configure(
+            &mut process,
+            &gyro_core::GyroPaths::for_current_user()?,
+        )?;
+    }
+    if provider_id == "xai" {
+        gyro_core::provider_runtime::grok_home::configure(
+            &mut process,
+            &gyro_core::GyroPaths::for_current_user()?,
+        )?;
+    }
     Ok(process)
 }
 

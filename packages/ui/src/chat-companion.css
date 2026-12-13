@@ -199,19 +199,14 @@
   border-radius: var(--gyro-radius-sm);
 }
 
-/* Canvas: small controls above a full-height document; request stays below. */
+/* Canvas: one row of small controls above a full-height document. */
 .gyro-canvas .gyro-btn[aria-pressed="true"] {
   background: var(--gyro-row-selected);
   color: var(--gyro-text-primary);
 }
 
-.gyro-canvas .gyro-artifacts-delete:hover:not(:disabled) {
-  background: var(--gyro-danger-soft);
-  color: var(--gyro-danger);
-}
-
 :root[data-theme] .gyro-chat-companion-content .gyro-canvas :is(
-  .gyro-canvas-toolbar, .gyro-canvas-request, .gyro-canvas-draft-status,
+  .gyro-canvas-toolbar, .gyro-canvas-draft-status,
   .gyro-canvas-preview-tools
 ) {
   padding: var(--gyro-space-comfortable) var(--gyro-tool-gutter);
@@ -245,10 +240,6 @@
 :root[data-theme] .gyro-chat-companion-content .gyro-canvas-draft-status {
   color: var(--gyro-muted);
   border-bottom: 1px solid var(--gyro-border-soft);
-}
-:root[data-theme] .gyro-chat-companion-content .gyro-canvas-request > button:not(:disabled) {
-  background: var(--gyro-primary-bg);
-  color: var(--gyro-primary-text);
 }
 
 /* Keep the location field flexible as the companion narrows. */

@@ -1204,7 +1204,18 @@ export function upsertStreamingAssistantEvent(
         streaming: true,
         segments: startsBlock
           ? [
-              ...segments,
+              // Work started after the block this one replaces, so that block
+              // narrated the turn. Recorded where the boundary is known, rather
+              // than inferred later from how its words read.
+              ...segments.slice(0, -1),
+              ...(segments.length > 0
+                ? [
+                    {
+                      ...recordFromUnknown(segments.at(-1)),
+                      closedBy: "activity",
+                    },
+                  ]
+                : []),
               {
                 start: existing.message.length,
                 sequence: streamEvent.sequence,

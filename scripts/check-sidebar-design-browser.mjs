@@ -189,7 +189,7 @@ try {
       await evaluate(
         "[...document.querySelectorAll('.gyro-sidebar-quick-actions > button')].map(button => button.getAttribute('aria-label') ?? button.textContent.trim())",
       ),
-      ["Search", "Workflows", "Artifacts"],
+      ["Search", "Projects", "Artifacts", "Workflows"],
     );
     const geometry = await evaluate(
       `(()=>{const r=s=>document.querySelector(s).getBoundingClientRect();const toggle=r('.gyro-sidebar-toggle-button'), mode=r('.gyro-titlebar-switch'), actions=r('.gyro-sidebar-quick-actions'), list=r('.gyro-sidebar-project-chat-list');return {gap:mode.left-toggle.right, actions:actions.height, overlap:actions.bottom>list.top+1, row:r('.gyro-sidebar-thread-main').height, overflow:[...document.querySelectorAll('.gyro-sidebar-quick-actions,.gyro-sidebar-project-chat-list')].some(e=>e.scrollWidth>e.clientWidth+1)};})()`,
@@ -439,9 +439,10 @@ try {
         JSON.stringify(meta),
       );
       // Nested rows sit under their project, so the only chip is the branch.
+      // The fixture's branch is non-default: main/master would hide the chip.
       assert.deepEqual(
         row.chips.map((chip) => chip.text),
-        ["main"],
+        ["feat/sidebar-many"],
       );
       assert.ok(row.chips.every((chip) => chip.width <= 132));
     }

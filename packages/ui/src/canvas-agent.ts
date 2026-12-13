@@ -5,7 +5,7 @@
  * evaluated in the app page.
  */
 export type CanvasAgentOp = {
-  op: "read" | "pointer" | "type" | "layout";
+  op: "read" | "pointer" | "type" | "layout" | "hit";
   artifactId?: string;
   /** Design documents only: return the delta since this revision. */
   sinceRevision?: number;

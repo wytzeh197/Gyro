@@ -164,6 +164,12 @@ export type AssistantMessageSegment = {
    * block by the tool itself keeps it right in both.
    */
   afterActivityId?: string | null;
+  /**
+   * The turn worked on after this block, recorded when that work started.
+   * Wording cannot say it: a narration block reads like an answer until the
+   * tools it announced have run.
+   */
+  closedBy?: "activity";
 };
 
 const ASSISTANT_SEGMENT_ID_SEPARATOR = "#segment-";
@@ -208,7 +214,7 @@ function assistantMessageSegments(
         // list that would slice at the wrong characters.
         break;
       }
-      const { start, sequence, timelineOrder, createdAt, afterActivityId } =
+      const { start, sequence, timelineOrder, createdAt, afterActivityId, closedBy } =
         entry as Record<string, unknown>;
       const previous = segments.at(-1);
       if (
@@ -232,6 +238,7 @@ function assistantMessageSegments(
           typeof afterActivityId === "string" || afterActivityId === null
             ? afterActivityId
             : undefined,
+        closedBy: closedBy === "activity" ? "activity" : undefined,
       });
     }
     if (segments.length === raw.length && segments[0]?.start === 0) {
@@ -328,16 +335,24 @@ export function expandAssistantMessageSegments(events: SessionEvent[]) {
             event.message.slice(segment.start, end),
           ),
           payload: (() => {
+            const closedBy =
+              segment.closedBy === undefined
+                ? {}
+                : { closedBy: segment.closedBy };
             if (segment.timelineOrder !== undefined) {
-              return { ...rest, timelineOrder: segment.timelineOrder };
+              return {
+                ...rest,
+                ...closedBy,
+                timelineOrder: segment.timelineOrder,
+              };
             }
             const placed = placeSegment(
               segment,
               activitySequences.get(timelineTurnKey(event)),
             );
             return placed === undefined
-              ? rest
-              : { ...rest, timelineSequence: placed };
+              ? { ...rest, ...closedBy }
+              : { ...rest, ...closedBy, timelineSequence: placed };
           })(),
         };
       })

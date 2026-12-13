@@ -35,6 +35,17 @@ struct CommentaryTimeline {
     segments: Vec<serde_json::Value>,
 }
 
+/// One run of assistant text, and what the turn did next.
+struct StreamedBlock {
+    start: usize,
+    position: TimelinePosition,
+    /// Work followed this text, so it narrated the turn instead of closing it.
+    /// Recorded when that work starts, because wording cannot show it: a block
+    /// that reads like a summary read exactly that way before the tools it
+    /// announced had run.
+    closed_by_work: bool,
+}
+
 #[derive(Default)]
 pub(super) struct ProviderTimeline {
     next_order: u64,
@@ -43,7 +54,7 @@ pub(super) struct ProviderTimeline {
     shown: u64,
     first_seen: HashMap<String, TimelinePosition>,
     text: String,
-    blocks: Vec<(usize, TimelinePosition)>,
+    blocks: Vec<StreamedBlock>,
     text_boundary: bool,
     last_item_key: Option<String>,
     commentary: HashMap<String, CommentaryTimeline>,
@@ -90,8 +101,8 @@ impl ProviderTimeline {
                 Some((state, position))
             })
             .max_by_key(|(_, position)| position.timeline_order);
-        let (raw, position) = if let Some((_, position)) = self.blocks.first() {
-            (self.text.as_str(), position.clone())
+        let (raw, position) = if let Some(block) = self.blocks.first() {
+            (self.text.as_str(), block.position.clone())
         } else {
             let (state, position) = native?;
             (state.label.as_str(), position.clone())
@@ -190,6 +201,13 @@ impl ProviderTimeline {
             self.first_seen.insert(key.to_string(), position.clone());
             self.last_item_key = Some(key.to_string());
             self.text_boundary = true;
+            // A broker call is work like any tool: the text before it
+            // narrated the turn rather than closing it.
+            if key.starts_with("capability:") {
+                if let Some(block) = self.blocks.last_mut() {
+                    block.closed_by_work = true;
+                }
+            }
             return position;
         }
         if let Some(delta) = delta.filter(|delta| !delta.is_empty()) {
@@ -197,12 +215,20 @@ impl ProviderTimeline {
             self.last_item_key = None;
             let position = if self.blocks.is_empty() || self.text_boundary {
                 let position = self.next_position();
-                self.blocks.push((self.text.len(), position.clone()));
+                self.blocks.push(StreamedBlock {
+                    start: self.text.len(),
+                    position: position.clone(),
+                    closed_by_work: false,
+                });
                 position
             } else {
                 // A stream flush is a transport boundary, not a new text
                 // block. Every continuation keeps the first token's position.
-                self.blocks.last().expect("text block exists").1.clone()
+                self.blocks
+                    .last()
+                    .expect("text block exists")
+                    .position
+                    .clone()
             };
             self.text_boundary = false;
             if self.text.len() < MAX_CHAT_RESPONSE_CHARS * 4 {
@@ -232,6 +258,11 @@ impl ProviderTimeline {
         let intervened = self.last_item_key.as_deref() != Some(key.as_str());
         let position = self.observe(Some(&key), None);
         if activity.kind != "commentary" {
+            // The turn kept working after this text. Mark the block it left so
+            // the reply that ends up saved says which block was narration.
+            if let Some(block) = self.blocks.last_mut() {
+                block.closed_by_work = true;
+            }
             return (position, None);
         }
         // Move the accumulated state; only the outgoing snapshot needs a copy.
@@ -284,12 +315,13 @@ impl ProviderTimeline {
         let mut segments = Vec::new();
         let mut cursor = 0;
         let mut utf16_cursor = 0;
-        for (index, (start, position)) in self.blocks.iter().enumerate() {
+        for (index, streamed_block) in self.blocks.iter().enumerate() {
             let end = self
                 .blocks
                 .get(index + 1)
-                .map_or(self.text.len(), |next| next.0);
-            let cleaned = strip_hidden_control_markers(self.text.get(*start..end)?).message;
+                .map_or(self.text.len(), |next| next.start);
+            let cleaned =
+                strip_hidden_control_markers(self.text.get(streamed_block.start..end)?).message;
             let block = cleaned.trim();
             if block.is_empty() {
                 continue;
@@ -304,16 +336,31 @@ impl ProviderTimeline {
             }
             let start = cursor + found;
             utf16_cursor += message[cursor..start].encode_utf16().count();
-            segments.push(serde_json::json!({
+            let mut segment = serde_json::json!({
                 "start": utf16_cursor,
-                "timelineOrder": position.timeline_order,
-                "createdAt": position.timeline_created_at,
-            }));
+                "timelineOrder": streamed_block.position.timeline_order,
+                "createdAt": streamed_block.position.timeline_created_at,
+            });
+            if streamed_block.closed_by_work {
+                segment["closedBy"] = serde_json::json!("activity");
+            }
+            segments.push(segment);
             cursor = start + block.len();
             utf16_cursor += block.encode_utf16().count();
         }
-        if segments.len() < 2 || !message.get(cursor..)?.trim().is_empty() {
+        if !message.get(cursor..)?.trim().is_empty() {
             return None;
+        }
+        if segments.len() < 2 {
+            // One block never splits a reply. It still records that the turn
+            // worked on after it, which is what keeps a narration block out of
+            // the answer body on a reopened chat.
+            let closed_by_work = segments
+                .first()
+                .is_some_and(|segment| segment.get("closedBy").is_some());
+            if !closed_by_work {
+                return None;
+            }
         }
         segments[0]["start"] = serde_json::json!(0);
         Some(serde_json::Value::Array(segments))
@@ -740,5 +787,29 @@ mod tests {
         assert!(timeline
             .response_segments("A different final answer.")
             .is_none());
+        assert_eq!(segments[0]["closedBy"], "activity");
+        assert_eq!(segments[1]["closedBy"], "activity");
+        assert_eq!(
+            segments[2]["closedBy"],
+            serde_json::Value::Null,
+            "the closing block is the answer, not narration",
+        );
+    }
+
+    #[test]
+    fn a_block_the_turn_worked_on_after_is_marked_as_narration() {
+        let mut timeline = ProviderTimeline::default();
+        timeline.observe(None, Some("Running the checks."));
+        timeline.observe(Some("capability:test"), None);
+        let narration = timeline.response_segments("Running the checks.").unwrap();
+        assert_eq!(narration[0]["start"], 0);
+        assert_eq!(narration[0]["closedBy"], "activity");
+
+        let mut timeline = ProviderTimeline::default();
+        timeline.observe(None, Some("The file is ready."));
+        assert!(
+            timeline.response_segments("The file is ready.").is_none(),
+            "a single block that closed the turn needs no mark",
+        );
     }
 }

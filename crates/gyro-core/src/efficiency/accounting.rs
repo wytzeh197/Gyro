@@ -311,6 +311,7 @@ mod tests {
             cached_micros_per_million: None,
             cache_write_micros_per_million: None,
             output_micros_per_million: 2_000_000,
+            reported_cost_micros: None,
         };
         for usage in [failed, done] {
             metadata(&conn, usage, Some(&price), &Default::default()).unwrap();

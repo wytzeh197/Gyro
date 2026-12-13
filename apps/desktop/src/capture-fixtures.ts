@@ -190,15 +190,20 @@ let sessions = [
 
 // Opt-in long project list for exercising the real More/Less controls.
 if (chatEdge === "sidebar-many") {
-  sessions.push(...Array.from({ length: 21 }, (_, index) => ({
-    ...session,
-    id: `ses_capture_sidebar_${index + 4}`,
-    title: `Review workspace task ${index + 4}`,
-    // Every other chat has no branch, so one- and two-line rows sit together.
-    branch: index % 2 ? "" : session.branch,
-    createdAt: at(-800 - index * 20),
-    updatedAt: at(-800 - index * 20),
-  })));
+  // The sidebar hides the branch chip on main/master, so these chats need a
+  // non-default branch for their one- and two-line rows to alternate.
+  const featureBranch = "feat/sidebar-many";
+  sessions.push(
+    ...Array.from({ length: 21 }, (_, index) => ({
+      ...session,
+      id: `ses_capture_sidebar_${index + 4}`,
+      title: `Review workspace task ${index + 4}`,
+      // Every other chat has no branch, so one- and two-line rows sit together.
+      branch: index % 2 ? "" : featureBranch,
+      createdAt: at(-800 - index * 20),
+      updatedAt: at(-800 - index * 20),
+    })),
+  );
 }
 
 // Opt-in sidebar with standalone Recents chats and a second project, for

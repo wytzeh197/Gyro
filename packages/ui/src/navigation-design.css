@@ -508,7 +508,7 @@
 }
 :root[data-theme]
   .gyro-sidebar
-  .gyro-session-row.has-idle-time:not(:hover):not(:focus-within):not(
+  .gyro-session-row.has-idle-time:not(:hover):not(:has(:focus-visible)):not(
     .is-menu-open
   )
   .gyro-sidebar-thread-main {
@@ -516,7 +516,7 @@
 }
 :root[data-theme]
   .gyro-sidebar
-  .gyro-session-row.has-idle-time:not(:hover):not(:focus-within):not(
+  .gyro-session-row.has-idle-time:not(:hover):not(:has(:focus-visible)):not(
     .is-menu-open
   )
   .gyro-session-actions {
@@ -525,7 +525,7 @@
 }
 :root[data-theme]
   .gyro-sidebar
-  .gyro-session-row.has-idle-time:is(:hover, :focus-within, .is-menu-open)
+  .gyro-session-row.has-idle-time:is(:hover, :has(:focus-visible), .is-menu-open)
   .gyro-session-time {
   opacity: 1;
   right: 60px;
@@ -533,7 +533,7 @@
 }
 :root[data-theme]
   .gyro-sidebar
-  .gyro-session-row.has-idle-time:is(:hover, :focus-within, .is-menu-open)
+  .gyro-session-row.has-idle-time:is(:hover, :has(:focus-visible), .is-menu-open)
   .gyro-sidebar-thread-main {
   padding-right: 96px;
 }

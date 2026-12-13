@@ -9,6 +9,7 @@ import {
   projectForChat,
   projectFolderForPath,
   projectForSession,
+  projectForStartedSession,
   projectIdFromDraftKey,
   projectSessionRoots,
   projectSessions,
@@ -96,6 +97,23 @@ assert.equal(
   undefined,
   "a removed project resolves to nothing",
 );
+
+assert.equal(
+  projectForStartedSession(projects, "s2", "/elsewhere/x"),
+  project,
+  "a chat started from a project chat joins that project",
+);
+assert.equal(
+  projectForStartedSession(projects, "nope", "/repo/app/src/y.ts")?.id,
+  "p1",
+  "a chat started from a folder chat joins the project holding that folder",
+);
+assert.equal(
+  projectForStartedSession(projects, undefined, "/elsewhere/x"),
+  undefined,
+  "a chat outside every project folder stays unlinked",
+);
+assert.equal(projectForStartedSession(undefined, "s2", "/repo/app"), undefined);
 
 const two = { ...project, folders: ["/repo/app", "/repo/site"] };
 assert.deepEqual(projectSessionRoots(two, "/repo/app/"), ["/repo/app", "/repo/site"]);

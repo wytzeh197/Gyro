@@ -41,6 +41,18 @@ pub struct Summary {
     /// A local decision stopped dispatch before the next request was started.
     #[serde(skip)]
     pub owned_request_blocked: bool,
+    #[serde(skip)]
+    billed_micros: u64,
+    #[serde(skip)]
+    billed_requests: u32,
+    #[serde(skip)]
+    unbilled_requests: u32,
+}
+impl Summary {
+    /// The provider-reported charge, only when every accepted request carried one.
+    pub fn reported_cost_micros(&self) -> Option<u64> {
+        (self.billed_requests > 0 && self.unbilled_requests == 0).then_some(self.billed_micros)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,6 +331,7 @@ pub struct Request {
     reasoning: Option<u64>,
     cache_write: Option<u64>,
     accounted_receipt: Option<UsageTokens>,
+    cost_micros: Option<u64>,
 }
 
 /// The arrays are immutable for one model round, including its retries.
@@ -478,6 +491,7 @@ impl Request {
             reasoning: None,
             cache_write: None,
             accounted_receipt: None,
+            cost_micros: None,
         }
     }
     pub fn delta(&mut self, text: &str) {
@@ -517,6 +531,9 @@ impl Request {
     pub fn rejected(&mut self) {
         self.rejected = true;
     }
+    pub fn reported_cost(&mut self, micros: Option<u64>) {
+        self.cost_micros = micros.or(self.cost_micros);
+    }
 }
 impl Drop for Request {
     fn drop(&mut self) {
@@ -528,6 +545,13 @@ impl Drop for Request {
             summary.rejected += u32::from(self.rejected);
             if self.rejected {
                 return;
+            }
+            match self.cost_micros {
+                Some(micros) => {
+                    summary.billed_micros = summary.billed_micros.saturating_add(micros);
+                    summary.billed_requests += 1;
+                }
+                None => summary.unbilled_requests += 1,
             }
             let estimate = UsageTokens::estimated(self.input_chars, self.output_chars);
             // A reported total wins over character estimates of missing halves.

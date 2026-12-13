@@ -71,6 +71,7 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { AntigravityMark } from "./antigravity-mark";
 import geminiSpark from "./assets/gemini-spark.png";
 import minimaxMark from "./assets/minimax-mark.svg";
@@ -653,6 +654,12 @@ export function ScmChangeGroup({
             const badge = scmFileBadge(file.path);
             const BadgeIcon = badge.icon;
             const isGone = file.state === "deleted" || file.state === "renamed";
+            const name = workspaceName(file.path);
+            // The extension is the part that tells two long names apart, so it
+            // never truncates: the stem is what gives way.
+            const stemAt = name.lastIndexOf(".");
+            const stem = stemAt > 0 ? name.slice(0, stemAt) : name;
+            const extension = stemAt > 0 ? name.slice(stemAt) : "";
             return (
               <div
                 className={`gyro-sidebar-scm-row${activeDiff?.path === file.path && activeDiff.staged === file.staged ? " is-active" : ""}${selectedPaths.size > 0 ? " is-selecting" : ""}`}
@@ -686,7 +693,14 @@ export function ScmChangeGroup({
                         : "gyro-sidebar-scm-filename"
                     }
                   >
-                    {workspaceName(file.path)}
+                    <span className="gyro-sidebar-scm-filename-stem">
+                      {stem}
+                    </span>
+                    {extension ? (
+                      <span className="gyro-sidebar-scm-filename-extension">
+                        {extension}
+                      </span>
+                    ) : null}
                   </span>
                   {parentFolder ? (
                     <small
@@ -967,6 +981,7 @@ export function ExplorerFolderSwitcher({
 }
 
 export function WorkspaceSidebarContent({
+  navRailSlot,
   sessions,
   commandProfiles,
   savedProjects,
@@ -1071,6 +1086,7 @@ export function WorkspaceSidebarContent({
   onToggleSidebar,
   renderAiChat,
 }: {
+  navRailSlot?: HTMLElement | null;
   renderAiChat?: () => ReactNode;
   sessions: Session[];
   commandProfiles: CommandProfile[];
@@ -4035,172 +4051,200 @@ export function WorkspaceSidebarContent({
 
       {isSessionsSidebar ? (
         <>
-          <div className="gyro-sidebar-actions gyro-sidebar-quick-actions">
-            <div className="gyro-sidebar-new-session">
-              <Menu.Root
-                open={isNewSessionMenuOpen}
-                onOpenChange={setIsNewSessionMenuOpen}
+          {(() => {
+            const workflows = (
+              <button
+                aria-current={
+                  activeDestination === "automations" ? "page" : undefined
+                }
+                aria-label="Workflows"
+                title="Workflows"
+                className={`gyro-sidebar-action gyro-sidebar-icon-action${activeDestination === "automations" ? " is-active" : ""}`}
+                onClick={() => {
+                  setIsNewSessionMenuOpen(false);
+                  onSelectDestination("automations");
+                }}
+                type="button"
               >
-                <Menu.Trigger className="gyro-sidebar-action">
-                  <Plus size={15} />
-                  <span>New session</span>
-                </Menu.Trigger>
-                <Menu.Content
-                  aria-label="Create Chat or CLI session"
-                  className="gyro-sidebar-new-session-popup"
-                >
-                  <Menu.Item
-                    aria-label="New Chat"
-                    icon={<MessageSquare aria-hidden="true" size={15} />}
-                    onClick={onCreateSession}
+                <Workflow size={15} />
+              </button>
+            );
+            const actions = (
+              <div className="gyro-sidebar-actions gyro-sidebar-quick-actions">
+                <div className="gyro-sidebar-new-session">
+                  <Menu.Root
+                    open={isNewSessionMenuOpen}
+                    onOpenChange={setIsNewSessionMenuOpen}
                   >
-                    New Chat
-                  </Menu.Item>
-                  <Menu.Separator />
-                  <Menu.Group aria-label="Open CLI sessions">
-                    <Menu.GroupLabel>CLI sessions</Menu.GroupLabel>
-                    {terminalPanes.length > 0 ? (
+                    <Menu.Trigger
+                      className="gyro-sidebar-action"
+                      title="New session"
+                    >
+                      <Plus size={15} />
+                      <span>New session</span>
+                    </Menu.Trigger>
+                    <Menu.Content
+                      aria-label="Create Chat or CLI session"
+                      className="gyro-sidebar-new-session-popup"
+                      side={navRailSlot ? "right" : "bottom"}
+                      align="start"
+                    >
                       <Menu.Item
-                        icon={<Columns2 aria-hidden="true" size={15} />}
-                        onClick={() => onSelectWorkspaceLayout("terminal-grid")}
+                        aria-label="New Chat"
+                        icon={<MessageSquare aria-hidden="true" size={15} />}
+                        onClick={onCreateSession}
                       >
-                        View open terminals
+                        New Chat
                       </Menu.Item>
-                    ) : null}
-                    {cliProjects.length === 0 ? (
-                      <Menu.Item
-                        icon={<Folder aria-hidden="true" size={15} />}
-                        onClick={onOpenWorkspace}
-                        title="Choose where the CLI should run"
-                      >
-                        Open folder
-                      </Menu.Item>
-                    ) : null}
-                    {readyCommandProfiles.map((profile) => (
-                      <Menu.Item
-                        aria-label={profile.displayName}
-                        disabled={!newCliWorkspacePath}
-                        icon={
-                          profile.providerId ? (
-                            <ProviderLogo
-                              providerId={profile.providerId as ProviderId}
-                            />
-                          ) : (
-                            <Terminal aria-hidden="true" size={15} />
-                          )
-                        }
-                        key={profile.id}
-                        onClick={() => {
-                          if (!newCliWorkspacePath) return;
-                          onCreateCliSession(profile.id, newCliWorkspacePath);
-                        }}
-                        title={
-                          newCliWorkspacePath
-                            ? profile.displayName
-                            : "Open a folder to start a CLI session"
-                        }
-                      >
-                        {profile.displayName}
-                      </Menu.Item>
-                    ))}
-                  </Menu.Group>
-                  {blockedCommandProfiles.length > 0 ? (
-                    <>
                       <Menu.Separator />
-                      <Menu.SubmenuRoot>
-                        <Menu.SubmenuTrigger
-                          aria-label={`More tools, ${blockedCommandProfiles.length} ${blockedCommandProfiles.length === 1 ? "needs" : "need"} setup`}
-                          icon={<Box aria-hidden="true" size={15} />}
-                        >
-                          More tools
-                        </Menu.SubmenuTrigger>
-                        <Menu.Content
-                          aria-label="Tools requiring setup"
-                          align="start"
-                          side="right"
-                          sideOffset={4}
-                        >
-                          <Menu.Group>
-                            <Menu.GroupLabel>Needs setup</Menu.GroupLabel>
-                            {blockedCommandProfiles.map((profile) => (
-                              <Menu.Item
-                                disabled
-                                icon={
-                                  profile.providerId ? (
-                                    <ProviderLogo
-                                      providerId={
-                                        profile.providerId as ProviderId
-                                      }
-                                    />
-                                  ) : (
-                                    <Terminal aria-hidden="true" size={15} />
-                                  )
-                                }
-                                key={profile.id}
-                              >
-                                {profile.displayName}
-                              </Menu.Item>
-                            ))}
-                          </Menu.Group>
-                        </Menu.Content>
-                      </Menu.SubmenuRoot>
-                    </>
-                  ) : null}
-                </Menu.Content>
-              </Menu.Root>
-            </div>
-            <button
-              aria-label="Search"
-              title={`Search (${primaryGlobalSearchShortcut("global")})`}
-              className="gyro-sidebar-action gyro-sidebar-icon-action"
-              onClick={() => {
-                setIsNewSessionMenuOpen(false);
-                onOpenCommandPalette();
-              }}
-              type="button"
-            >
-              <Search size={15} />
-            </button>
-            <button
-              aria-current={
-                activeDestination === "automations" ? "page" : undefined
-              }
-              aria-label="Workflows"
-              title="Workflows"
-              className={`gyro-sidebar-action gyro-sidebar-icon-action${activeDestination === "automations" ? " is-active" : ""}`}
-              onClick={() => {
-                setIsNewSessionMenuOpen(false);
-                onSelectDestination("automations");
-              }}
-              type="button"
-            >
-              <Workflow size={15} />
-            </button>
-            <button
-              aria-current={activeDestination === "projects" ? "page" : undefined}
-              className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "projects" ? " is-active" : ""}`}
-              onClick={() => {
-                setIsNewSessionMenuOpen(false);
-                onSelectDestination("projects");
-              }}
-              type="button"
-            >
-              <Layers size={15} />
-              <span>Projects</span>
-            </button>
-            <button
-              aria-current={activeDestination === "artifacts" ? "page" : undefined}
-              className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "artifacts" ? " is-active" : ""}`}
-              onClick={() => {
-                setIsNewSessionMenuOpen(false);
-                onSelectDestination("artifacts");
-              }}
-              type="button"
-            >
-              <Shapes size={15} />
-              <span>Artifacts</span>
-            </button>
-          </div>
+                      <Menu.Group aria-label="Open CLI sessions">
+                        <Menu.GroupLabel>CLI sessions</Menu.GroupLabel>
+                        {terminalPanes.length > 0 ? (
+                          <Menu.Item
+                            icon={<Columns2 aria-hidden="true" size={15} />}
+                            onClick={() =>
+                              onSelectWorkspaceLayout("terminal-grid")
+                            }
+                          >
+                            View open terminals
+                          </Menu.Item>
+                        ) : null}
+                        {cliProjects.length === 0 ? (
+                          <Menu.Item
+                            icon={<Folder aria-hidden="true" size={15} />}
+                            onClick={onOpenWorkspace}
+                            title="Choose where the CLI should run"
+                          >
+                            Open folder
+                          </Menu.Item>
+                        ) : null}
+                        {readyCommandProfiles.map((profile) => (
+                          <Menu.Item
+                            aria-label={profile.displayName}
+                            disabled={!newCliWorkspacePath}
+                            icon={
+                              profile.providerId ? (
+                                <ProviderLogo
+                                  providerId={profile.providerId as ProviderId}
+                                />
+                              ) : (
+                                <Terminal aria-hidden="true" size={15} />
+                              )
+                            }
+                            key={profile.id}
+                            onClick={() => {
+                              if (!newCliWorkspacePath) return;
+                              onCreateCliSession(
+                                profile.id,
+                                newCliWorkspacePath,
+                              );
+                            }}
+                            title={
+                              newCliWorkspacePath
+                                ? profile.displayName
+                                : "Open a folder to start a CLI session"
+                            }
+                          >
+                            {profile.displayName}
+                          </Menu.Item>
+                        ))}
+                      </Menu.Group>
+                      {blockedCommandProfiles.length > 0 ? (
+                        <>
+                          <Menu.Separator />
+                          <Menu.SubmenuRoot>
+                            <Menu.SubmenuTrigger
+                              aria-label={`More tools, ${blockedCommandProfiles.length} ${blockedCommandProfiles.length === 1 ? "needs" : "need"} setup`}
+                              icon={<Box aria-hidden="true" size={15} />}
+                            >
+                              More tools
+                            </Menu.SubmenuTrigger>
+                            <Menu.Content
+                              aria-label="Tools requiring setup"
+                              align="start"
+                              side="right"
+                              sideOffset={4}
+                            >
+                              <Menu.Group>
+                                <Menu.GroupLabel>Needs setup</Menu.GroupLabel>
+                                {blockedCommandProfiles.map((profile) => (
+                                  <Menu.Item
+                                    disabled
+                                    icon={
+                                      profile.providerId ? (
+                                        <ProviderLogo
+                                          providerId={
+                                            profile.providerId as ProviderId
+                                          }
+                                        />
+                                      ) : (
+                                        <Terminal
+                                          aria-hidden="true"
+                                          size={15}
+                                        />
+                                      )
+                                    }
+                                    key={profile.id}
+                                  >
+                                    {profile.displayName}
+                                  </Menu.Item>
+                                ))}
+                              </Menu.Group>
+                            </Menu.Content>
+                          </Menu.SubmenuRoot>
+                        </>
+                      ) : null}
+                    </Menu.Content>
+                  </Menu.Root>
+                </div>
+                <button
+                  aria-label="Search"
+                  title={`Search (${primaryGlobalSearchShortcut("global")})`}
+                  className="gyro-sidebar-action gyro-sidebar-icon-action"
+                  onClick={() => {
+                    setIsNewSessionMenuOpen(false);
+                    onOpenCommandPalette();
+                  }}
+                  type="button"
+                >
+                  <Search size={15} />
+                </button>
+                {navRailSlot ? null : workflows}
+                <button
+                  aria-current={
+                    activeDestination === "projects" ? "page" : undefined
+                  }
+                  className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "projects" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setIsNewSessionMenuOpen(false);
+                    onSelectDestination("projects");
+                  }}
+                  title="Projects"
+                  type="button"
+                >
+                  <Layers size={15} />
+                  <span>Projects</span>
+                </button>
+                <button
+                  aria-current={
+                    activeDestination === "artifacts" ? "page" : undefined
+                  }
+                  className={`gyro-sidebar-action gyro-sidebar-artifacts-entry${activeDestination === "artifacts" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setIsNewSessionMenuOpen(false);
+                    onSelectDestination("artifacts");
+                  }}
+                  title="Artifacts"
+                  type="button"
+                >
+                  <Shapes size={15} />
+                  <span>Artifacts</span>
+                </button>
+                {navRailSlot ? workflows : null}
+              </div>
+            );
+            return navRailSlot ? createPortal(actions, navRailSlot) : actions;
+          })()}
 
           {isCliSidebar ? (
             <CliSessionList

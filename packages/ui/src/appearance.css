@@ -30,7 +30,7 @@
   --gyro-row-height: calc(1.75rem * var(--gyro-density-scale) * var(--gyro-ui-scale));
   --gyro-settings-row-pad-y: calc(0.625rem * var(--gyro-density-scale));
   --gyro-composer-pad: calc(10px * var(--gyro-density-scale));
-  --gyro-composer-min-h: calc(42px * var(--gyro-density-scale) * var(--gyro-ui-scale));
+  --gyro-composer-min-h: calc(1lh + 2 * var(--gyro-composer-pad)); /* one whole line when empty; grows with the draft */
 }
 
 :root[data-density="compact"] { --gyro-density-scale: 0.85; }

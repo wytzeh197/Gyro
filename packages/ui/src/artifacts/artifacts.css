@@ -112,7 +112,7 @@
 .gyro-artifacts-bar .gyro-artifacts-sort-select {
   min-height: 1.75rem;
   padding: 0 var(--gyro-space-standard);
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: transparent;
   color: var(--gyro-text-secondary);
@@ -151,7 +151,7 @@
   box-sizing: border-box;
   min-height: 2rem;
   padding: 0 var(--gyro-space-standard);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: transparent;
   color: var(--gyro-text-primary);
@@ -607,7 +607,7 @@
   min-height: 1.75rem;
   min-width: 14rem;
   padding: 0 var(--gyro-space-standard);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-md);
   background: transparent;
   color: var(--gyro-text-primary);
@@ -1081,7 +1081,7 @@
 
 .gyro-artifact-modal-textarea {
   padding: var(--gyro-space-standard);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   background: var(--gyro-code-bg);
   color: var(--gyro-code-text);

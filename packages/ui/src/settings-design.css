@@ -200,7 +200,7 @@
   min-height: var(--gyro-control-height);
   background: var(--gyro-pane);
   color: var(--gyro-text);
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
 }
 :root[data-theme]
   .gyro-settings-surface
@@ -256,7 +256,7 @@
 }
 :root[data-theme] .gyro-settings-surface .gyro-cli-launch-preset select {
   background: var(--gyro-pane);
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
 }
 :root[data-theme]
   .gyro-settings-surface
@@ -325,7 +325,7 @@
   appearance: none;
   width: 100%;
   background: var(--gyro-pane);
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
 }
 :root[data-theme] .gyro-settings-surface .gyro-settings-segmented {
   background: color-mix(in srgb, var(--gyro-text) 4%, var(--gyro-pane));
@@ -365,7 +365,7 @@
   .gyro-workspace-settings-list
   :is(input, select) {
   background: var(--gyro-pane);
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   color: var(--gyro-text);
   min-height: var(--gyro-control-height);
@@ -1370,7 +1370,7 @@
   input {
   min-height: calc(32px * var(--gyro-ui-scale, 1));
   /* Same edge as the settings selects, so the field reads as a control. */
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   font-size: var(--gyro-font-micro);
 }
@@ -1388,7 +1388,7 @@
   .gyro-settings-select-field
   > select.gyro-settings-select {
   min-height: calc(32px * var(--gyro-ui-scale, 1));
-  border-color: var(--gyro-border);
+  border-color: var(--gyro-surface-border);
   font-size: var(--gyro-font-micro);
 }
 
@@ -1698,7 +1698,7 @@
   width: calc(180px * var(--gyro-ui-scale, 1));
   min-height: calc(30px * var(--gyro-ui-scale, 1));
   padding: 0 calc(10px * var(--gyro-ui-scale, 1));
-  border: 1px solid var(--gyro-border);
+  border: 1px solid var(--gyro-surface-border);
   border-radius: var(--gyro-radius-sm);
   background: var(--gyro-pane);
   color: var(--gyro-text);

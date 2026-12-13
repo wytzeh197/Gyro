@@ -206,6 +206,8 @@ export function deriveThemeTokens(
     "--gyro-border": border(0.105 + contrast * 0.11),
     "--gyro-border-strong": border(0.19 + contrast * 0.2),
     "--gyro-border-heavy": border(0.15 + contrast * 0.16),
+    // Card and field outline: ~9% ink at default contrast, matching styles-foundation.
+    "--gyro-surface-border": border(0.065 + contrast * 0.045),
     "--gyro-focus-ring": accent,
     "--gyro-control-edge": mix(raised, ink, 0.35 + contrast * 0.15),
     "--gyro-text": primaryText,

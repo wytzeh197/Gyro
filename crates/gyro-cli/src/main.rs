@@ -3531,9 +3531,25 @@ fn setup_command(args: SetupArgs) -> Result<()> {
                     } else {
                         CliStatus::Waiting
                     };
-                    let next = health
-                        .login_command
-                        .map(|command| format!("run `{command}`"));
+                    let next = health.login_command.map(|command| {
+                        // Gyro runs Claude in a private config dir whose
+                        // keychain sign-in is separate from `~/.claude`.
+                        let mut claude = std::process::Command::new("claude");
+                        match (
+                            provider.id.as_str(),
+                            GyroPaths::for_current_user().and_then(|paths| {
+                                gyro_core::provider_runtime::claude_home::configure(
+                                    &mut claude,
+                                    &paths,
+                                )
+                            }),
+                        ) {
+                            ("anthropic", Ok(home)) => {
+                                format!("run `CLAUDE_CONFIG_DIR='{}' {command}`", home.display())
+                            }
+                            _ => format!("run `{command}`"),
+                        }
+                    });
                     (status, health.output, next)
                 }
                 Err(error) => (

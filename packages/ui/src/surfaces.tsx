@@ -34,7 +34,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Blank,
   Circle,
+  Dot,
   CircleDashed,
   Clock,
   Cloud,
@@ -117,7 +119,7 @@ import {
   ChatSwitcherIcon,
   ComposerSendIcon,
 } from "./icons";
-import { branchCommitDetail, recentBranches } from "./branch-recency";
+import { branchCommitAge, recentBranches } from "./branch-recency";
 import { deviceKind } from "./device-kind";
 import {
   Fragment,
@@ -529,6 +531,8 @@ import {
   environmentSync,
   middleTruncate,
   branchChipFromHeads,
+  branchChipText,
+  toggleOpenFolder,
   projectFolderBranches,
 } from "./environment-actions";
 import {
@@ -2097,6 +2101,12 @@ function ChatGridPane({
       const right = Math.min(bar.width, bounds.right - bar.left);
       lane.style.left = `${left}px`;
       lane.style.width = `${Math.max(0, right - left)}px`;
+      // A pane that starts mid-row continues the split seam up into the bar.
+      const grid = pane.parentElement?.getBoundingClientRect();
+      lane.toggleAttribute(
+        "data-seam",
+        grid !== undefined && bounds.left - grid.left > 1,
+      );
     };
     align();
     const observer = new ResizeObserver(align);
@@ -2427,6 +2437,42 @@ export function AppChrome({
   const [isCompactWindow, setIsCompactWindow] = useState(
     () => window.matchMedia("(max-width: 780px)").matches,
   );
+  // One Settings entry for the shell. The left rail carries it, pinned to the
+  // bottom of the surround; the sidebar footer carries it only where the rail
+  // is not drawn (compact windows and the workspace surface). Both places
+  // render the same node, never a copy, so it cannot appear twice.
+  const showsRailSettings =
+    !isCompactWindow && !isIdeSurface && activeDestination !== "settings";
+  const settingsButton = (
+    <button
+      className="gyro-account-button"
+      disabled={isShellOptimizing}
+      onClick={() => {
+        if (isShellOptimizing) {
+          return;
+        }
+        if (onOpenSettingsSection) {
+          onOpenSettingsSection("general");
+          return;
+        }
+        onOpenSettings();
+      }}
+      title={
+        isShellOptimizing
+          ? "Settings unlock when optimization finishes"
+          : "Settings"
+      }
+      type="button"
+    >
+      <Settings size={16} />
+      <span className="gyro-account-name">
+        <strong>Settings</strong>
+      </span>
+    </button>
+  );
+  // The surround's left rail; the sidebar's top actions portal into it.
+  const [navRailElement, setNavRailSlot] = useState<HTMLElement | null>(null);
+  const navRailSlot = isCompactNavigationOpen ? null : navRailElement;
   const [titlebarTitleSlot, setTitlebarTitleSlot] =
     useState<HTMLElement | null>(null);
   const compactNavigationId = useId();
@@ -2950,6 +2996,9 @@ export function AppChrome({
           type="button"
         />
       ) : null}
+      <div className="gyro-nav-rail" ref={setNavRailSlot}>
+        {showsRailSettings ? settingsButton : null}
+      </div>
       <WorkspaceActivityRail
         activeView={ide?.activeView ?? "explorer"}
         artifactsActive={Boolean(artifactsTabWorkspace(ide?.activePath))}
@@ -3065,8 +3114,12 @@ export function AppChrome({
           ) : null}
         </div>
       ) : null}
-      {!isSidebarHidden || isCompactNavigationOpen ? (
+      {!isSidebarHidden ||
+      isCompactNavigationOpen ||
+      // Stays mounted, hidden, so the rail keeps its actions.
+      (navRailSlot && !isIdeSurface && activeDestination !== "settings") ? (
         <aside
+          hidden={isSidebarHidden && !isCompactNavigationOpen}
           aria-label={isCompactNavigationOpen ? "Navigation" : undefined}
           aria-modal={isCompactNavigationOpen ? true : undefined}
           className="gyro-sidebar"
@@ -3231,6 +3284,7 @@ export function AppChrome({
             />
           ) : (
             <WorkspaceSidebarContent
+              navRailSlot={navRailSlot}
               renderAiChat={renderAiChat}
               activeDestination={activeDestination}
               activePaneTab={activePaneTab}
@@ -3360,31 +3414,7 @@ export function AppChrome({
                 />
               ) : null}
               <div className="gyro-sidebar-footer-row">
-                <button
-                  className="gyro-account-button"
-                  disabled={isShellOptimizing}
-                  onClick={() => {
-                    if (isShellOptimizing) {
-                      return;
-                    }
-                    if (onOpenSettingsSection) {
-                      onOpenSettingsSection("general");
-                      return;
-                    }
-                    onOpenSettings();
-                  }}
-                  title={
-                    isShellOptimizing
-                      ? "Settings unlock when optimization finishes"
-                      : "Settings"
-                  }
-                  type="button"
-                >
-                  <Settings size={16} />
-                  <span className="gyro-account-name">
-                    <strong>Settings</strong>
-                  </span>
-                </button>
+                {showsRailSettings ? null : settingsButton}
                 {isShellOptimizing ? (
                   <span
                     className="gyro-shell-optimizing"
@@ -6655,6 +6685,18 @@ export function ChatSurface({
     // is free, so withdrawing it here would be the opposite of the intent.
     if (railPanel === "browser") onToggleBrowserPanel?.();
   };
+  // Puts text from a side panel in the composer and focuses it, closing the
+  // panel only when it covers the composer.
+  const draftToComposer = (message: string) => {
+    const existing = messageInput.display;
+    if (!existing.includes(message)) messageInput.change(existing ? existing + "\n\n" + message : message);
+    const textarea = transcriptRef.current?.closest(".gyro-chat-thread-canvas")
+      ?.querySelector<HTMLTextAreaElement>('textarea[data-tour="composer.input"]');
+    const panel = textarea?.closest(".gyro-chat-thread-canvas")?.querySelector(".gyro-chat-companion")?.getBoundingClientRect();
+    const input = textarea?.getBoundingClientRect();
+    if (panel && input && panel.left < input.right && panel.right > input.left) closeCompanion();
+    textarea?.focus({ preventScroll: true });
+  };
   const openTabs: ChatCompanionTabId[] =
     companionTabs && companionTabs.length
       ? companionTabs
@@ -6898,16 +6940,7 @@ export function ChatSurface({
             initialQuestion={tracePrompt}
             run={traceRun}
             openBrowser={() => (onOpenCompanionTab ?? onSelectChatPanel)?.("browser")}
-            draftFix={(message) => {
-              const existing = messageInput.display;
-              if (!existing.includes(message)) messageInput.change(existing ? existing + "\n\n" + message : message);
-              const textarea = transcriptRef.current?.closest(".gyro-chat-thread-canvas")
-                ?.querySelector<HTMLTextAreaElement>('textarea[data-tour="composer.input"]');
-              const panel = textarea?.closest(".gyro-chat-thread-canvas")?.querySelector(".gyro-chat-companion")?.getBoundingClientRect();
-              const input = textarea?.getBoundingClientRect();
-              if (panel && input && panel.left < input.right && panel.right > input.left) closeCompanion();
-              textarea?.focus({ preventScroll: true });
-            }}
+            draftFix={draftToComposer}
           />
         </div>
       )}
@@ -6921,7 +6954,10 @@ export function ChatSurface({
           onOpenArtifactsPage={onOpenArtifactsPage}
           selectedId={selectedCanvasId}
           onSelect={setSelectedCanvasId}
-          onSendPrompt={handleArtifactPrompt}
+          onAnnotate={(message, imagePath) => {
+            if (imagePath) onAttachMediaPaths?.([imagePath]);
+            draftToComposer(message);
+          }}
           drafts={canvasDraftsBySession[transcriptSessionId ?? "draft"] ?? {}}
           setDrafts={(update) =>
             setCanvasDraftsBySession((current) => ({
@@ -9613,9 +9649,13 @@ function ChatContextSection({
           ),
         ),
     ) ?? projectFolders?.[0];
-  // undefined: the session's folder; "": every folder folded.
-  const [openFolder, setOpenFolder] = useState<string>();
-  const expandedFolder = openFolder ?? sessionFolder;
+  // undefined: only the session's folder; otherwise exactly these folders.
+  const [openFolders, setOpenFolders] = useState<string[]>();
+  const expandedFolders =
+    openFolders ?? (sessionFolder ? [sessionFolder] : []);
+  // The branch search spans every folder, so it lives here, not in the popover.
+  const [branchQuery, setBranchQuery] = useState("");
+  const branchNeedle = branchQuery.trim().toLowerCase();
   const folderBranchNames = [
     ...new Set(
       (projectFolders ?? []).flatMap((folder) => {
@@ -9644,7 +9684,7 @@ function ChatContextSection({
         onAction?.(`load-folder-branches:${encodeURIComponent(folder)}`);
       }
     }
-  }, [folderListKey, menuAsksForFolders]);
+  }, [folderListKey, menuAsksForFolders, Boolean(branchNeedle)]);
   const projectLabel =
     activeProject?.name ??
     composerWorkspace?.projectName ??
@@ -9692,11 +9732,8 @@ function ChatContextSection({
       : undefined,
     openCatalogAvailable: Boolean(branchCatalog?.available),
   });
-  const chipBranch = chip.branch;
   const otherBranchCount = chip.otherCount;
-  const branchChipLabel = otherBranchCount
-    ? `${chipBranch} +${otherBranchCount}`
-    : chipBranch;
+  const branchChipLabel = branchChipText(chip);
   const modeFolderNames = (projectFolders ?? (workspacePath ? [workspacePath] : []))
     .map(composerProjectLabel);
   const unisolatedFolders = (projectFolders ?? []).filter((folder) => {
@@ -9720,12 +9757,17 @@ function ChatContextSection({
         ? undefined
         : `remove-saved-project:${encodeURIComponent(project.path)}`,
     }));
+  const branchActionFolder = expandedFolders.at(-1) ?? sessionFolder;
+  const branchCount = (projectFolders ?? []).reduce(
+    (total, folder) => total + (folderCatalog(folder)?.branches.length ?? 0),
+    0,
+  );
   const runAction = (action?: string) => {
     if (action?.startsWith("toggle-branch-folder:")) {
       const folder = decodeURIComponent(
         action.slice("toggle-branch-folder:".length),
       );
-      setOpenFolder(folder === expandedFolder ? "" : folder);
+      setOpenFolders(toggleOpenFolder(expandedFolders, folder));
       return;
     }
     setActivePopover(null);
@@ -9874,16 +9916,36 @@ function ChatContextSection({
                 ];
               }
               if (!catalog.available) {
-                return [
-                  {
-                    detail: "Not a Git repository",
-                    disabled: true,
-                    icon: Folder,
-                    label,
-                  },
-                ];
+                return branchNeedle
+                  ? []
+                  : [
+                      {
+                        detail: "Not a Git repository",
+                        disabled: true,
+                        icon: Folder,
+                        label,
+                      },
+                    ];
               }
-              const expanded = folder === expandedFolder;
+              const folderItems = branchPopoverItems({
+                branchCatalog: catalog,
+                branchName:
+                  folder === sessionFolder
+                    ? branchLabel
+                    : (catalog.current ?? branchLabel),
+                isDisabled: isSending,
+                workspaceMode,
+                workspacePath: folder,
+              });
+              const matches = folderItems.filter(
+                (item) =>
+                  item.kind === "branch" &&
+                  item.label.toLowerCase().includes(branchNeedle),
+              ).length;
+              // A search opens every folder with a hit and says how many.
+              if (branchNeedle && !matches) return [];
+              const expanded =
+                Boolean(branchNeedle) || expandedFolders.includes(folder);
               return [
                 {
                   action: `toggle-branch-folder:${encodeURIComponent(folder)}`,
@@ -9891,30 +9953,40 @@ function ChatContextSection({
                   icon: Folder,
                   kind: "disclosure",
                   label,
-                  trailingLabel: catalog.current,
+                  trailingLabel: branchNeedle
+                    ? `${matches} of ${catalog.branches.length}`
+                    : catalog.current,
                 },
                 // The folder rides on each action after `@` (encoded names
-                // never contain one), so App acts on this folder only.
-                ...(expanded
-                  ? branchPopoverItems({
-                      branchCatalog: catalog,
-                      branchName:
-                        folder === sessionFolder
-                          ? branchLabel
-                          : (catalog.current ?? branchLabel),
-                      isDisabled: isSending,
-                      workspaceMode,
-                      workspacePath: folder,
-                    }).map((item) => ({
-                      ...item,
-                      action:
-                        item.action &&
-                        `${item.action}@${encodeURIComponent(folder)}`,
-                      removeAction:
-                        item.removeAction &&
-                        `${item.removeAction}@${encodeURIComponent(folder)}`,
-                    }))
-                  : []),
+                // never contain one), so App acts on this folder only. Mode
+                // changes apply to the chat, so they carry no folder. The
+                // footer actions come from the folder opened last.
+                ...folderItems
+                  .filter((item) =>
+                    item.kind === "branch-action"
+                      ? folder === branchActionFolder
+                      : // The private branch belongs to the chat's folder only.
+                        expanded &&
+                        !(
+                          workspaceMode === "worktree" &&
+                          folder !== sessionFolder &&
+                          item.active &&
+                          !item.action
+                        ),
+                  )
+                  .map((item) =>
+                    item.action?.startsWith("set-workspace-mode:")
+                      ? item
+                      : {
+                          ...item,
+                          action:
+                            item.action &&
+                            `${item.action}@${encodeURIComponent(folder)}`,
+                          removeAction:
+                            item.removeAction &&
+                            `${item.removeAction}@${encodeURIComponent(folder)}`,
+                        },
+                  ),
               ];
             })
           : branchPopoverItems({
@@ -9959,12 +10031,15 @@ function ChatContextSection({
                     branchChipLabel,
                     "Branch",
                     projectFolders
-                      ? projectFolders
-                          .map(
+                      ? [
+                          ...(otherBranchCount > 9
+                            ? [`${otherBranchCount} folders on other branches`]
+                            : []),
+                          ...projectFolders.map(
                             (folder) =>
                               `${shortHomePath(folder)}: ${folderCatalog(folder)?.current ?? "—"}`,
-                          )
-                          .join("\n")
+                          ),
+                        ].join("\n")
                       : branchLabel,
                   ],
                 ] as const)
@@ -9986,7 +10061,8 @@ function ChatContextSection({
                 current === popover ? null : popover,
               );
               if (popover === "branch" && activePopover !== "branch") {
-                setOpenFolder(undefined);
+                setOpenFolders(undefined);
+                setBranchQuery("");
                 onAction?.("select-branch");
               }
             }}
@@ -10021,7 +10097,15 @@ function ChatContextSection({
             keepInBounds
             items={items}
             onAction={runAction}
+            onQueryChange={
+              activePopover === "branch" ? setBranchQuery : undefined
+            }
             placement="up"
+            searchable={
+              activePopover === "branch" && projectFolders
+                ? branchCount >= 6
+                : undefined
+            }
             title={
               activePopover === "workspace-mode"
                 ? "Workspace mode"
@@ -22168,14 +22252,31 @@ function branchPopoverItems({
     ];
   }
   if (workspaceMode === "worktree") {
+    // The private branch is information; the way out is the folder's own
+    // branch, which "This folder" mode runs on.
     return [
       {
         active: true,
         disabled: true,
-        detail: "Agent workspace keeps this private branch for the chat",
+        detail: "Private to this chat",
         icon: GitBranch,
         label: branchName,
+        tooltip: "Agent workspace keeps this private branch for the chat",
       },
+      ...(branchCatalog.current
+        ? [
+            {
+              action: "set-workspace-mode:local",
+              detail: `${workspacePath.split("/").filter(Boolean).at(-1)} · use this folder's branch`,
+              disabled: isDisabled,
+              icon: FolderOpen,
+              label: branchCatalog.current,
+              tooltip: isDisabled
+                ? "Wait for the active turn to finish"
+                : "Switch this chat to This folder; its messages stay",
+            },
+          ]
+        : []),
     ];
   }
   const busy = isDisabled ? "Wait for the active turn to finish" : undefined;
@@ -22194,7 +22295,7 @@ function branchPopoverItems({
   // Keep the current branch visible, then order by commit time. Recency is
   // local Git data, independent of a branch's name or release version.
   const branchItems = recentBranches(branchCatalog).map(
-    ({ name: branch, latest, committedAt }): ComposerPopoverItem => {
+    ({ name: branch, committedAt }): ComposerPopoverItem => {
       const inWorktree =
         branch !== branchCatalog.current &&
         Boolean(
@@ -22205,15 +22306,18 @@ function branchPopoverItems({
       return {
         action: `select-branch:${encodeURIComponent(branch)}`,
         active: branch === branchCatalog.current,
-        badge:
-          [latest ? "Latest commit" : "", inWorktree ? "worktree" : ""]
-            .filter(Boolean)
-            .join(" · ") || undefined,
-        detail: branchCommitDetail(committedAt),
+        badge: inWorktree ? "worktree" : undefined,
         disabled: isDisabled,
-        icon: GitBranch,
+        // A state column, not a repeated glyph: check, worktree dot, or blank.
+        icon:
+          branch === branchCatalog.current
+            ? Check
+            : inWorktree
+              ? Dot
+              : Blank,
         kind: "branch",
         label: branch,
+        trailingLabel: branchCommitAge(committedAt),
         removeAction: inWorktree
           ? `remove-worktree:${encodeURIComponent(branch)}`
           : undefined,
@@ -22272,7 +22376,9 @@ const ComposerPopover = forwardRef(function ComposerPopover({
   id,
   items,
   onAction,
+  onQueryChange,
   placement = "up",
+  searchable: searchableOverride,
   title,
 }: {
   align?: "start" | "end";
@@ -22283,7 +22389,11 @@ const ComposerPopover = forwardRef(function ComposerPopover({
   id: string;
   items: ComposerPopoverItem[];
   onAction: (action?: string, item?: ComposerPopoverItem) => void;
+  /** Lets the owner search branches the list does not show yet. */
+  onQueryChange?: (query: string) => void;
   placement?: "up" | "down";
+  /** Overrides the row count when folded groups hide branches. */
+  searchable?: boolean;
   title?: string;
 }, surfaceRef: ForwardedRef<HTMLDivElement>) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -22291,7 +22401,9 @@ const ComposerPopover = forwardRef(function ComposerPopover({
   const [query, setQuery] = useState("");
   const hasBranchList = items.some((item) => item.kind === "branch");
   // Long branch lists get a filter; short ones stay a plain menu.
-  const searchable = items.filter((item) => item.kind === "branch").length >= 6;
+  const searchable =
+    searchableOverride ??
+    items.filter((item) => item.kind === "branch").length >= 6;
   const needle = query.trim().toLowerCase();
   const visibleItems = needle
     ? items.filter(
@@ -22425,7 +22537,10 @@ const ComposerPopover = forwardRef(function ComposerPopover({
           <input
             aria-label="Find branch"
             autoFocus
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              onQueryChange?.(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
               const rows =
@@ -22528,7 +22643,7 @@ const ComposerPopover = forwardRef(function ComposerPopover({
           </>
         ) : item.trailingLabel ? (
           <em className="gyro-composer-menu-trailing">{item.trailingLabel}</em>
-        ) : item.active ? (
+        ) : item.active && item.kind !== "branch" ? (
           <Check size={13} />
         ) : item.providerId && item.showChevron !== false ? (
           <ChevronRight className="gyro-composer-menu-caret" size={13} />
@@ -25104,7 +25219,9 @@ function Composer({
                     {
                       action: "set-approval-auto",
                       active: approvalMode === "auto",
-                      detail: approvalCopy.autoDetail,
+                      // The full per-provider rules stay one hover away.
+                      detail: "Routine work runs without prompts; risky actions still ask",
+                      tooltip: approvalCopy.autoDetail,
                       icon: Clock,
                       label: approvalCopy.autoLabel,
                     },
@@ -26920,7 +27037,7 @@ function ChatTurnView({
           >
             <div
               aria-label={isRunning ? "Assistant update" : "Final response"}
-              className="gyro-chat-run-timeline is-final-response"
+              className={`gyro-chat-run-timeline is-final-response${isRunning ? " is-live" : ""}`}
               key={responseEvent.id}
             >
               <article className="gyro-message is-assistant">

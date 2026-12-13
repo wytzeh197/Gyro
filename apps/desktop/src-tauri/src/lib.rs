@@ -66,6 +66,7 @@ mod ide_evidence;
 mod journey_report;
 mod launch_integrity;
 mod live_model_context;
+mod live_prices;
 mod local_check;
 mod lsp_capability;
 #[cfg(debug_assertions)]

@@ -1640,16 +1640,17 @@ fn agent_initialization_script(bridge_nonce: &str) -> String {
       const viewport = pageState().viewport;
       if (location.href !== options.url ||
           !Object.keys(viewport).every(key => viewport[key] === options.viewport[key])) {{
-        return {{ ok: false, error: "browser page or viewport changed while moving; take a new screenshot" }};
+        return {{ ok: false, error: "browser page or viewport changed while moving; read the page again" }};
       }}
       const {{ x, y }} = options;
       pointerPosition = {{ x, y }};
       window.__gyroBrowserAgent.backgroundPointer({{ action: "move", x, y }});
-      if (options.visible && (options.final || !window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {{
+      // One call per gesture. The hover events above are already delivered;
+      // the cursor glides to the point on the page's own frames and nothing
+      // waits for it.
+      if (options.visible) {{
         const el = document.elementFromPoint(x, y);
-        if (el) flashTarget(el, {{
-          x, y, actor: options.actor, action: "move", sample: true, first: options.first, final: options.final,
-        }});
+        if (el) flashTarget(el, {{ x, y, actor: options.actor, action: "move" }});
       }}
       return {{ ok: true }};
     }},

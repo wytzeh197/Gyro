@@ -288,7 +288,10 @@ import {
   type ModelDefaultSuggestionState,
 } from "./model-default-suggestion";
 import { AccountNavigation, AccountSettings } from "./native-account-settings";
-import { newChatDefaultSelection } from "./new-chat-defaults";
+import {
+  carryDraftModelSelection,
+  newChatDefaultSelection,
+} from "./new-chat-defaults";
 import {
   downloadDroppedMediaUrl,
   pendingMediaAttachment,
@@ -441,8 +444,10 @@ import {
   projectFolderForPath,
   projectForChat,
   projectForSession,
+  projectForStartedSession,
   projectIdFromDraftKey,
   projectSessionRoots,
+  normalizedWorkspaceFolderPath,
   artifactsTabPath,
   artifactsTabWorkspace,
   AppearanceContext,
@@ -1535,9 +1540,18 @@ export function App() {
       const persisted = linkedProject
         ? activeSession?.workspaceIdentity?.roots.map((root) => root.path)
         : undefined;
-      return persisted?.[0] === activeWorkspaceRoot
-        ? persisted
-        : projectSessionRoots(project, activeWorkspaceRoot);
+      const projectRoots = projectSessionRoots(project, activeWorkspaceRoot);
+      if (persisted?.[0] !== activeWorkspaceRoot) return projectRoots;
+      // Folders added to the project later join the chat; a symlinked one that
+      // is already persisted under its canonical path is dropped as a duplicate.
+      // shortcut: removed project folders stay in the chat, sync removals if asked.
+      const have = new Set(persisted.map(normalizedWorkspaceFolderPath));
+      return [
+        ...persisted,
+        ...projectRoots.filter(
+          (root) => !have.has(normalizedWorkspaceFolderPath(root)),
+        ),
+      ];
     }
     const configured = workspaceFolderPaths(
       activeWorkspaceRoot,
@@ -8002,7 +8016,7 @@ export function App() {
    * would look discarded. Carry that unsent draft onto the chat the folder
    * starts; an existing draft for the target chat always wins. Switching the
    * composer's folder names the draft being written as `switchedFrom`, so its
-   * prompt and images follow the composer to the new folder too.
+   * prompt, images, and model pick follow the composer to the new folder too.
    */
   const carryFolderlessDraft = useCallback(
     (targetDraftKey: string, switchedFrom?: string) => {
@@ -8029,8 +8043,26 @@ export function App() {
         if (!source || !carried || carried.length === 0) return current;
         return { ...current, [source]: [], [targetDraftKey]: carried };
       });
+      // The model chip describes the message being written, not the folder, so
+      // it moves with the prompt instead of reverting to the new-chat default.
+      setChatDraftModels((current) =>
+        carryDraftModelSelection(current, {
+          targetDraftKey,
+          sourceDraftKeys: sources,
+          fallbackSource: switchedFrom
+            ? sessionModelSelectionFromSession(
+                sessionsRef.current.find(
+                  (session) => session.id === switchedFrom,
+                ),
+              )
+            : undefined,
+          automatic:
+            newChatDefaultSelection(config, workbench.preferences) ??
+            selectedSessionModelFromConfig(config),
+        }),
+      );
     },
-    [],
+    [config, workbench.preferences],
   );
 
   // Whichever handler binds the composer to a project's draft — starting a
@@ -9201,18 +9233,22 @@ export function App() {
 
       // What the popover shows comes from what the CLI printed. A device code
       // page is opened once on the person's behalf, since those CLIs don't.
-      let openedDevicePage = false;
+      // Claude opens its own localhost-callback page; opening its printed
+      // fallback URL too would add a second tab that needs a pasted code.
+      let openedSignInPage = false;
       const showSignInProgress = (output?: string | null) => {
-        if (!inline || !output) return;
+        if (!output) return;
         const progress = parseProviderLoginProgress(output);
-        patchProviderSignIn(providerId, {
-          phase: "waiting",
-          ...(progress.url ? { url: progress.url } : {}),
-          ...(progress.deviceCode ? { deviceCode: progress.deviceCode } : {}),
-          ...(progress.acceptsCode ? { acceptsCode: true } : {}),
-        });
-        if (progress.deviceCode && progress.url && !openedDevicePage) {
-          openedDevicePage = true;
+        if (inline) {
+          patchProviderSignIn(providerId, {
+            phase: "waiting",
+            ...(progress.url ? { url: progress.url } : {}),
+            ...(progress.deviceCode ? { deviceCode: progress.deviceCode } : {}),
+            ...(progress.acceptsCode ? { acceptsCode: true } : {}),
+          });
+        }
+        if (progress.deviceCode && progress.url && !openedSignInPage) {
+          openedSignInPage = true;
           void openUrl(progress.url).catch(() => undefined);
         }
       };
@@ -9251,10 +9287,9 @@ export function App() {
         terminalOutputRevisionRef.current[snapshot.paneId] =
           snapshot.outputRevision;
         setTerminalOutput(snapshot.output ?? "");
-        if (inline) {
-          patchProviderSignIn(providerId, { phase: "waiting" });
-          showSignInProgress(snapshot.output);
-        } else {
+        if (inline) patchProviderSignIn(providerId, { phase: "waiting" });
+        showSignInProgress(snapshot.output);
+        if (!inline) {
           notify(
             "provider",
             "Finish provider sign-in",
@@ -13549,12 +13584,33 @@ export function App() {
         );
     },
   });
+  // A suggested task opens its chat the same way any other chat starts: in the
+  // project its source chat belongs to, or in the project whose folder holds
+  // the new chat. Without this the chat only exists under a collapsed folder,
+  // where it looks missing.
+  const linkStartedSession = useCallback(
+    (sessionId: string, sourceSessionId: string, workspacePath: string) => {
+      const project = projectForStartedSession(
+        workbench.preferences.projects,
+        sourceSessionId,
+        workspacePath,
+      );
+      if (!project) return;
+      dispatchWorkbench({
+        type: "link-project-session",
+        projectId: project.id,
+        sessionId,
+      });
+    },
+    [dispatchWorkbench, workbench.preferences.projects],
+  );
   const taskHandoff = useTaskHandoff({
     config,
     sessions,
     send: (message, context) => sendDraftRef.current(message, context).then(chatSendAccepted),
     refreshSessions,
     selectSession,
+    onStartedSession: linkStartedSession,
     notify,
   });
 

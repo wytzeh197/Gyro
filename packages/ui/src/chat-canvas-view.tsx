@@ -8,7 +8,7 @@ function clampCanvasZoom(value: number) {
   return Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, next));
 }
 
-function visiblePreviewBox(frame: HTMLIFrameElement) {
+function visiblePreviewBox(frame: Element) {
   const rect = frame.getBoundingClientRect();
   const viewportWidth = window.innerWidth;
   const viewportHeight = window.innerHeight;
@@ -22,7 +22,7 @@ function visiblePreviewBox(frame: HTMLIFrameElement) {
   return { x, y, width, height, viewportWidth, viewportHeight };
 }
 
-async function visibleBox(frame: HTMLIFrameElement) {
+async function visibleBox(frame: Element) {
   let box = visiblePreviewBox(frame);
   for (let wait = 0; !box && wait < 8; wait += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -31,7 +31,14 @@ async function visibleBox(frame: HTMLIFrameElement) {
   return box;
 }
 import { ArtifactContentRenderer } from "./artifacts/artifact-renderer";
-import { DesignCanvas } from "./canvas-design-view";
+import { DesignCanvas, type DesignMenu } from "./canvas-design-view";
+import {
+  CanvasAnnotator,
+  describeNote,
+  noteNumber,
+  type CanvasNote,
+} from "./canvas-annotate";
+import { Menu } from "./primitives/popup";
 import { parseDesignDoc, designSnapshot } from "./canvas-design";
 import {
   askCanvasFrame,
@@ -50,7 +57,11 @@ import {
   Copy,
   FileText,
   History,
+  Download,
   Layers,
+  MessageSquare,
+  MoreHorizontal,
+  Palette,
   Minus,
   Plus,
   RotateCcw,
@@ -69,7 +80,7 @@ export function ChatCanvas({
   artifacts,
   selectedId,
   onSelect,
-  onSendPrompt,
+  onAnnotate,
   drafts,
   setDrafts,
   sessionId,
@@ -80,7 +91,8 @@ export function ChatCanvas({
   artifacts: CanvasArtifact[];
   selectedId?: string;
   onSelect: (id: string) => void;
-  onSendPrompt: (prompt: string) => void;
+  /** Puts a reference to the artifact in the composer, with a preview picture when one was taken. */
+  onAnnotate: (message: string, imagePath?: string) => void;
   drafts: CanvasDrafts;
   setDrafts: (update: (current: CanvasDrafts) => CanvasDrafts) => void;
   sessionId?: string;
@@ -88,7 +100,14 @@ export function ChatCanvas({
   artifactsRuntime?: ArtifactsRuntime;
   onOpenArtifactsPage?: (artifactId?: string) => void;
 }) {
-  const [request, setRequest] = useState("");
+  const [marking, setMarking] = useState(false);
+  const [capturing, setCapturing] = useState(false);
+  // Notes per artifact, with the revision they were made on, so switching keeps them.
+  const [notesById, setNotesById] = useState<
+    Record<string, { revision?: number; notes: CanvasNote[] }>
+  >({});
+  const [menuOpen, setMenuOpen] = useState(false);
+  const designMenu = useRef<DesignMenu>(undefined);
   const [copied, setCopied] = useState(false);
   const [codeIds, setCodeIds] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -134,6 +153,7 @@ export function ChatCanvas({
     setHistoryOpen(false);
     setRevisions([]);
     setStatusError(undefined);
+    setMarking(false);
     zoomRef.current = 1;
     setZoom(1);
   }, [artifact?.id, sessionId]);
@@ -388,13 +408,52 @@ export function ChatCanvas({
         source: "design",
         design: designSnapshot(parsed.doc),
       };
+      if (op.op === "pointer") {
+        // Only the painted scene knows which node sits under a point and where
+        // a drop would land, so the pointer asks the frame and the host turns
+        // the answer into one move op.
+        const frame = await openFrame();
+        if (!frame) {
+          return {
+            ok: false,
+            error: "The design preview is not open yet.",
+            artifact: meta,
+          };
+        }
+        let lastError = "The design preview did not respond.";
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          try {
+            const result = await askCanvasFrame(frame, op);
+            if (result.ok) {
+              return {
+                ok: true,
+                artifact: meta,
+                source: "design",
+                snapshot: result.snapshot,
+              };
+            }
+            const message = result.error ?? lastError;
+            // Right after an apply or a selection the design may not be painted
+            // yet; that is the one failure worth waiting out.
+            if (!message.includes("not a design canvas")) {
+              return { ok: false, error: message, artifact: meta };
+            }
+            lastError = message;
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 80));
+        }
+        return { ok: false, error: lastError, artifact: meta };
+      }
       if (op.op !== "read" || !(op.layout || op.screenshot)) return reply;
       // Only the pane knows where nodes landed, so measure the painted scene.
       const frame = await openFrame();
       if (!frame) {
         return {
           ...reply,
-          screenshotNote: "The design preview is not open yet, so there is no layout.",
+          screenshotNote:
+            "The design preview is not open yet, so there is no layout.",
         };
       }
       let layout: unknown;
@@ -486,8 +545,87 @@ export function ChatCanvas({
   };
   runAgentRef.current = runCanvasAgent;
 
+  // Marks need a rendered view: previews and diagrams, not the code editor.
+  const canMark = artifact?.kind !== "canvas" || Boolean(supportsPreviewToggle);
+  const noted = artifact ? notesById[artifact.id] : undefined;
+  const notes = noted?.notes ?? [];
+  const setNotes = (next: CanvasNote[]) =>
+    artifact &&
+    setNotesById((current) => ({
+      ...current,
+      [artifact.id]: {
+        revision: current[artifact.id]?.revision ?? artifact.revision,
+        notes: next,
+      },
+    }));
+  const stale =
+    notes.length > 0 &&
+    noted?.revision !== undefined &&
+    noted.revision !== artifact?.revision;
+
+  const toggleMarking = () => {
+    if (!artifact) return;
+    if (!canMark) return void sendNotes();
+    if (!marking && codeIds[artifact.id])
+      setCodeIds((current) => ({ ...current, [artifact.id]: false }));
+    setMarking(!marking);
+  };
+
+  const sendNotes = async () => {
+    if (!artifact) return;
+    setCapturing(true);
+    // Let the bubble and hover outline leave the screen before the picture.
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+    const body = bodyRef.current;
+    const box =
+      body && artifactsRuntime?.capturePreview
+        ? await visibleBox(body)
+        : undefined;
+    // No picture (no native host) still sends the text.
+    const shot = box
+      ? await artifactsRuntime?.capturePreview?.(box).catch(() => undefined)
+      : undefined;
+    setCapturing(false);
+    const revision = noted?.revision ?? artifact.revision;
+    const draftNote = changed ? `My edited draft:\n${content}\n\n` : "";
+    const lines = notes.map(
+      (note, index) =>
+        `${noteNumber(index)} ${describeNote(note)}: ${note.comment}`,
+    );
+    const staleNote = stale
+      ? `\n(Marked on v${revision}; the canvas is now v${artifact.revision}.)`
+      : "";
+    onAnnotate(
+      `${draftNote}Update artifact ${JSON.stringify(artifact.id)} (${artifact.title}${revision ? `, v${revision}` : ""}), keeping its id:${lines.length ? `\n${lines.join("\n")}${staleNote}` : " "}`,
+      shot?.path,
+    );
+    setNotesById(({ [artifact.id]: _sent, ...rest }) => rest);
+    setMarking(false);
+  };
+
+  // Read while the menu is open; the design view refreshes it every render.
+  const design = menuOpen ? designMenu.current : undefined;
+
   return (
-    <section className="gyro-canvas" aria-label="Canvas">
+    <section
+      className="gyro-canvas"
+      aria-label="Canvas"
+      onKeyDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (
+          event.key.toLowerCase() !== "a" ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          target.closest("input, textarea, select, [contenteditable]")
+        )
+          return;
+        event.preventDefault();
+        toggleMarking();
+      }}
+    >
       {undoDelete ? (
         <div className="gyro-canvas-draft-status" role="status">
           <span>Moved &ldquo;{undoDelete.title}&rdquo; to Trash.</span>
@@ -608,6 +746,7 @@ export function ChatCanvas({
           <header className="gyro-canvas-toolbar">
             <select
               aria-label="Canvas item"
+              title={artifact.title}
               value={artifact.id}
               onChange={(event) => {
                 onSelect(event.target.value);
@@ -647,7 +786,7 @@ export function ChatCanvas({
                 value={codeIds[artifact.id] ? "code" : "preview"}
               />
             ) : null}
-            {showZoom ? (
+            {showZoom && !marking ? (
               <div
                 className="gyro-canvas-zoom"
                 role="group"
@@ -683,38 +822,9 @@ export function ChatCanvas({
                 </IconButton>
               </div>
             ) : null}
-            {canMutateDurable ? (
-              <IconButton
-                label="New artifact"
-                onClick={() => setCreatingNew(true)}
-                size="sm"
-                title="New artifact"
-                variant="ghost"
-              >
-                <Plus aria-hidden="true" />
-              </IconButton>
-            ) : null}
-            {canMutateDurable && artifact.stored ? (
-              <IconButton
-                aria-pressed={historyOpen}
-                label="Revision history"
-                onClick={() => setHistoryOpen((open) => !open)}
-                size="sm"
-                title="Revision history"
-                variant="ghost"
-              >
-                <History aria-hidden="true" />
-              </IconButton>
-            ) : null}
             {content !== undefined ? (
-              <Button
-                leading={
-                  copied ? (
-                    <Check aria-hidden="true" />
-                  ) : (
-                    <Copy aria-hidden="true" />
-                  )
-                }
+              <IconButton
+                label={copied ? "Copied" : "Copy"}
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(content);
@@ -724,34 +834,127 @@ export function ChatCanvas({
                   }
                 }}
                 size="sm"
+                title={copied ? "Copied" : "Copy"}
                 variant="ghost"
               >
-                {copied ? "Copied" : "Copy"}
-              </Button>
-            ) : null}
-            {onOpenArtifactsPage ? (
-              <IconButton
-                label="Open in Artifacts"
-                onClick={() => onOpenArtifactsPage(artifact.id)}
-                size="sm"
-                title="Open in Artifacts"
-                variant="ghost"
-              >
-                <Layers aria-hidden="true" />
+                {copied ? (
+                  <Check aria-hidden="true" />
+                ) : (
+                  <Copy aria-hidden="true" />
+                )}
               </IconButton>
             ) : null}
-            {canMutateDurable && artifact.stored ? (
-              <IconButton
-                className="gyro-artifacts-delete"
-                label={`Delete ${artifact.title}`}
-                onClick={() => void handleDeleteArtifact()}
-                size="sm"
-                title="Move to Trash"
-                variant="ghost"
+            <Button
+              aria-pressed={canMark ? marking : undefined}
+              className="gyro-canvas-annotate"
+              disabled={capturing}
+              leading={<MessageSquare aria-hidden="true" />}
+              onClick={toggleMarking}
+              size="sm"
+              title={
+                canMark
+                  ? "Mark up this canvas for chat (A)"
+                  : "Reference this canvas in chat"
+              }
+              variant="ghost"
+            >
+              Annotate
+            </Button>
+            <Menu.Root open={menuOpen} onOpenChange={setMenuOpen}>
+              <Menu.Trigger
+                render={
+                  <IconButton
+                    label="More canvas actions"
+                    size="sm"
+                    title="More"
+                    variant="ghost"
+                  />
+                }
               >
-                <Trash2 aria-hidden="true" />
-              </IconButton>
-            ) : null}
+                <MoreHorizontal aria-hidden="true" />
+              </Menu.Trigger>
+              <Menu.Content
+                align="end"
+                aria-label="Canvas actions"
+                minWidth={220}
+              >
+                {design ? (
+                  <Menu.Group>
+                    <Menu.GroupLabel>{design.caption}</Menu.GroupLabel>
+                    <Menu.Item
+                      icon={<Palette size={13} />}
+                      onClick={design.toggleScheme}
+                    >
+                      Preview in {design.otherScheme.toLowerCase()}
+                    </Menu.Item>
+                    <Menu.Item
+                      icon={<Download size={13} />}
+                      onClick={design.exportPage}
+                    >
+                      Export HTML
+                    </Menu.Item>
+                    {design.nodes.length ? (
+                      <Menu.SubmenuRoot>
+                        <Menu.SubmenuTrigger>Select node</Menu.SubmenuTrigger>
+                        <Menu.Content aria-label="Design nodes" minWidth={200}>
+                          <Menu.RadioGroup
+                            onValueChange={(id) =>
+                              design.selectNode(String(id))
+                            }
+                            value={design.selectedId ?? ""}
+                          >
+                            {design.nodes.map((node) => (
+                              <Menu.RadioItem key={node.id} value={node.id}>
+                                {node.label}
+                              </Menu.RadioItem>
+                            ))}
+                          </Menu.RadioGroup>
+                        </Menu.Content>
+                      </Menu.SubmenuRoot>
+                    ) : null}
+                    {canMutateDurable || onOpenArtifactsPage ? (
+                      <Menu.Separator />
+                    ) : null}
+                  </Menu.Group>
+                ) : null}
+                {canMutateDurable ? (
+                  <Menu.Item
+                    icon={<Plus size={13} />}
+                    onClick={() => setCreatingNew(true)}
+                  >
+                    New artifact
+                  </Menu.Item>
+                ) : null}
+                {canMutateDurable && artifact.stored ? (
+                  <Menu.Item
+                    icon={<History size={13} />}
+                    onClick={() => setHistoryOpen((open) => !open)}
+                  >
+                    {historyOpen ? "Hide revision history" : "Revision history"}
+                  </Menu.Item>
+                ) : null}
+                {onOpenArtifactsPage ? (
+                  <Menu.Item
+                    icon={<Layers size={13} />}
+                    onClick={() => onOpenArtifactsPage(artifact.id)}
+                  >
+                    Open in Artifacts
+                  </Menu.Item>
+                ) : null}
+                {canMutateDurable && artifact.stored ? (
+                  <>
+                    <Menu.Separator />
+                    <Menu.Item
+                      icon={<Trash2 size={13} />}
+                      onClick={() => void handleDeleteArtifact()}
+                      tone="danger"
+                    >
+                      Move to Trash
+                    </Menu.Item>
+                  </>
+                ) : null}
+              </Menu.Content>
+            </Menu.Root>
           </header>
 
           {historyOpen && revisions.length > 0 ? (
@@ -825,7 +1028,7 @@ export function ChatCanvas({
 
           <div
             ref={bodyRef}
-            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown" || artifact.format === "design") && !codeIds[artifact.id] ? " is-preview" : ""}${artifact.kind === "diagram" ? " is-diagram" : ""}${showZoom ? " is-zoomable" : ""}`}
+            className={`gyro-canvas-body${artifact.kind === "canvas" && (artifact.format === "html" || artifact.format === "markdown" || artifact.format === "design") && !codeIds[artifact.id] ? " is-preview" : ""}${artifact.kind === "diagram" ? " is-diagram" : ""}${showZoom && !marking ? " is-zoomable" : ""}`}
           >
             <div
               className="gyro-canvas-scale"
@@ -839,6 +1042,7 @@ export function ChatCanvas({
                   artifactsRuntime={artifactsRuntime}
                   content={content ?? artifact.content}
                   frameRef={frameRef}
+                  menuRef={designMenu}
                   revision={artifact.revision}
                   sessionId={sessionId}
                   title={artifact.title}
@@ -887,33 +1091,48 @@ export function ChatCanvas({
                 />
               )}
             </div>
+            {marking && bodyRef.current ? (
+              <CanvasAnnotator
+                body={bodyRef.current}
+                capturing={capturing}
+                frame={frameRef.current}
+                notes={notes}
+                onExit={() => setMarking(false)}
+                setNotes={setNotes}
+              />
+            ) : null}
           </div>
-
-          <form
-            className="gyro-canvas-request"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!request.trim() && !changed) return;
-              onSendPrompt(
-                `Update artifact ${JSON.stringify(artifact.id)} (${artifact.title}${artifact.revision ? `, currently v${artifact.revision}` : ""}), keeping its id. ${request.trim() || "Use my edited draft."}${changed ? `\n\nMy edited draft:\n${content}` : ""}`,
-              );
-              setRequest("");
-            }}
-          >
-            <input
-              aria-label="Request canvas changes"
-              placeholder="Describe a change…"
-              value={request}
-              onChange={(event) => setRequest(event.target.value)}
-            />
-            <Button
-              disabled={!request.trim() && !changed}
-              size="sm"
-              type="submit"
+          {marking || notes.length ? (
+            <div
+              className="gyro-canvas-draft-status gyro-canvas-notes"
+              role="status"
             >
-              Send to chat
-            </Button>
-          </form>
+              <span>
+                {notes.length
+                  ? `${notes.length} ${notes.length === 1 ? "note" : "notes"}${stale ? " · the canvas changed since you marked it" : ""}`
+                  : "Click an element or drag a box · Esc to cancel"}
+              </span>
+              {notes.length ? (
+                <>
+                  <Button
+                    onClick={() => setNotes([])}
+                    size="sm"
+                    variant="ghost"
+                  >
+                    Clear
+                  </Button>
+                  <Button
+                    disabled={capturing}
+                    onClick={() => void sendNotes()}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Send to chat
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </>
       )}
     </section>

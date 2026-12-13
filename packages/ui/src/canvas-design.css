@@ -5,26 +5,6 @@
   min-width: 0;
   min-height: 0;
 }
-.gyro-design-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--gyro-chat-space-2, 8px);
-  padding: var(--gyro-chat-space-2, 8px) var(--gyro-chat-block-gap, 12px);
-  border-bottom: 1px solid var(--gyro-border-soft, #e5e7eb);
-}
-.gyro-design-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 140px;
-}
-.gyro-design-meta strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-.gyro-design-meta span,
 .gyro-design-version,
 .gyro-design-footer {
   color: var(--gyro-muted, #6b7280);
@@ -37,22 +17,8 @@
   color: var(--gyro-muted, #6b7280);
   font-size: var(--gyro-chat-meta-size, 11px);
 }
-.gyro-design-field select {
-  max-width: 180px;
-  padding: 3px 6px;
-  border: 1px solid var(--gyro-border-soft, #e5e7eb);
-  border-radius: var(--gyro-radius-sm, 6px);
-  background: var(--gyro-surface, #fff);
-  color: inherit;
-  font: inherit;
-}
 .gyro-design-field input[type="range"] {
   width: 96px;
-}
-.gyro-design-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 .gyro-design-stage {
   flex: 1;

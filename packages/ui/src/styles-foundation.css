@@ -157,6 +157,9 @@
   --gyro-row-selected: color-mix(in srgb, var(--gyro-text-primary) 15%, transparent);
   --gyro-border-light: var(--gyro-border-soft);
   --gyro-border-heavy: color-mix(in srgb, white 25%, transparent);
+  /* One 1px outline for cards and fields, in place of a shadow. Tuned to
+     HeroUI 3.2.9: just above the card in dark, just below the page in light. */
+  --gyro-surface-border: color-mix(in srgb, white 9%, transparent);
   --gyro-border-focus: var(--gyro-focus-ring);
   --gyro-hairline: 0.5px;
   /* Shadow colours. Geometry lives in the four elevation tokens below; the
@@ -798,6 +801,7 @@
   --gyro-control-hover: #e7e7e7;
   --gyro-control-active: color-mix(in srgb, black 8%, var(--gyro-control));
   --gyro-border-heavy: rgb(19 19 22 / 21%);
+  --gyro-surface-border: rgb(19 19 22 / 9%);
   --gyro-shadow-strong: rgba(24, 24, 24, 0.12);
   --gyro-shadow-soft: rgba(24, 24, 24, 0.05);
   --gyro-shadow-lift: rgba(24, 24, 24, 0.08);

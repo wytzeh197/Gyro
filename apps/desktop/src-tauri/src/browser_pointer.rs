@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::session_browser::{self, PointerInput, SessionBrowserManager};
@@ -10,6 +9,35 @@ pub(super) struct BrowserMouseOutcome {
     pub data: Value,
 }
 
+/// What the coordinates were checked against before the pointer acted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verified {
+    /// A recent screenshot of this page, named by the model.
+    Screenshot,
+    /// The live page: its URL, viewport, and the element under each point.
+    LivePage,
+}
+
+impl Verified {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Screenshot => "screenshot",
+            Self::LivePage => "live-page",
+        }
+    }
+}
+
+/// One pointer gesture for the model.
+///
+/// The pointer no longer needs a screenshot. Coordinates are checked against
+/// the live page instead: the URL and viewport must still match when the
+/// gesture starts, each point must land on a real target, and the page guards
+/// re-check the target token at the moment of the press. A screenshot stays
+/// supported for aiming at pixels nothing in the DOM describes.
+///
+/// Nothing here waits for the pointer to travel. The cursor glides on the
+/// page's own frames, so a gesture costs the same round trips whether the
+/// pointer crosses the page or is already there.
 pub(super) fn execute<R: Runtime>(
     app: &AppHandle<R>,
     session_id: &str,
@@ -23,13 +51,17 @@ pub(super) fn execute<R: Runtime>(
             .ok_or_else(|| format!("{key} is required"))
     };
     let action = argument("action")?;
-    let capture_id = argument("captureId")?;
     if !matches!(
         action,
         "move" | "hover" | "click" | "double-click" | "secondary-click" | "drag"
     ) {
         return Err("unsupported browser pointer action".into());
     }
+    let capture_id = arguments
+        .get("captureId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     let coordinate = |key: &str| -> Result<f64, String> {
         let value = arguments
             .get(key)
@@ -50,22 +82,35 @@ pub(super) fn execute<R: Runtime>(
     let manager = app.state::<SessionBrowserManager>();
     let (lease, snapshot) = manager.capture_document(session_id)?;
     let _gesture = manager.begin_model_pointer(&snapshot.resource_id)?;
-    let reference = manager.pointer_reference(session_id, capture_id)?;
     let call = |method, args| {
         session_browser::call_agent_for(app, lease.clone(), snapshot.clone(), method, args)
     };
     let status = call("status", json!({}))?;
-    if status.get("url").and_then(Value::as_str) != Some(reference.url.as_str())
-        || status.get("viewport") != Some(&reference.viewport)
-    {
-        return Err("browser page or viewport changed; take a new screenshot".into());
-    }
-    let width = reference.viewport["width"]
+    let live_url = status
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or("browser page is not ready")?
+        .to_string();
+    let live_viewport = status
+        .get("viewport")
+        .cloned()
+        .ok_or("browser page has no viewport")?;
+    let (url, viewport, verified) = match capture_id {
+        Some(capture_id) => {
+            let reference = manager.pointer_reference(session_id, capture_id)?;
+            if reference.url != live_url || reference.viewport != live_viewport {
+                return Err("browser page or viewport changed; take a new screenshot".into());
+            }
+            (reference.url, reference.viewport, Verified::Screenshot)
+        }
+        None => (live_url, live_viewport, Verified::LivePage),
+    };
+    let width = viewport["width"]
         .as_f64()
-        .ok_or("browser screenshot has no viewport width")?;
-    let height = reference.viewport["height"]
+        .ok_or("browser viewport has no width")?;
+    let height = viewport["height"]
         .as_f64()
-        .ok_or("browser screenshot has no viewport height")?;
+        .ok_or("browser viewport has no height")?;
     for (px, py) in [(x, y), (to_x, to_y)] {
         if px < 0.0 || py < 0.0 || px >= width || py >= height {
             return Err("pointer coordinates are outside the browser viewport".into());
@@ -74,10 +119,10 @@ pub(super) fn execute<R: Runtime>(
     let moving_only = matches!(action, "move" | "hover");
     let probe = |x, y| -> Result<Value, String> {
         let target = call("pointerTarget", json!({ "x": x, "y": y }))?;
-        if target.get("url").and_then(Value::as_str) != Some(reference.url.as_str())
-            || target.get("viewport") != Some(&reference.viewport)
+        if target.get("url").and_then(Value::as_str) != Some(url.as_str())
+            || target.get("viewport") != Some(&viewport)
         {
-            return Err("browser page or viewport changed; take a new screenshot".into());
+            return Err("browser page or viewport changed; read the page again".into());
         }
         if target["blocked"] == true {
             return Err(target["blockedReason"]
@@ -92,50 +137,31 @@ pub(super) fn execute<R: Runtime>(
             return Err("this pointer target is disabled".into());
         }
         if !moving_only && !target["targetToken"].is_string() {
-            return Err("browser target could not be verified; take a new screenshot".into());
+            return Err("browser target could not be verified; read the page again".into());
         }
         Ok(target)
     };
-    let initial_target = probe(x, y)?;
-    let initial_destination = (action == "drag").then(|| probe(to_x, to_y)).transpose()?;
+    let mut target = probe(x, y)?;
+    let destination = (action == "drag").then(|| probe(to_x, to_y)).transpose()?;
     let background_only = snapshot.background_only || !snapshot.visible;
-    let prior = status["pointerPosition"]["x"]
-        .as_f64()
-        .zip(status["pointerPosition"]["y"].as_f64())
-        .filter(|(x, y)| *x >= 0.0 && *x < width && *y >= 0.0 && *y < height);
-    let elapsed = Instant::now();
-    let travel = PointerTravel::new(prior, (x, y));
-    for step in 1..=travel.samples {
-        let (point, due) = travel.sample(step);
-        std::thread::sleep(due.saturating_sub(elapsed.elapsed()));
+    let mut input = PointerInput::Page;
+    if action == "move" {
+        // One call: the page sends hover events at the destination and the
+        // cursor glides there on its own frames. Nothing waits for the glide.
         call(
             "movePointer",
             json!({
-                "x": point.0, "y": point.1, "url": reference.url, "viewport": reference.viewport,
-                "actor": actor, "visible": !background_only, "first": step == 1, "final": step == travel.samples,
+                "x": x, "y": y, "url": url, "viewport": viewport,
+                "actor": actor, "visible": !background_only,
             }),
         )?;
-    }
-    // Movement can open a menu or rerender a target. Inspect it again before
-    // applying a button, and keep evaluation and dispatch on the original lease.
-    manager.pointer_reference(session_id, capture_id)?;
-    let mut target = probe(x, y)?;
-    let destination = (action == "drag").then(|| probe(to_x, to_y)).transpose()?;
-    if !moving_only
-        && (target["targetToken"] != initial_target["targetToken"]
-            || destination.as_ref().map(|target| &target["targetToken"])
-                != initial_destination
-                    .as_ref()
-                    .map(|target| &target["targetToken"]))
-    {
-        return Err("browser target changed while moving; take a new screenshot before clicking or dragging".into());
-    }
-    let mut input = PointerInput::Page;
-    if action != "move" {
+    } else {
+        // The page guards re-check these tokens at the press itself, so a
+        // target that changed since the probe is refused instead of clicked.
         let expectation = (!moving_only).then(|| {
             json!({
-                "url": reference.url,
-                "viewport": reference.viewport,
+                "url": url,
+                "viewport": viewport,
                 "source": target["targetToken"],
                 "destination": destination.as_ref().map(|target| &target["targetToken"]),
             })
@@ -154,12 +180,12 @@ pub(super) fn execute<R: Runtime>(
     }
     // Pointer feedback is best effort: navigation can replace the document
     // immediately after a successful click. It must not turn success into retry.
-    if !background_only && !moving_only {
+    if !background_only && action != "move" {
         let _ = call(
             "showPointer",
             json!({
                 "action": action, "x": x, "y": y, "toX": to_x, "toY": to_y,
-                "actor": actor, "url": reference.url,
+                "actor": actor, "url": url,
             }),
         );
     }
@@ -168,7 +194,7 @@ pub(super) fn execute<R: Runtime>(
     }
     Ok(BrowserMouseOutcome {
         action: action.to_string(),
-        url: reference.url,
+        url,
         data: json!({
             "action": action,
             "x": x,
@@ -176,6 +202,7 @@ pub(super) fn execute<R: Runtime>(
             "toX": to_x,
             "toY": to_y,
             "target": target,
+            "verifiedBy": verified.as_str(),
             "inputMode": match input { PointerInput::Native => "native-webview", PointerInput::Page => "page-events" },
             "verification": match input {
                 PointerInput::Native => "Re-observe the page before claiming the outcome.",
@@ -183,44 +210,4 @@ pub(super) fn execute<R: Runtime>(
             }
         }),
     })
-}
-
-struct PointerTravel {
-    from: (f64, f64),
-    to: (f64, f64),
-    samples: u32,
-    duration: Duration,
-}
-
-impl PointerTravel {
-    fn new(from: Option<(f64, f64)>, to: (f64, f64)) -> Self {
-        let from = from.unwrap_or(to);
-        let distance = (to.0 - from.0).hypot(to.1 - from.1);
-        let millis = if distance < 1.0 {
-            0
-        } else {
-            (90.0 + distance * 0.18).min(280.0) as u32
-        };
-        Self {
-            from,
-            to,
-            samples: millis.div_ceil(16).max(1),
-            duration: Duration::from_millis(millis.into()),
-        }
-    }
-
-    fn sample(&self, step: u32) -> ((f64, f64), Duration) {
-        if step == self.samples {
-            return (self.to, self.duration);
-        }
-        let time = f64::from(step) / f64::from(self.samples);
-        let progress = time * time * (3.0 - 2.0 * time);
-        (
-            (
-                self.from.0 + progress * (self.to.0 - self.from.0),
-                self.from.1 + progress * (self.to.1 - self.from.1),
-            ),
-            self.duration.mul_f64(time),
-        )
-    }
 }

@@ -129,6 +129,20 @@ pub(super) fn resolve_login_data_home(
             home.to_string_lossy().into_owned(),
         )));
     }
+    if provider_id == "anthropic" {
+        let mut command = Command::new("claude");
+        if let Some((variable, home)) = imported {
+            command.env(variable, home);
+        }
+        let home = gyro_core::provider_runtime::claude_home::configure(
+            &mut command,
+            &gyro_core::GyroPaths::for_current_user()?,
+        )?;
+        return Ok(Some((
+            "CLAUDE_CONFIG_DIR".into(),
+            home.to_string_lossy().into_owned(),
+        )));
+    }
     Ok(imported)
 }
 
@@ -262,7 +276,11 @@ mod tests {
         assert!(resolve_login_data_home(&request).unwrap().is_none());
         let request: TerminalPaneRequest = serde_json::from_value(serde_json::json!({"paneId":"login", "title":"Login", "command":"claude", "args":["auth","login"],"providerDataHome":["CLAUDE_CONFIG_DIR","/untrusted"]})).unwrap();
         assert!(request.provider_data_home.is_none());
-        assert!(resolve_login_data_home(&request).unwrap().is_none());
+        // Claude sign-in always targets Gyro's private config dir, never one
+        // the page supplied.
+        let (variable, home) = resolve_login_data_home(&request).unwrap().unwrap();
+        assert_eq!(variable, "CLAUDE_CONFIG_DIR");
+        assert!(home.contains("providers/claude/") && !home.starts_with("/untrusted"));
     }
     use chrono::Utc;
     #[test]

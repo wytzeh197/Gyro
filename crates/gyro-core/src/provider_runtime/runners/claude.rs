@@ -32,7 +32,13 @@ pub fn run_anthropic_claude_chat(
         return run_claude_review(host, request);
     }
     let cwd = provider_chat_cwd(request.workspace_path.as_deref())?;
-    let resume_cursor = resume_cursor.filter(|cursor| cursor.kind == "claude-session");
+    let mut process = host.prepare_command("claude", "anthropic", request)?;
+    let claude_home =
+        crate::provider_runtime::claude_home::configure(&mut process, &host.paths()?)?;
+    let resume_cursor = resume_cursor.filter(|cursor| {
+        cursor.kind == "claude-session"
+            && crate::provider_runtime::claude_home::owns_session(&claude_home, &cursor.session_id)
+    });
     let can_resume = resume_cursor.is_some();
     let history =
         local_history_unless_vendor_resumed(can_resume, || host.conversation_history(request));
@@ -57,7 +63,6 @@ pub fn run_anthropic_claude_chat(
     let session_id = resume_cursor
         .map(|cursor| cursor.session_id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let mut process = host.prepare_command("claude", "anthropic", request)?;
     process.current_dir(cwd);
     // `--print` exits when the reply ends, and takes native background shells
     // and monitors with it: a dev build started that way died mid-compile and
@@ -144,6 +149,9 @@ pub fn run_anthropic_claude_chat(
     // conversation to disk before it announces the session id, so an id that
     // reached the stream is one `--resume` can load; an id Gyro only generated
     // is not.
+    if let Some(id) = observed_session_id.as_deref() {
+        crate::provider_runtime::claude_home::remember_session(&claude_home, id)?;
+    }
     attempt.resume_cursor = observed_session_id.map(|session_id| ProviderResumeCursor {
         kind: "claude-session".into(),
         session_id,
@@ -151,7 +159,10 @@ pub fn run_anthropic_claude_chat(
     let output = output.map_err(|error| {
         provider_run_failure(
             error,
-            "Could not complete Anthropic through Claude Code. Run `claude auth login` in Terminal if needed, then try again.",
+            &format!(
+                "Could not complete Anthropic through Claude Code. Gyro keeps its own Claude sign-in: sign in from Gyro or run `CLAUDE_CONFIG_DIR='{}' claude auth login` if needed, then try again.",
+                claude_home.display()
+            ),
         )
     })?;
     if let Some(detail) = crate::provider_stream::claude_subscription_access_refusal(&output.stdout)

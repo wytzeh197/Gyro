@@ -290,8 +290,20 @@ pub fn run_kimi_acp_chat(
     // leave Grok/Kimi/Gemini with no Gyro tools for the whole turn.
     let mcp_servers = host.acp_mcp_servers(&request.session_id)?;
 
+    // Grok runs in a private home; a session from before isolation lives in
+    // `~/.grok`, so rebuild its context from Gyro's transcript instead.
+    let grok_home = if request.provider_id == "xai" {
+        Some(crate::provider_runtime::grok_home::env_for(&host.paths()?)?)
+    } else {
+        None
+    };
     let resume_session_id = resume_cursor
-        .filter(|cursor| cursor.kind == runtime.cursor_kind)
+        .filter(|cursor| {
+            cursor.kind == runtime.cursor_kind
+                && grok_home.as_ref().map_or(true, |(home, _)| {
+                    crate::provider_runtime::grok_home::owns_session(home, &cursor.session_id)
+                })
+        })
         .map(|cursor| cursor.session_id.clone());
     let model_on_process = crate::acp_session::provider_identity(&request.provider_id)
         .is_some_and(|identity| identity.model_on_process);
@@ -354,6 +366,10 @@ pub fn run_kimi_acp_chat(
             provider_label: provider_label.into(),
             program,
             program_args,
+            env: grok_home
+                .as_ref()
+                .map(|(_, env)| env.clone())
+                .unwrap_or_default(),
             auth_method_ids: acp_auth_methods(runtime),
             workspace: workspace.clone(),
             prompt,
@@ -557,14 +573,14 @@ pub fn run_kimi_acp_chat(
     drop(heartbeat);
     // Recorded before the error is propagated, as for Claude: a turn stopped
     // after the agent opened its session can still be resumed next time.
-    attempt.resume_cursor = opened_session
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
-        .map(|session_id| ProviderResumeCursor {
-            kind: runtime.cursor_kind.into(),
-            session_id,
-        });
+    let opened_session_id = opened_session.lock().ok().and_then(|slot| slot.clone());
+    if let (Some((home, _)), Some(id)) = (&grok_home, &opened_session_id) {
+        crate::provider_runtime::grok_home::remember_session(home, id)?;
+    }
+    attempt.resume_cursor = opened_session_id.map(|session_id| ProviderResumeCursor {
+        kind: runtime.cursor_kind.into(),
+        session_id,
+    });
     // The ACP client reports a stop as its own "run cancelled" error. Name it
     // the way every other runner does, or a stop is recorded as a failure and
     // offered a retry.

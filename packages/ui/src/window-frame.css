@@ -96,6 +96,20 @@
   top: 0;
 }
 
+/* A lane that starts mid-row carries the split seam up into the bar, so the
+   pane boundary reads as one line from the top of the window. */
+.gyro-titlebar-pane[data-seam]::before {
+  background: var(--gyro-premium-hairline-strong);
+  content: "";
+  inset-block: 0;
+  /* The grid seams sit one pixel inside the pane's leading edge; land on that
+     pixel instead of the edge itself. */
+  inset-inline-start: -1px;
+  pointer-events: none;
+  position: absolute;
+  width: 1px;
+}
+
 /* A lower row of split chats repeats the bar on its own top edge. It stays above
    the pane's floating panels so its menu does too. */
 .gyro-titlebar-pane.is-row {
@@ -263,5 +277,100 @@
     border-radius: var(--gyro-chat-canvas-radius);
     box-sizing: border-box;
     overflow: hidden;
+  }
+}
+/* Icon rail in the left surround: the sidebar's top actions and Settings. It
+   takes the Workspace rail's column, and only while it has something to show. */
+.gyro-nav-rail,
+:root[data-theme] .gyro-app-shell.is-chat-shell > .gyro-sidebar[hidden] {
+  display: none;
+}
+
+@media (min-width: 781px) {
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell.is-workspace-shell:has(
+      > .gyro-nav-rail:not(:empty)
+    ) {
+    --gyro-workspace-activity-rail-width: 48px;
+  }
+
+  :root[data-theme] .gyro-app-shell.is-chat-shell > .gyro-nav-rail:not(:empty) {
+    align-items: center;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gyro-space-compact);
+    grid-column: 1;
+    grid-row: 1;
+    /* Centres the icons across the rim and the column together. */
+    margin-left: calc(var(--gyro-chat-rim) / -2);
+    margin-right: calc(var(--gyro-chat-rim) / 2);
+    min-height: 0;
+  }
+
+  :root[data-theme] .gyro-app-shell > .gyro-nav-rail > * {
+    display: contents;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell
+    > .gyro-nav-rail
+    :is(.gyro-sidebar-new-session > button, button.gyro-sidebar-action),
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell
+    > .gyro-nav-rail
+    > button.gyro-account-button {
+    align-items: center;
+    background: transparent;
+    border: 0;
+    border-radius: var(--gyro-radius-md);
+    color: var(--gyro-muted);
+    display: flex;
+    flex: none;
+    height: 36px;
+    justify-content: center;
+    min-height: 36px;
+    padding: 0;
+    width: 36px;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell
+    > .gyro-nav-rail
+    button:is(:hover, .is-active, [aria-expanded="true"]) {
+    background: var(--gyro-sidebar-soft);
+    color: var(--gyro-text);
+  }
+
+  :root[data-theme]
+    .gyro-app-shell.is-chat-shell
+    > .gyro-nav-rail
+    .gyro-sidebar-new-session
+    > button {
+    background: var(--gyro-sidebar-soft);
+    color: var(--gyro-text);
+  }
+
+  :root[data-theme] .gyro-app-shell.is-chat-shell > .gyro-nav-rail button svg {
+    color: currentColor;
+    height: 18px;
+    width: 18px;
+  }
+
+  .gyro-app-shell > .gyro-nav-rail button span {
+    display: none;
+  }
+
+  .gyro-app-shell > .gyro-nav-rail > .gyro-account-button {
+    margin-top: auto;
+    order: 1;
+  }
+
+  :root[data-theme]
+    .gyro-app-shell:has(> .gyro-nav-rail:not(:empty))
+    .gyro-sidebar-new-session-shortcut,
+  :root[data-theme]
+    .gyro-app-shell:has(> .gyro-nav-rail:not(:empty))
+    .gyro-sidebar-footer:not(:has(button, [role="status"])) {
+    display: none;
   }
 }

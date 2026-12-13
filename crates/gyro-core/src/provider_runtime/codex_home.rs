@@ -73,7 +73,7 @@ pub fn prepare(paths: &GyroPaths, source: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn link_if_absent(source: &Path, destination: &Path) -> Result<()> {
+pub(super) fn link_if_absent(source: &Path, destination: &Path) -> Result<()> {
     match std::os::unix::fs::symlink(source, destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -81,7 +81,7 @@ fn link_if_absent(source: &Path, destination: &Path) -> Result<()> {
             if metadata.file_type().is_symlink() {
                 anyhow::ensure!(
                     fs::read_link(destination)? == source,
-                    "unexpected Codex shared-file link: {}",
+                    "unexpected shared provider file link: {}",
                     destination.display()
                 );
             }
@@ -92,8 +92,8 @@ fn link_if_absent(source: &Path, destination: &Path) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn link_if_absent(_source: &Path, _destination: &Path) -> Result<()> {
-    anyhow::bail!("Codex storage isolation requires filesystem symlink support")
+pub(super) fn link_if_absent(_source: &Path, _destination: &Path) -> Result<()> {
+    anyhow::bail!("Provider storage isolation requires filesystem symlink support")
 }
 
 pub fn configure(command: &mut Command, paths: &GyroPaths) -> Result<PathBuf> {
@@ -116,7 +116,7 @@ pub fn owns_thread(home: &Path, id: &str) -> bool {
     valid_id(id) && home.join("gyro-threads").join(id).is_file()
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 256
         && id

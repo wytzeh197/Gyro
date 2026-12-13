@@ -464,3 +464,20 @@ export function branchChipFromHeads(input: {
   }
   return { branch: liveChip, otherCount: liveCount };
 }
+
+/**
+ * Chip text for `branchChipFromHeads`' result: `main +2 folders`. The suffix
+ * caps at +9 so the chip keeps its width; the tooltip carries the exact count.
+ */
+export function branchChipText(chip: { branch: string; otherCount: number }) {
+  if (!chip.otherCount) return chip.branch;
+  const shown = Math.min(chip.otherCount, 9);
+  return `${chip.branch} +${shown} ${shown === 1 ? "folder" : "folders"}`;
+}
+
+/** Branch menu folder groups: each toggles on its own, so several stay open. */
+export function toggleOpenFolder(open: readonly string[], folder: string) {
+  return open.includes(folder)
+    ? open.filter((item) => item !== folder)
+    : [...open, folder];
+}

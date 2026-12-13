@@ -224,6 +224,7 @@ pub fn run() {
                 }
                 Err(error) => eprintln!("could not open the session store at launch: {error}"),
             }
+            crate::live_prices::start();
             start_cli_ipc_listener(app.handle().clone());
             crate::features::workflow_execution::recover(app.handle().clone());
             crate::features::workflow_extraction::recover(app.handle());
