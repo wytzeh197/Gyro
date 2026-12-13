@@ -15,6 +15,7 @@ const browser = spawn(
   [
     "--headless=new",
     "--disable-gpu",
+    "--window-size=1280,800",
     "--disable-site-isolation-trials",
     "--no-first-run",
     "--no-default-browser-check",
@@ -97,6 +98,12 @@ try {
   };
   await call("Page.enable");
   await call("Runtime.enable");
+  await call("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await call("Page.navigate", { url: origin + "/canvas-fixture.html" });
   await until(() =>
     evaluate(
