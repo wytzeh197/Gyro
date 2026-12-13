@@ -2534,6 +2534,8 @@
 }
 :root[data-theme] .gyro-chat-companion-content .gyro-canvas {
   background: transparent;
+  max-width: 100%;
+  min-width: 0;
 }
 
 :root[data-theme]
@@ -2546,6 +2548,8 @@
   gap: var(--gyro-space-standard);
   padding: var(--gyro-space-standard) var(--gyro-companion-content-inset);
   background: transparent;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 :root[data-theme] .gyro-chat-companion-content .gyro-canvas-toolbar > select {
