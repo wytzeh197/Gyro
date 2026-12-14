@@ -373,7 +373,22 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-      - run: brew install ripgrep
+      - name: Install pinned Intel ripgrep for workspace search tests
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/gyro-ripgrep.XXXXXX")"
+          asset="ripgrep-16.0.0-x86_64-apple-darwin"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --retry 3 --connect-timeout 10 --max-time 60 \
+            "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$asset.tar.gz" \
+            --output "$root/$asset.tar.gz"
+          printf '%s  %s\n' aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa \
+            "$root/$asset.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$root/$asset.tar.gz" -C "$root" "$asset/rg"
+          "$root/$asset/rg" --version
+          printf '%s\n' "$root/$asset" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm --filter @gyro-dev/codemode build && pnpm --filter @gyro-dev/codemode test
