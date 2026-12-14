@@ -469,6 +469,7 @@ export type SettingsSectionId =
   | "import-projects"
   | "editor-workspace"
   | "tools-contributions"
+  | "plugins"
   | "providers"
   | "usage-limits"
   | "efficiency"
@@ -1471,6 +1472,7 @@ export type OnboardingState = {
 };
 
 export type WorkbenchPreferences = ThemePreferences & {
+  plugins?: import("./plugin-catalog").PluginPreferences;
   settingsSections?: Record<string, boolean>;
   defaultChatProviderId?: ProviderId;
   defaultChatEffort?: string;

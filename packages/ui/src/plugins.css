@@ -1,0 +1,171 @@
+/* Plugins use the same row, segment and popup controls as other settings. */
+.gyro-plugin-nav,
+.gyro-plugin-actions,
+.gyro-plugin-actions > span,
+.gyro-plugin-option,
+.gyro-plugin-head,
+.gyro-plugin-command,
+.gyro-plugin-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: var(--gyro-space-compact);
+}
+.gyro-plugin-nav {
+  flex-wrap: wrap;
+  gap: var(--gyro-space-standard);
+  justify-content: space-between;
+}
+.gyro-plugin-nav .gyro-settings-segmented {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.gyro-plugin-nav .gyro-settings-shortcut-search {
+  flex: 1 1 176px;
+  max-width: 260px;
+  min-width: 0;
+}
+.gyro-plugin-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.gyro-plugin-actions > span,
+.gyro-plugin-notice {
+  color: var(--gyro-faint);
+  font-size: var(--gyro-font-support);
+}
+.gyro-plugin-notice {
+  margin: 0;
+  line-height: 1.5;
+}
+.gyro-plugin-actions .gyro-settings-switch {
+  margin-left: var(--gyro-space-standard);
+}
+.gyro-plugin-actions [aria-pressed="true"],
+.gyro-plugin-option [aria-pressed="true"] {
+  color: var(--gyro-accent);
+}
+[data-settings-page="plugins"] .gyro-settings-row > div:first-child {
+  position: relative;
+  min-width: 0;
+  padding-left: calc(var(--gyro-space-panel) * 2);
+  overflow-wrap: anywhere;
+}
+[data-settings-page="plugins"] .gyro-plugin-icon {
+  position: absolute;
+  left: 0;
+  top: 2px;
+  color: var(--gyro-muted);
+}
+@media (min-width: 760px) {
+  :root[data-theme]
+    .gyro-settings-surface.is-minimal-settings
+    [data-settings-page="plugins"]
+    .gyro-settings-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+.gyro-plugin-shortcuts {
+  position: absolute;
+  right: 3px;
+  top: var(--gyro-space-compact);
+  gap: 2px;
+}
+.gyro-plugin-shortcuts .gyro-btn {
+  height: 28px;
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+  color: var(--gyro-faint);
+}
+.gyro-plugin-shortcuts .gyro-btn:is(:hover, [aria-expanded="true"]) {
+  background: var(--gyro-row-hover);
+  color: var(--gyro-text);
+}
+.gyro-plugin-shortcuts .gyro-btn:last-child:not(:first-child) {
+  position: relative;
+  margin-left: 9px;
+}
+.gyro-plugin-shortcuts .gyro-btn:last-child:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  height: 14px;
+  border-left: 1px solid var(--gyro-border);
+}
+.gyro-plugin-popup.gyro-popup[data-kind="popover"] {
+  width: min(278px, calc(100vw - 24px));
+  max-height: var(--available-height);
+  overflow: auto;
+  padding: var(--gyro-space-compact);
+  font-size: var(--gyro-font-chrome);
+}
+.gyro-plugin-head {
+  gap: var(--gyro-space-standard);
+  padding: 2px 2px var(--gyro-space-compact) var(--gyro-space-standard);
+  border-bottom: 1px solid var(--gyro-border-soft);
+  margin-bottom: var(--gyro-space-compact);
+}
+.gyro-plugin-head .gyro-popup__title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--gyro-font-chrome);
+  font-weight: 500;
+}
+.gyro-plugin-popup .gyro-popup__description {
+  color: var(--gyro-faint);
+  line-height: 1.45;
+  font-size: var(--gyro-font-support);
+  padding: var(--gyro-space-standard);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.gyro-plugin-command {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  gap: var(--gyro-space-standard);
+  min-height: calc(var(--gyro-control-standard) + var(--gyro-space-standard));
+  background: transparent;
+  border: 0;
+  text-align: left;
+  border-radius: var(--gyro-radius-sm);
+  padding: var(--gyro-space-compact) var(--gyro-space-standard);
+  color: var(--gyro-text);
+  font: inherit;
+}
+.gyro-plugin-command span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gyro-plugin-command svg,
+.gyro-plugin-head svg {
+  color: var(--gyro-muted);
+  flex-shrink: 0;
+}
+.gyro-plugin-command:disabled {
+  color: var(--gyro-faint);
+  cursor: default;
+}
+.gyro-plugin-command:not(:disabled):hover {
+  background: var(--gyro-row-hover);
+}
+.gyro-plugin-command:focus-visible {
+  outline: 2px solid var(--gyro-focus-ring);
+  outline-offset: -2px;
+}
+.gyro-plugin-command.is-manage {
+  margin-top: var(--gyro-space-standard);
+  position: relative;
+}
+.gyro-plugin-command.is-manage::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0 auto;
+  border-top: 1px solid var(--gyro-border-soft);
+}

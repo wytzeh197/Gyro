@@ -116,6 +116,7 @@ export function SettingsChoice({
 
 export function SettingsRow({
   label,
+  icon,
   value,
   detail,
   onClick,
@@ -123,6 +124,7 @@ export function SettingsRow({
   tone,
 }: {
   label: string;
+  icon?: ReactNode;
   value?: string;
   detail?: string;
   onClick?: () => void;
@@ -133,7 +135,7 @@ export function SettingsRow({
   const content = (
     <>
       <div>
-        <strong>{label}</strong>
+        <strong>{icon}{label}</strong>
         {detail ? <span id={detailId}>{detail}</span> : null}
       </div>
       <div className="gyro-settings-control-column">

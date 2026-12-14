@@ -1,4 +1,7 @@
 import { projectColorVar, type GyroProjectColor } from "./projects/model";
+import { parsedLocalIdeContribution } from "./local-contribution";
+import { PluginSettings } from "./plugin-settings";
+import { ComposerPlugins, PluginChatScope } from "./composer-plugins";
 import { BrowserTracePanel, traceQuestion, useBrowserTrace, type BrowserTraceRuntime } from "./browser-trace";
 import { humanModelName } from "./model-name";
 import { turnReviewPayload, useTurnReviews, type TurnReview } from "./code-reviews/turn-progress";
@@ -113,6 +116,7 @@ import {
   UserCircle,
   Users,
   Video,
+  Wrench,
   X,
   XCircle,
   AutoApproveIcon,
@@ -1233,6 +1237,12 @@ const settingsSidebarItems: Array<{
   {
     id: "tools-contributions",
     label: "Tools",
+    icon: Wrench,
+    group: "Workspace",
+  },
+  {
+    id: "plugins",
+    label: "Plugins",
     icon: Blocks,
     group: "Workspace",
   },
@@ -1361,6 +1371,12 @@ const settingsSearchEntries: SettingsSearchEntry[] = [
     label: "Tools",
     detail: "Language servers, workspace commands, and local contributions",
     keywords: "tools contributions extensions manifests lsp",
+  },
+  {
+    section: "plugins",
+    label: "Plugins",
+    detail: "Install plugins and pin shortcuts to the composer",
+    keywords: "discover installed enable disable uninstall permissions reorder extensions manifests",
   },
   {
     section: "general",
@@ -2046,12 +2062,6 @@ function ProviderReadinessBanner({
     Workspace, over remote chats, and in compact windows: the chat then keeps
     its title and actions in its own header. */
 const TitlebarTitleSlot = createContext<HTMLElement | null>(null);
-
-/** Optional per-pane controls. Keep the existing dock and queue independent. */
-export const ComposerPlugins = createContext<{
-  shortcuts: ReactNode;
-  open: (trigger: HTMLElement) => void;
-} | null>(null);
 
 /** Projects for the composer's folder picker, so it can start a project chat. */
 type ComposerProject = {
@@ -5468,7 +5478,20 @@ function ChatStartWorkspaceLabel({
   );
 }
 
-export function ChatSurface({
+export function ChatSurface(props: ChatSurfaceProps) {
+  return (
+    <PluginChatScope
+      path={props.workspacePath}
+      paneKey={props.paneKey}
+      openTab={props.onOpenCompanionTab ?? props.onSelectChatPanel}
+      interactive={Boolean(props.onComposerAction)}
+    >
+      <ChatSurfaceContent {...props} />
+    </PluginChatScope>
+  );
+}
+
+function ChatSurfaceContent({
   events,
   draft = "",
   draftResetToken = 0,
@@ -11866,106 +11889,6 @@ function WorkspaceSettingsEditor({
       )}
     </section>
   );
-}
-
-function parsedLocalIdeContribution(
-  value: unknown,
-  manifestName: string,
-): IdeContribution {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Contribution manifest must contain a JSON object");
-  }
-  const manifest = value as Record<string, unknown>;
-  const id = typeof manifest.id === "string" ? manifest.id.trim() : "";
-  const label = typeof manifest.label === "string" ? manifest.label.trim() : "";
-  if (!/^[a-z0-9][a-z0-9._-]{1,99}$/i.test(id) || !label) {
-    throw new Error("Contribution manifest needs a valid id and label");
-  }
-  const viewIds: IdeViewId[] = [
-    "explorer",
-    "search",
-    "source-control",
-    "run-test",
-    "ai",
-    "settings",
-  ];
-  const views = Array.isArray(manifest.views)
-    ? manifest.views.filter(
-        (view): view is IdeViewId =>
-          typeof view === "string" && viewIds.includes(view as IdeViewId),
-      )
-    : [];
-  const categories = [
-    "file",
-    "edit",
-    "view",
-    "source-control",
-    "run",
-    "ai",
-  ] as const;
-  const commands = Array.isArray(manifest.commands)
-    ? manifest.commands.slice(0, 100).flatMap((candidate) => {
-        if (
-          !candidate ||
-          typeof candidate !== "object" ||
-          Array.isArray(candidate)
-        )
-          return [];
-        const command = candidate as Record<string, unknown>;
-        if (typeof command.id !== "string" || typeof command.label !== "string")
-          return [];
-        const category = categories.includes(
-          command.category as (typeof categories)[number],
-        )
-          ? (command.category as (typeof categories)[number])
-          : "view";
-        const viewId = viewIds.includes(command.viewId as IdeViewId)
-          ? (command.viewId as IdeViewId)
-          : undefined;
-        return [
-          {
-            id: command.id.slice(0, 200),
-            label: command.label.slice(0, 200),
-            category,
-            viewId,
-          },
-        ];
-      })
-    : [];
-  const allowedPermissions: IdeContribution["permissions"] = [
-    "commands",
-    "views",
-    "tasks",
-    "debug",
-    "languages",
-  ];
-  const permissions = Array.isArray(manifest.permissions)
-    ? manifest.permissions.filter(
-        (permission): permission is IdeContribution["permissions"][number] =>
-          typeof permission === "string" &&
-          allowedPermissions.includes(
-            permission as IdeContribution["permissions"][number],
-          ),
-      )
-    : [];
-  return {
-    id,
-    label: label.slice(0, 200),
-    version:
-      typeof manifest.version === "string"
-        ? manifest.version.slice(0, 50)
-        : "0.0.0",
-    publisher:
-      typeof manifest.publisher === "string"
-        ? manifest.publisher.slice(0, 100)
-        : "Local",
-    source: "local",
-    enabled: false,
-    permissions,
-    manifestName,
-    views,
-    commands,
-  };
 }
 
 /** "Cmd+Shift+P" → "⇧⌘P" on macOS; other platforms keep the written form. */
@@ -20505,6 +20428,17 @@ export function SettingsSurface({
             />
           ) : null}
 
+          {activeSection === "plugins" ? (
+            <PluginSettings
+              preferences={preferences?.plugins}
+              path={isUserSelectedWorkspacePath(workspacePath) ? workspacePath : undefined}
+              contributions={workspaceContributions}
+              onChange={onSettingsPreferencesChange && ((plugins) => onSettingsPreferencesChange({ plugins }))}
+              onRegister={onRegisterWorkspaceContribution}
+              onToggle={onToggleWorkspaceContribution}
+              onRemove={onRemoveWorkspaceContribution}
+            />
+          ) : null}
           {activeSection === "efficiency" ? (
             <SettingsSection
               icon={Sparkles}

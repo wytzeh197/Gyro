@@ -139,6 +139,7 @@ try {
     "editor-workspace",
     "import-projects",
     "tools-contributions",
+    "plugins",
     "cloud",
     "billing",
     "advanced",
@@ -314,6 +315,54 @@ try {
       await navigate("appearance");
       assert.equal(await evaluate(`document.documentElement.dataset.density`), "spacious");
       assert.equal(await evaluate(`Boolean(document.querySelector('[data-settings-group="theme-palette"]'))`), false);
+    });
+    await test("Plugins follows Tools in Workspace and opens from Settings search", async () => {
+      await navigate("general");
+      const plugins = '.gyro-settings-sidebar-group button[title="Tools"] + button[title="Plugins"]';
+      assert.equal(
+        await evaluate(`document.querySelector('${plugins}')?.parentElement.firstElementChild.textContent`),
+        "Workspace",
+      );
+      await evaluate(`document.querySelector('[aria-label="Search settings"]').focus()`);
+      await call("Input.insertText", { text: "install plugins" });
+      await until(() =>
+        evaluate(`document.querySelector("#settings-result-0 strong")?.textContent === "Plugins"`),
+      );
+      for (const type of ["keyDown", "keyUp"]) {
+        await call("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      }
+      await until(() =>
+        evaluate(`document.querySelector('${plugins}')?.getAttribute("aria-current") === "page" &&
+          !!document.querySelector('[data-settings-page="plugins"] h1')`),
+      );
+    });
+    await test("plugin pins keep project order after a reload and disappear on uninstall", async () => {
+      const click = async (label) => {
+        const button = `document.querySelector('[aria-label="${label}"]')`;
+        await until(() => evaluate(`Boolean(${button} && !${button}.disabled)`));
+        await evaluate(`${button}.click()`);
+      };
+      const page = async (label) => {
+        await evaluate(`[...document.querySelectorAll('.gyro-plugin-nav button')].find(el => el.textContent.trim() === '${label}').click()`);
+      };
+      for (const name of ["Browser", "Files"]) {
+        await click("Install " + name);
+        await click("Pin " + name + " in Gyro");
+      }
+      await page("Composer");
+      await click("Move Files up");
+      await until(() => evaluate(`document.querySelector('.gyro-settings-row strong')?.textContent === 'Files'`));
+      await navigate("general");
+      await navigate("plugins");
+      await page("Composer");
+      await until(() => evaluate(`document.querySelector('.gyro-settings-row strong')?.textContent === 'Files'`));
+      await page("Permissions");
+      await click("Enable Files");
+      await until(() => evaluate(`document.querySelector('[aria-label="Enable Files"]')?.getAttribute("aria-checked") === "false"`));
+      await page("Installed");
+      await click("Uninstall Files");
+      await click("Confirm uninstall Files");
+      await until(() => evaluate(`!document.querySelector('[aria-label="Enable Files"]')`));
     });
     await test("shortcut search filters app and editable workspace shortcuts", async () => {
       await navigate("keyboard");

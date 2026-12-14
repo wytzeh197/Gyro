@@ -1,4 +1,11 @@
 import { retainGitSnapshot } from "./workspace-preparation.ts";
+import { normalizePlugins, updatePlugin } from "./plugin-catalog.ts";
+import {
+  coreIdeContributionId,
+  isIdeViewId,
+  readLocalContribution,
+  restoreIdeContributions,
+} from "./local-contribution.ts";
 import { normalizedInterfaceSize, normalizedMotionSpeed } from "./appearance.ts";
 import { normalizeThemePreferences, type ThemePreferences } from "./theme/theme-engine.ts";
 import {
@@ -984,6 +991,10 @@ export function sanitizeStoredIdeState(
   // Turning off layout restoration must not discard their unsaved text.
   const buffers = restoredDirtyEditorBuffers(ide.buffers);
   const taskRunRecords = sanitizeTaskRunRecords(ide.taskRunRecords);
+  const contributions = restoreIdeContributions(
+    ide.contributions,
+    base.contributions,
+  );
 
   if (!restoreOnLaunch) {
     return {
@@ -993,6 +1004,7 @@ export function sanitizeStoredIdeState(
       tabs: [],
       buffers,
       taskRunRecords,
+      contributions,
       layout: {
         ...base.layout,
         ...layoutPreferences,
@@ -1162,6 +1174,7 @@ export function sanitizeStoredIdeState(
     tabs: tabsWithRecovery,
     buffers,
     taskRunRecords,
+    contributions,
     layout: {
       ...base.layout,
       ...layoutPreferences,
@@ -1254,17 +1267,6 @@ function storedEditorGroupId(value: unknown) {
     : undefined;
 }
 
-function isIdeViewId(value: unknown): value is IdeViewId {
-  return (
-    value === "explorer" ||
-    value === "search" ||
-    value === "source-control" ||
-    value === "run-test" ||
-    value === "ai" ||
-    value === "settings"
-  );
-}
-
 function defaultGithubState(): GithubState {
   return {
     availability: undefined,
@@ -1333,7 +1335,7 @@ function defaultIdeContributions(): IdeContribution[] {
   ];
   return [
     {
-      id: "gyro-core-ide",
+      id: coreIdeContributionId,
       label: "Gyro Core Workspace",
       version: "1",
       publisher: "Gyro",
@@ -1650,7 +1652,7 @@ export type WorkbenchAction =
   | { type: "open-tool-panel"; tab?: WorkbenchPaneTab }
   | { type: "close-tool-panel" }
   | { type: "set-workbench-mode"; mode: WorkbenchMode }
-  | { type: "set-settings-preferences"; patch: Partial<Pick<WorkbenchPreferences, "settingsSections" | "defaultChatProviderId" | "defaultChatEffort" | "checkReminders">> & ThemePreferences }
+  | { type: "set-settings-preferences"; patch: Partial<Pick<WorkbenchPreferences, "settingsSections" | "plugins" | "defaultChatProviderId" | "defaultChatEffort" | "checkReminders">> & ThemePreferences }
   | { type: "import-portable-settings"; settings: Partial<import("./settings-transfer").PortableSettings> }
   | { type: "set-default-workspace-mode"; mode: WorkbenchMode }
   | { type: "set-theme"; theme: ThemeMode }
@@ -3844,27 +3846,32 @@ export function workbenchReducer(
           activeOutputChannelId: action.channelId,
         },
       };
-    case "ide-register-contribution":
+    case "ide-register-contribution": {
+      const local = readLocalContribution(action.contribution);
+      if (!local) return state;
+      const existing = state.ide.contributions.find(
+        (item) => item.id === local.id,
+      );
+      if (existing?.source === "core") return state;
       return {
         ...state,
         ide: {
           ...state.ide,
-          contributions: state.ide.contributions.some(
-            (item) => item.id === action.contribution.id,
-          )
+          contributions: existing
             ? state.ide.contributions.map((item) =>
-                item.id === action.contribution.id ? action.contribution : item,
+                item.id === local.id ? local : item,
               )
-            : [...state.ide.contributions, action.contribution],
+            : [...state.ide.contributions, local],
         },
       };
+    }
     case "ide-set-contribution-enabled":
       return {
         ...state,
         ide: {
           ...state.ide,
           contributions: state.ide.contributions.map((contribution) =>
-            contribution.id === action.id
+            contribution.source === "local" && contribution.id === action.id
               ? { ...contribution, enabled: action.enabled }
               : contribution,
           ),
@@ -3873,6 +3880,16 @@ export function workbenchReducer(
     case "ide-remove-contribution":
       return {
         ...state,
+        preferences: state.preferences.plugins
+          ? {
+              ...state.preferences,
+              plugins: updatePlugin(
+                state.preferences.plugins,
+                `local:${action.id}`,
+                "remove",
+              ),
+            }
+          : state.preferences,
         ide: {
           ...state.ide,
           contributions: state.ide.contributions.filter(
@@ -5253,6 +5270,7 @@ function normalizedSettingsSection(
     case "import-projects":
     case "editor-workspace":
     case "tools-contributions":
+    case "plugins":
       return value;
     case "usage-limits":
     case "account":
@@ -5325,6 +5343,7 @@ function normalizeWorkbenchPreferences(
   preferences?: Partial<WorkbenchPreferences>,
 ): WorkbenchPreferences {
   return {
+    plugins: normalizePlugins(preferences?.plugins),
     activeChatPanel: preferences?.activeChatPanel,
     // The Environment is the chat rail's resting state, so it is on unless it
     // was explicitly withdrawn.

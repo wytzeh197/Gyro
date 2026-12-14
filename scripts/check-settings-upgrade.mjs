@@ -113,6 +113,7 @@ for (const page of [
   "import-projects",
   "editor-workspace",
   "tools-contributions",
+  "plugins",
   "usage-limits",
   "billing",
   "cloud",

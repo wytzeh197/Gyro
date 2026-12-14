@@ -438,6 +438,7 @@ import {
   absoluteWorkspaceFilePath,
   activeChatCompanionPanel,
   AppChrome,
+  PluginProvider,
   ArtifactsPage,
   ProjectsPage,
   projectDraftKey,
@@ -19131,6 +19132,20 @@ export function App() {
     [notify],
   );
 
+  const composerPlugins = useMemo<React.ComponentProps<typeof PluginProvider>["value"]>(
+    () => ({
+      preferences: workbench.preferences.plugins,
+      contributions: workbench.ide.contributions,
+      activePath: activeWorkspaceRoot,
+      save: (plugins) => dispatchWorkbench({ type: "set-settings-preferences", patch: { plugins } }),
+      manage: () => openSettingsSection("plugins"),
+      openView: (view) => {
+        dispatchWorkbench({ type: "select-workspace-layout", layout: "code" });
+        dispatchWorkbench({ type: "ide-select-view", view });
+      },
+    }),
+    [activeWorkspaceRoot, dispatchWorkbench, openSettingsSection, workbench.ide.contributions, workbench.preferences.plugins],
+  );
   const appChrome = (
     <AppChrome
       sidebarProjectsReady={sessionsLoadedRef.current}
@@ -20748,7 +20763,7 @@ export function App() {
                                 : "Report sharing is paused for this Cloud account. Open Cloud settings to refresh access or resolve the plan status."
                       }
                     >
-                      {appChrome}
+                      <PluginProvider value={composerPlugins}>{appChrome}</PluginProvider>
                       <FirstRunTour
                         destination={activeDestination}
                         onStartFirstTask={async (initialDraft) => {

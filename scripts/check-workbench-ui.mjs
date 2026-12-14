@@ -1486,6 +1486,18 @@ const handledComposerActions = new Set(
     ...composerHandlerSource.matchAll(/action === "([^"]+)"/g),
   ].map((match) => match[1]),
 );
+// Plugins open at the Add button itself, before the fallback to App's handler.
+// Only count the wired menu branch that opens the panel and returns locally.
+const localMenuHandler = composerSource.match(
+  /const runPopoverAction\s*=[\s\S]*?\n\s*};/,
+)?.[0];
+if (
+  localMenuHandler &&
+  sourceIncludes(composerSource, "items={contextItems} onAction={runPopoverAction}") &&
+  /if\s*\(action === "open-plugins" && plugins\)\s*\{[^{}]*if\s*\(trigger\)\s*plugins\.open\(trigger\);\s*return;\s*\}/.test(localMenuHandler)
+) {
+  handledComposerActions.add("open-plugins");
+}
 const handledComposerPrefixes = [
   ...composerHandlerSource.matchAll(/action\.startsWith\("([^"]+)"\)/g),
 ].map((match) => match[1]);

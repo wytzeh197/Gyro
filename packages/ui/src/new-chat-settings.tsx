@@ -15,6 +15,7 @@ import type { ThemePreferences } from "./theme/theme-engine";
 export type SettingsPreferencePatch = Partial<
   Pick<
     WorkbenchPreferences,
+    | "plugins"
     | "settingsSections"
     | "defaultChatProviderId"
     | "defaultChatEffort"

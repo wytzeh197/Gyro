@@ -21,6 +21,8 @@ export { groupWorkflowEvents } from "./code-mode";
 export type { TurnTokens, UsageAccounting } from "./turn-tokens";
 export { SizingMotionFixture } from "./sizing-motion-fixture";
 export { ComposerEffortSelector } from "./composer-effort-selector";
+export { PluginProvider } from "./composer-plugins";
+export { PluginSettings } from "./plugin-settings";
 export { MotionDisclosure } from "./motion-disclosure";
 export {
   SettingsSection,
@@ -804,7 +806,6 @@ export {
   ChatGridSurface,
   ChatSurface,
   ChatEnvironmentPopover,
-  ComposerPlugins,
   NEW_CHAT_DRAFT_KEY,
   CliUpdateBanner,
   ChatUtilityBar,
