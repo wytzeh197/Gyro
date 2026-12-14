@@ -2047,6 +2047,12 @@ function ProviderReadinessBanner({
     its title and actions in its own header. */
 const TitlebarTitleSlot = createContext<HTMLElement | null>(null);
 
+/** Optional per-pane controls. Keep the existing dock and queue independent. */
+export const ComposerPlugins = createContext<{
+  shortcuts: ReactNode;
+  open: (trigger: HTMLElement) => void;
+} | null>(null);
+
 /** Projects for the composer's folder picker, so it can start a project chat. */
 type ComposerProject = {
   id: string;
@@ -9624,6 +9630,7 @@ function ChatContextSection({
   // reads as a repository, so a plain folder never shows an invented "main".
   const { composerWorkspace } = remote;
   const composerProjects = useContext(ComposerProjects);
+  const plugins = useContext(ComposerPlugins);
   // Project chats run on this Mac only, so a remote host's picker skips them.
   const projects = composerWorkspace ? [] : composerProjects.projects;
   const activeProject = projects.find(
@@ -10118,6 +10125,7 @@ function ChatContextSection({
           />
         ) : null}</SurfacePresence>
       </div>
+      {plugins?.shortcuts}
     </section>
   );
 }
@@ -22456,7 +22464,11 @@ const ComposerPopover = forwardRef(function ComposerPopover({
         panel.style.right = "auto";
       }
       const placementAnchor = contextTrigger?.getBoundingClientRect() ?? anchor;
-      const anchorTop = placementAnchor.top;
+      // Keep the plugin entry above the entire dock, including goals and queued messages.
+      const dock = panel.classList.contains("has-plugins")
+        ? panel.closest(".gyro-chat-composer-dock") ?? panel.closest(".gyro-composer-shell")
+        : null;
+      const anchorTop = dock?.getBoundingClientRect().top ?? placementAnchor.top;
       const anchorBottom = placementAnchor.bottom;
       const above = Math.max(0, anchorTop - bounds.top - pad - gap);
       const below = Math.max(0, bounds.bottom - anchorBottom - pad - gap);
@@ -23949,6 +23961,7 @@ function Composer({
   // One compact menu: attach, capture the open editor, plan, goal. The folder
   // chip and ⌘K already cover folder and search, and Council stays out of the
   // menu until it can run. Slash commands keep every action reachable.
+  const plugins = useContext(ComposerPlugins);
   const contextItems: ComposerPopoverItem[] = [
     {
       action: "attach-files",
@@ -23989,6 +24002,14 @@ function Composer({
       detail: "Define the outcome",
     },
   ];
+  if (plugins) {
+    contextItems.push({
+      action: "open-plugins",
+      icon: Blocks,
+      label: "Plugins",
+      detail: "Open project plugins",
+    });
+  }
   const reviewerOptions = supportsSecondOpinion
     ? connectedReviewerOptions(
         providerConfigs,
@@ -24363,6 +24384,13 @@ function Composer({
 
     setActivePopover(null);
     setModelPickerProviderId(undefined);
+    if (action === "open-plugins" && plugins) {
+      const trigger = popoverScopeRef.current?.querySelector<HTMLButtonElement>(
+        ":scope > button",
+      );
+      if (trigger) plugins.open(trigger);
+      return;
+    }
     if (action) {
       onComposerAction?.(action);
     }
@@ -25172,7 +25200,7 @@ function Composer({
               </button>
               <SurfacePresence>{activePopover === "context" ? (
                 <ComposerPopover
-                  className="gyro-context-picker"
+                  className={plugins ? "gyro-context-picker has-plugins" : "gyro-context-picker"}
                   title="Add"
                   nativeTooltips={false}
                   keepInBounds

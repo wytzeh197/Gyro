@@ -804,6 +804,7 @@ export {
   ChatGridSurface,
   ChatSurface,
   ChatEnvironmentPopover,
+  ComposerPlugins,
   NEW_CHAT_DRAFT_KEY,
   CliUpdateBanner,
   ChatUtilityBar,
